@@ -1,0 +1,56 @@
+/**
+ * Catalog of the publicly available datasets this framework is designed to
+ * consume. Each entry names the provider/factor that will consume it once
+ * wired. Shown in the UI so operators know what is real data vs. synthetic.
+ */
+export interface PublicSource {
+  key: string;
+  name: string;
+  url: string;
+  provides: string;
+  consumer: string;
+  status: 'wired' | 'planned';
+}
+
+export const PUBLIC_SOURCES: readonly PublicSource[] = [
+  {
+    key: 'open-meteo',
+    name: 'Open-Meteo Forecast API',
+    url: 'https://open-meteo.com/',
+    provides: 'Wind speed/direction, RH, temperature (no API key)',
+    consumer: 'environment → wind & moisture factors',
+    status: 'planned',
+  },
+  {
+    key: 'usgs-3dep',
+    name: 'USGS 3DEP Elevation',
+    url: 'https://www.usgs.gov/3d-elevation-program',
+    provides: 'Digital elevation model (1/3 arc-second)',
+    consumer: 'elevation provider → slope factor',
+    status: 'planned',
+  },
+  {
+    key: 'landfire',
+    name: 'LANDFIRE LF2024 FBFM40',
+    url: 'https://landfire.gov/fuel/fbfm40',
+    provides: '40 Scott & Burgan fire behavior fuel models (ImageServer GeoTIFF)',
+    consumer: 'fuel provider → fuel factor (synthetic fallback offline)',
+    status: 'wired',
+  },
+  {
+    key: 'nasa-firms',
+    name: 'NASA FIRMS Active Fire',
+    url: 'https://firms.modaps.eosdis.nasa.gov/',
+    provides: 'Satellite fire detections (VIIRS/MODIS, free map key)',
+    consumer: 'ignition seeding from live detections',
+    status: 'planned',
+  },
+  {
+    key: 'nws',
+    name: 'NOAA / NWS API',
+    url: 'https://www.weather.gov/documentation/services-web-api',
+    provides: 'Fire weather watches, red flag warnings, gridded forecasts',
+    consumer: 'risk index calibration & alerting',
+    status: 'planned',
+  },
+];

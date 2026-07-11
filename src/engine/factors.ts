@@ -1,0 +1,119 @@
+import type { SimGrid } from './grid';
+import type { DataSourceRef } from './data/providers';
+import type { DirEntry, EnvironmentState } from './types';
+
+/** Read-only view handed to factors on every spread attempt. */
+export interface InfluenceContext {
+  grid: SimGrid;
+  env: EnvironmentState;
+  tick: number;
+}
+
+/**
+ * A SpreadFactor is the primary extension point of the framework.
+ *
+ * Every tick, for each (burning → neighbor) pair, the engine computes
+ *
+ *   p = baseSpreadProb * Π_i  influence_i(ctx, from, to, dir) ^ weight_i
+ *
+ * so a factor returns a MULTIPLIER on spread probability:
+ *   1.0  → neutral,  > 1 → accelerates spread,  < 1 → dampens,  0 → blocks.
+ *
+ * Weights are exponents (geometric blending): weight 0 fully neutralizes a
+ * factor (m^0 = 1), weight 1 applies it at full strength, fractional weights
+ * attenuate smoothly.
+ *
+ * ── HOW TO ADD A FACTOR ────────────────────────────────────────────────────
+ * 1. Implement the interface (see factors/wind.ts for a template):
+ *
+ *      export const roadFirebreakFactor: SpreadFactor = {
+ *        id: 'roads',
+ *        label: 'Road firebreaks',
+ *        description: 'OSM roads act as spread barriers.',
+ *        source: { name: 'OpenStreetMap Overpass', mode: 'planned', url: 'https://overpass-api.de' },
+ *        defaultWeight: 1,
+ *        async prepare({ grid }) { ...rasterize roads into a mask keyed by grid... },
+ *        influence(ctx, _from, to) { return this.mask[to] ? 0.05 : 1; },
+ *      };
+ *
+ * 2. Register it: pass it in `EngineOptions.factors` (UI picks it up
+ *    automatically — toggle, weight slider, and provenance badge included).
+ *
+ * 3. Need per-cell data? Read it from `ctx.grid` layers or fetch it in
+ *    `prepare()` (awaited via `engine.ready` before the first tick).
+ *
+ * Rules for implementations:
+ * - MUST be pure w.r.t. (ctx, from, to, dir) during a tick — no RNG, no I/O.
+ * - MUST return a finite value ≥ 0.
+ * - Keep the hot path allocation-free: read typed arrays off `ctx.grid`.
+ * ───────────────────────────────────────────────────────────────────────────
+ */
+export interface SpreadFactor {
+  id: string;
+  label: string;
+  description: string;
+  /** Where this factor's input currently comes from (shown in the UI). */
+  source: DataSourceRef;
+  /** Default blending weight in [0, 1]. */
+  defaultWeight: number;
+  /** Optional async setup: fetch/derive data for the current grid. */
+  prepare?(ctx: { grid: SimGrid; env: EnvironmentState }): void | Promise<void>;
+  /** Multiplier ≥ 0 on the ignition probability of `toIdx` from `fromIdx`. */
+  influence(ctx: InfluenceContext, fromIdx: number, toIdx: number, dir: DirEntry): number;
+}
+
+export interface FactorSlot {
+  factor: SpreadFactor;
+  enabled: boolean;
+  weight: number;
+}
+
+/** Ordered collection of factors with per-factor enable/weight controls. */
+export class FactorRegistry {
+  private slots: FactorSlot[] = [];
+
+  register(factor: SpreadFactor, opts?: { enabled?: boolean; weight?: number }): void {
+    if (this.slots.some((s) => s.factor.id === factor.id)) {
+      throw new Error(`Factor '${factor.id}' is already registered`);
+    }
+    this.slots.push({
+      factor,
+      enabled: opts?.enabled ?? true,
+      weight: opts?.weight ?? factor.defaultWeight,
+    });
+  }
+
+  remove(id: string): void {
+    this.slots = this.slots.filter((s) => s.factor.id !== id);
+  }
+
+  setEnabled(id: string, enabled: boolean): void {
+    this.slot(id).enabled = enabled;
+  }
+
+  setWeight(id: string, weight: number): void {
+    this.slot(id).weight = Math.max(0, Math.min(1, weight));
+  }
+
+  list(): readonly FactorSlot[] {
+    return this.slots;
+  }
+
+  private slot(id: string): FactorSlot {
+    const s = this.slots.find((s) => s.factor.id === id);
+    if (!s) throw new Error(`Unknown factor '${id}'`);
+    return s;
+  }
+
+  /** Combined multiplier Π m_i^w_i over enabled factors. Hot path. */
+  combined(ctx: InfluenceContext, fromIdx: number, toIdx: number, dir: DirEntry): number {
+    let m = 1;
+    for (const s of this.slots) {
+      if (!s.enabled || s.weight === 0) continue;
+      const v = s.factor.influence(ctx, fromIdx, toIdx, dir);
+      m *= s.weight === 1 ? v : Math.pow(v, s.weight);
+      if (m === 0) return 0;
+    }
+    return m;
+  }
+}

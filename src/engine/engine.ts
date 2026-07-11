@@ -1,0 +1,243 @@
+import { FactorRegistry, type InfluenceContext, type SpreadFactor } from './factors';
+import { SimGrid } from './grid';
+import { mulberry32, deriveSeed, type Rng } from './rng';
+import { syntheticProviders } from './data/synthetic';
+import type { ProviderSet } from './data/providers';
+import {
+  BASE_ROS_M_PER_MIN,
+  CellState,
+  DEFAULT_ENV,
+  DEFAULT_TUNING,
+  FUEL_BURNABLE,
+  FUEL_RESIDENCE_MIN,
+  FUEL_ROS,
+  REFERENCE_CELL_M,
+  type EnvironmentState,
+  type GridConfig,
+  type SimTuning,
+  type TickStats,
+} from './types';
+
+export interface EngineOptions {
+  grid: GridConfig;
+  tuning?: Partial<SimTuning>;
+  env?: Partial<EnvironmentState>;
+  /** Data layers; defaults to the synthetic set. */
+  providers?: ProviderSet;
+  /** Spread factors; defaults come from factors/index.ts at the call site. */
+  factors: SpreadFactor[];
+  factorOverrides?: Record<string, { enabled?: boolean; weight?: number }>;
+}
+
+/**
+ * 8-neighborhood union correction: forward cardinal + two forward diagonals
+ * (each 1/√2 the per-meter hazard) jointly attack a frontier cell, so raw
+ * pair probabilities would advance the front (1 + 2/√2) = (1 + √2)× faster
+ * than the calibrated pair rate for small p.
+ */
+const CA_GEOMETRY_FACTOR = 1 + Math.SQRT2;
+
+/**
+ * Probabilistic cellular-automaton wildfire engine.
+ *
+ * Pure TypeScript, no DOM dependencies — runs identically in the browser,
+ * in a worker, or under vitest. Deterministic for a given (seed, area,
+ * inputs, action sequence).
+ */
+export class SimulationEngine {
+  readonly grid: SimGrid;
+  readonly registry = new FactorRegistry();
+  readonly tuning: SimTuning;
+  /** Resolves when all providers/factor-prepares finished (sync for synthetic). */
+  readonly ready: Promise<void>;
+
+  env: EnvironmentState;
+  tick = 0;
+
+  private rng: Rng;
+  private burning: number[] = [];
+  private burnedCount = 0;
+  private lastIgnited = 0;
+  private listeners = new Set<(stats: TickStats) => void>();
+  /** Residence minutes → ticks, precomputed per FBFM40 code for this grid's tick duration. */
+  private readonly burnTicksByCode: Uint16Array;
+
+  constructor(opts: EngineOptions) {
+    this.grid = new SimGrid(opts.grid);
+    this.tuning = {
+      ...DEFAULT_TUNING,
+      // Resolution invariance: tick duration scales with cell size so the
+      // physical rate of spread does not depend on grid resolution.
+      minutesPerTick: this.grid.cellSizeM / REFERENCE_CELL_M,
+      ...opts.tuning,
+    };
+    this.env = { ...DEFAULT_ENV, ...opts.env };
+    this.rng = mulberry32(deriveSeed(opts.grid.seed, 0));
+
+    // Attack window per fuel: a cell keeps igniting neighbors while the front
+    // physically occupies it. Occupation = traversal time (cellSize / ROS_ref)
+    // + flaming residence. The traversal term keeps the front self-sustaining
+    // at every resolution (branching ≈ 1 + residence·ROS/cellSize ≥ 1); the
+    // residence term is the physical flaming duration on top.
+    this.burnTicksByCode = new Uint16Array(256);
+    for (let code = 0; code < 256; code++) {
+      const res = FUEL_RESIDENCE_MIN[code];
+      const ros = FUEL_ROS[code];
+      if (res > 0 && ros > 0) {
+        const attackMin = this.grid.cellSizeM / ros + res;
+        this.burnTicksByCode[code] = Math.max(1, Math.round(attackMin / this.tuning.minutesPerTick));
+      }
+    }
+
+    for (const f of opts.factors) {
+      this.registry.register(f, opts.factorOverrides?.[f.id]);
+    }
+
+    const providers = opts.providers ?? syntheticProviders();
+    const pending: Promise<void>[] = [];
+    for (const p of [providers.elevation, providers.fuel, providers.moisture]) {
+      const r = p.fill(this.grid);
+      if (r) pending.push(r);
+    }
+    for (const slot of this.registry.list()) {
+      const r = slot.factor.prepare?.({ grid: this.grid, env: this.env });
+      if (r) pending.push(r);
+    }
+    this.ready = pending.length ? Promise.all(pending).then(() => undefined) : Promise.resolve();
+  }
+
+  /** Replace environment (new object identity lets factors re-derive caches). */
+  setEnv(patch: Partial<EnvironmentState>): void {
+    this.env = { ...this.env, ...patch };
+  }
+
+  /** Ticks a cell of this fuel code sustains combustion on this grid (residence ÷ tick duration). */
+  burnTicksFor(code: number): number {
+    return this.burnTicksByCode[code];
+  }
+
+  /** Currently burning cell indices (renderer diffing). Valid until the next step. */
+  get burningCells(): readonly number[] {
+    return this.burning;
+  }
+
+  /** Ignite a cell. Returns false when out of bounds, unburnable, or already hit. */
+  ignite(row: number, col: number): boolean {
+    if (!this.grid.inBounds(row, col)) return false;
+    const i = this.grid.idx(row, col);
+    const { state, fuel, burnTimer, ignitionTick } = this.grid;
+    if (state[i] !== CellState.Fuel || FUEL_BURNABLE[fuel[i]] === 0) return false;
+    state[i] = CellState.Burning;
+    burnTimer[i] = this.burnTicksByCode[fuel[i]];
+    ignitionTick[i] = this.tick;
+    this.burning.push(i);
+    this.emit();
+    return true;
+  }
+
+  /**
+   * Advance one tick: every burning cell attempts to ignite its 8 neighbors,
+   * then burns down by one. Newly ignited cells start spreading next tick.
+   */
+  step(): TickStats {
+    const { grid, tuning } = this;
+    const { state, fuel, burnTimer, ignitionTick } = grid;
+    const dirs = grid.dirs;
+    const ctx: InfluenceContext = { grid, env: this.env, tick: this.tick };
+
+    if (this.burning.length === 0) {
+      this.lastIgnited = 0;
+      return this.stats();
+    }
+
+    const ignited: number[] = [];
+    for (const from of this.burning) {
+      const row = grid.rowOf(from);
+      const col = grid.colOf(from);
+      for (let d = 0; d < 8; d++) {
+        const dir = dirs[d];
+        const nr = row + dir.dr;
+        const nc = col + dir.dc;
+        if (!grid.inBounds(nr, nc)) continue;
+        const to = nr * grid.cols + nc;
+        if (state[to] !== CellState.Fuel) continue;
+        if (FUEL_BURNABLE[fuel[to]] === 0) continue;
+
+        // ROS-calibrated ignition probability. A frontier cell is attacked
+        // along its cardinal axis AND both forward diagonals (each 1/√2 as
+        // likely per meter), so the union of independent per-pair rolls would
+        // advance the front (1 + √2)× faster than the pair rate — the
+        // CA_GEOMETRY_FACTOR normalizes that out. After normalization the
+        // realized front speed matches ROS_eff (verified in the calibration
+        // tests). Distance sits in the denominator: diagonals are √2 slower.
+        const rosEff = BASE_ROS_M_PER_MIN * this.registry.combined(ctx, from, to, dir);
+        if (rosEff <= 0) continue;
+        let p =
+          (tuning.spreadScale * tuning.minutesPerTick * rosEff) /
+          (dir.distM * CA_GEOMETRY_FACTOR);
+        if (p > tuning.maxSpreadProb) p = tuning.maxSpreadProb;
+
+        if (this.rng() < p) {
+          state[to] = CellState.Burning;
+          burnTimer[to] = this.burnTicksByCode[fuel[to]];
+          ignitionTick[to] = this.tick;
+          ignited.push(to);
+        }
+      }
+    }
+
+    // Burn down; retire exhausted cells.
+    const survivors: number[] = [];
+    for (const i of this.burning) {
+      if (--burnTimer[i] <= 0) {
+        state[i] = CellState.Burned;
+        this.burnedCount++;
+      } else {
+        survivors.push(i);
+      }
+    }
+    for (const i of ignited) survivors.push(i);
+    this.burning = survivors;
+    this.lastIgnited = ignited.length;
+    this.tick++;
+
+    const stats = this.stats();
+    this.emit(stats);
+    return stats;
+  }
+
+  /** Extinguish all fire and reset the clock; terrain layers are kept. */
+  resetFires(): void {
+    const { state, burnTimer, ignitionTick } = this.grid;
+    state.fill(CellState.Fuel);
+    burnTimer.fill(0);
+    ignitionTick.fill(-1);
+    this.burning = [];
+    this.burnedCount = 0;
+    this.lastIgnited = 0;
+    this.tick = 0;
+    this.rng = mulberry32(deriveSeed(this.grid.seed, 0));
+    this.emit();
+  }
+
+  stats(): TickStats {
+    const footprint = this.burning.length + this.burnedCount;
+    return {
+      tick: this.tick,
+      simMinutes: this.tick * this.tuning.minutesPerTick,
+      burningCount: this.burning.length,
+      burnedCount: this.burnedCount,
+      ignitedThisTick: this.lastIgnited,
+      footprintHa: (footprint * this.grid.cellSizeM * this.grid.cellSizeM) / 10_000,
+    };
+  }
+
+  onTick(cb: (stats: TickStats) => void): () => void {
+    this.listeners.add(cb);
+    return () => this.listeners.delete(cb);
+  }
+
+  private emit(stats: TickStats = this.stats()): void {
+    for (const cb of this.listeners) cb(stats);
+  }
+}

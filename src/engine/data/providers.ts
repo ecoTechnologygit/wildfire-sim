@@ -1,0 +1,33 @@
+import type { SimGrid } from '../grid';
+
+/** Provenance of an input: how the data currently reaches the simulation. */
+export type SourceMode = 'manual' | 'synthetic' | 'live' | 'planned';
+
+export interface DataSourceRef {
+  name: string;
+  mode: SourceMode;
+  url?: string;
+  note?: string;
+}
+
+/**
+ * A LayerProvider populates one (or more) grid layers for the simulation
+ * area. Providers are the second extension point of the framework: replacing
+ * a synthetic provider with one that fetches a public dataset upgrades the
+ * whole simulation without touching the engine or the factors.
+ *
+ * Contract:
+ * - `fill` MUST be deterministic w.r.t. `grid.seed` + `grid.bbox` (reproducibility).
+ * - May be async (network fetch); the engine awaits all providers in `ready`.
+ */
+export interface LayerProvider {
+  id: string;
+  source: DataSourceRef;
+  fill(grid: SimGrid): void | Promise<void>;
+}
+
+export interface ProviderSet {
+  elevation: LayerProvider;
+  fuel: LayerProvider;
+  moisture: LayerProvider;
+}

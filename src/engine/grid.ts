@@ -1,0 +1,116 @@
+import type { BBox, DirEntry, GridConfig } from './types';
+
+const M_PER_DEG_LAT = 111_320;
+
+/** Build a bbox of `spanM` meters centered on (lat, lng). */
+export function bboxFromCenter(lat: number, lng: number, spanM: number): BBox {
+  const latSpan = spanM / M_PER_DEG_LAT;
+  const lngSpan = spanM / (M_PER_DEG_LAT * Math.cos((lat * Math.PI) / 180));
+  return {
+    west: lng - lngSpan / 2,
+    east: lng + lngSpan / 2,
+    south: lat - latSpan / 2,
+    north: lat + latSpan / 2,
+  };
+}
+
+/**
+ * Derive a grid configuration from an arbitrary bbox (e.g. the current map
+ * view). Cell size follows from the east-west extent; rows keep cells ~square.
+ */
+export function gridConfigFromBBox(bbox: BBox, seed: number, targetCols = 400): GridConfig {
+  const midLat = (bbox.north + bbox.south) / 2;
+  const lngSpanM = (bbox.east - bbox.west) * M_PER_DEG_LAT * Math.cos((midLat * Math.PI) / 180);
+  const latSpanM = (bbox.north - bbox.south) * M_PER_DEG_LAT;
+  const cellSizeM = lngSpanM / targetCols;
+  const rows = Math.min(480, Math.max(48, Math.round(latSpanM / cellSizeM)));
+  return { rows, cols: targetCols, cellSizeM, bbox, seed };
+}
+
+/**
+ * The simulation grid: flat typed arrays for cache-friendly, allocation-free
+ * per-tick access. All layers are indexed by `row * cols + col`; row 0 is the
+ * NORTH edge of the bbox.
+ */
+export class SimGrid {
+  readonly rows: number;
+  readonly cols: number;
+  readonly size: number;
+  readonly cellSizeM: number;
+  readonly bbox: BBox;
+  readonly seed: number;
+
+  /** CellState per cell. */
+  readonly state: Uint8Array;
+  /** Fuel model id per cell (see FUEL_MODELS). */
+  readonly fuel: Uint8Array;
+  /** Elevation in meters. */
+  readonly elevation: Float32Array;
+  /** Extra fuel moisture 0..1 (raster-driven in the future; 0 = env-only). */
+  readonly moisture: Float32Array;
+  /** Remaining burn ticks while burning. */
+  readonly burnTimer: Uint16Array;
+  /** Tick at which the cell ignited (-1 = never). Used for rendering fire age. */
+  readonly ignitionTick: Int32Array;
+
+  /** Precomputed geometry for the 8 neighbor directions. */
+  readonly dirs: readonly DirEntry[];
+
+  constructor(config: GridConfig) {
+    this.rows = config.rows;
+    this.cols = config.cols;
+    this.size = config.rows * config.cols;
+    this.cellSizeM = config.cellSizeM;
+    this.bbox = config.bbox;
+    this.seed = config.seed;
+
+    this.state = new Uint8Array(this.size);
+    this.fuel = new Uint8Array(this.size);
+    this.elevation = new Float32Array(this.size);
+    this.moisture = new Float32Array(this.size);
+    this.burnTimer = new Uint16Array(this.size);
+    this.ignitionTick = new Int32Array(this.size).fill(-1);
+
+    const dirs: DirEntry[] = [];
+    for (let dr = -1; dr <= 1; dr++) {
+      for (let dc = -1; dc <= 1; dc++) {
+        if (dr === 0 && dc === 0) continue;
+        const len = Math.hypot(dr, dc);
+        dirs.push({
+          dr,
+          dc,
+          distM: len * config.cellSizeM,
+          ue: dc / len,
+          // Row 0 is north, so -dr points north.
+          un: -dr / len,
+        });
+      }
+    }
+    this.dirs = dirs;
+  }
+
+  idx(row: number, col: number): number {
+    return row * this.cols + col;
+  }
+
+  rowOf(idx: number): number {
+    return (idx / this.cols) | 0;
+  }
+
+  colOf(idx: number): number {
+    return idx % this.cols;
+  }
+
+  inBounds(row: number, col: number): boolean {
+    return row >= 0 && row < this.rows && col >= 0 && col < this.cols;
+  }
+
+  /** Map a geographic coordinate to a cell, or null when outside the grid. */
+  lngLatToCell(lng: number, lat: number): { row: number; col: number } | null {
+    const { west, east, south, north } = this.bbox;
+    if (lng < west || lng > east || lat < south || lat > north) return null;
+    const col = Math.min(this.cols - 1, Math.floor(((lng - west) / (east - west)) * this.cols));
+    const row = Math.min(this.rows - 1, Math.floor(((north - lat) / (north - south)) * this.rows));
+    return { row, col };
+  }
+}

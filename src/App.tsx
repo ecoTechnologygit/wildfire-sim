@@ -1,0 +1,56 @@
+import { useEffect } from 'react';
+import { MapView } from './ui/MapView';
+import { StatusBar } from './ui/StatusBar';
+import { PlaybackBar } from './ui/PlaybackBar';
+import { Legend } from './ui/Legend';
+import { SimulationPanel } from './ui/panels/SimulationPanel';
+import { EnvironmentPanel } from './ui/panels/EnvironmentPanel';
+import { FactorsPanel } from './ui/panels/FactorsPanel';
+import { useSimStore } from './state/store';
+
+export function App() {
+  const untouched = useSimStore((s) => s.stats.burningCount + s.stats.burnedCount === 0);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName ?? '';
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON') return;
+      const st = useSimStore.getState();
+      if (e.code === 'Space') {
+        e.preventDefault();
+        st.toggleRun();
+      } else if (e.key === 's' || e.key === 'S') {
+        st.stepOnce();
+      } else if (e.key === 'r' || e.key === 'R') {
+        st.resetFires();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  return (
+    <div className="app">
+      <StatusBar />
+      <div className="app-body">
+        <div className="map-stage">
+          <MapView />
+          {untouched && (
+            <div className="hint">
+              <span className="hint-key">CLICK MAP TO IGNITE</span>
+              <span className="hint-sub">SPACE RUN · S STEP · R RESET</span>
+            </div>
+          )}
+          <PlaybackBar />
+          <Legend />
+        </div>
+        <aside className="rail">
+          <SimulationPanel />
+          <EnvironmentPanel />
+          <FactorsPanel />
+        </aside>
+      </div>
+    </div>
+  );
+}
