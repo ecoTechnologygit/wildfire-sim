@@ -11,7 +11,25 @@ import {
 } from '../data/openMeteo';
 import type { BBox, EnvironmentState } from '../types';
 
-const BBOX: BBox = { south: 39.7, north: 39.808, west: -121.68, east: -121.54 };
+const BBOX: BBox = {
+  south: 39.708101329500536,
+  north: 39.81589867049946,
+  west: -121.67511593233402,
+  east: -121.53488406766598,
+};
+// Recorded from the production default-bbox request on 2026-07-11. Open-Meteo
+// reports forecast-model grid coordinates, including duplicate snapped cells.
+const DEFAULT_SNAPPED_COORDINATES = [
+  [39.713154, -121.66141], [39.720146, -121.62755], [39.701065, -121.5846],
+  [39.701065, -121.5846], [39.708042, -121.550735], [39.739204, -121.67051],
+  [39.746197, -121.63663], [39.727127, -121.59367], [39.734108, -121.55979],
+  [39.741077, -121.52592], [39.76524, -121.67963], [39.746197, -121.63663],
+  [39.753178, -121.60275], [39.76016, -121.56886], [39.767128, -121.53497],
+  [39.79128, -121.688736], [39.798283, -121.65485], [39.77923, -121.61184],
+  [39.78621, -121.577934], [39.79318, -121.54402], [39.824333, -121.663956],
+  [39.83133, -121.630035], [39.81227, -121.58702], [39.78621, -121.577934],
+  [39.81924, -121.5531],
+] as const;
 interface TestResponseLocation {
   latitude: number;
   longitude: number;
@@ -186,47 +204,81 @@ describe('Open-Meteo validation', () => {
     expect(() => parseOpenMeteoResponse(timeline, lattice)).toThrow(/mismatched hourly timeline/);
   });
 
-  it('rejects duplicate, wrong, and reordered lattice locations within API rounding tolerance', () => {
+  it('accepts recorded model-grid snapping and duplicates while retaining requested lattice geometry', () => {
     const lattice = createWeatherLattice(BBOX);
-    const duplicate = completeResponse(lattice);
-    duplicate[1] = duplicate[0];
-    expect(() => parseOpenMeteoResponse(duplicate, lattice)).toThrow(/requested lattice slot/);
+    const response = DEFAULT_SNAPPED_COORDINATES.map(([latitude, longitude], location) => {
+      const base = responseLocation(latitude, longitude);
+      return responseLocation(latitude, longitude, 168, {
+        hourly: {
+          ...base.hourly,
+          wind_speed_10m: base.hourly.wind_speed_10m.map((value) => value + location),
+        },
+      });
+    });
 
-    const wrong = completeResponse(lattice);
-    wrong[7] = responseLocation(lattice.latitudes[7] + 0.01, lattice.longitudes[7]);
-    expect(() => parseOpenMeteoResponse(wrong, lattice)).toThrow(/requested lattice slot/);
+    expect(lattice.latitudes[0]).toBeCloseTo(39.708101329500536, 10);
+    expect(response[0].latitude).toBe(39.713154);
+    expect(response[2].latitude).toBe(response[3].latitude);
+    expect(response[2].longitude).toBe(response[3].longitude);
 
-    const reordered = completeResponse(lattice);
-    [reordered[5], reordered[6]] = [reordered[6], reordered[5]];
-    expect(() => parseOpenMeteoResponse(reordered, lattice)).toThrow(/requested lattice slot/);
+    const parsed = parseOpenMeteoResponse(response, lattice);
+    const field = new OpenMeteoEnvironmentField(parsed);
+    field.resolveTick(60);
+    const sample: EnvironmentState = {
+      windSpeedMps: 0,
+      windFromDeg: 0,
+      relHumidityPct: 0,
+      airTempC: 0,
+    };
+    field.sampleInto((BBOX.south + BBOX.north) / 2, (BBOX.west + BBOX.east) / 2, sample);
+
+    expect(field.forecast.lattice).toBe(lattice);
+    expect(parsed.windSpeedMps[0]).toBe(4);
+    expect(parsed.windSpeedMps[168]).toBe(5);
+    expect(Object.values(sample).every(Number.isFinite)).toBe(true);
   });
 
-  it('rejects duplicate, reordered, and ambiguous coordinates in a sub-tolerance lattice', () => {
-    const lattice = createWeatherLattice({
-      south: 39.7,
-      north: 39.7006,
-      west: -121.68,
-      east: -121.6794,
-    });
-    expect(lattice.rows).toBe(3);
-    expect(lattice.cols).toBe(3);
-    expect(lattice.longitudes[1] - lattice.longitudes[0]).toBeLessThanOrEqual(0.001);
-    expect(() => parseOpenMeteoResponse(completeResponse(lattice), lattice)).not.toThrow();
+  it('rejects only non-finite or geographically out-of-range returned coordinates', () => {
+    const lattice = createWeatherLattice(BBOX);
+    const invalidLatitude = completeResponse(lattice);
+    invalidLatitude[0].latitude = Number.NaN;
+    expect(() => parseOpenMeteoResponse(invalidLatitude, lattice)).toThrow(/invalid latitude/);
 
-    const duplicate = completeResponse(lattice);
-    duplicate[1] = duplicate[0];
-    expect(() => parseOpenMeteoResponse(duplicate, lattice)).toThrow(/requested lattice slot/);
+    const invalidLongitude = completeResponse(lattice);
+    invalidLongitude[0].longitude = Number.POSITIVE_INFINITY;
+    expect(() => parseOpenMeteoResponse(invalidLongitude, lattice)).toThrow(/invalid longitude/);
 
-    const reordered = completeResponse(lattice);
-    [reordered[0], reordered[1]] = [reordered[1], reordered[0]];
-    expect(() => parseOpenMeteoResponse(reordered, lattice)).toThrow(/requested lattice slot/);
+    const outOfRangeLatitude = completeResponse(lattice);
+    outOfRangeLatitude[0].latitude = 90.0001;
+    expect(() => parseOpenMeteoResponse(outOfRangeLatitude, lattice)).toThrow(/out-of-range coordinates/);
 
-    const ambiguous = completeResponse(lattice);
-    ambiguous[1] = responseLocation(
-      lattice.latitudes[1],
-      (lattice.longitudes[0] + lattice.longitudes[1]) / 2,
-    );
-    expect(() => parseOpenMeteoResponse(ambiguous, lattice)).toThrow(/ambiguously matches/);
+    const outOfRangeLongitude = completeResponse(lattice);
+    outOfRangeLongitude[0].longitude = -180.0001;
+    expect(() => parseOpenMeteoResponse(outOfRangeLongitude, lattice)).toThrow(/out-of-range coordinates/);
+
+    const legalExtremes = completeResponse(lattice);
+    legalExtremes[0].latitude = -90;
+    legalExtremes[0].longitude = 180;
+    expect(() => parseOpenMeteoResponse(legalExtremes, lattice)).not.toThrow();
+  });
+
+  it('retains strict finite-number and weather-range validation', () => {
+    const lattice = createWeatherLattice(BBOX);
+    const nonFiniteHourly = completeResponse(lattice);
+    nonFiniteHourly[3].hourly.wind_speed_10m[4] = Number.NaN;
+    expect(() => parseOpenMeteoResponse(nonFiniteHourly, lattice)).toThrow(/invalid wind_speed_10m\[4\]/);
+
+    const outOfRangeHourly = completeResponse(lattice);
+    outOfRangeHourly[3].hourly.relative_humidity_2m[4] = 101;
+    expect(() => parseOpenMeteoResponse(outOfRangeHourly, lattice)).toThrow(/out-of-range hourly weather/);
+
+    const nonFiniteCurrent = completeResponse(lattice);
+    nonFiniteCurrent[3].current = { ...nonFiniteCurrent[3].current, temperature_2m: Number.POSITIVE_INFINITY };
+    expect(() => parseOpenMeteoResponse(nonFiniteCurrent, lattice)).toThrow(/invalid current\.temperature_2m/);
+
+    const outOfRangeCurrent = completeResponse(lattice);
+    outOfRangeCurrent[3].current = { ...outOfRangeCurrent[3].current, wind_speed_10m: -1 };
+    expect(() => parseOpenMeteoResponse(outOfRangeCurrent, lattice)).toThrow(/out-of-range current weather/);
   });
 
   it('strictly validates current.time against the shared hourly timeline', () => {

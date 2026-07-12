@@ -28,9 +28,9 @@ export function EnvironmentPanel() {
       </header>
 
       {weatherError && (
-        <div className="ctl-row" role="alert" title={weatherError}>
+        <div className="ctl-row" role="alert">
           <span className="ctl-label">OPEN-METEO ERROR</span>
-          <span className="ctl-value">MANUAL CONTROLS AVAILABLE</span>
+          <span className="ctl-value">{weatherError} · MANUAL CONTROLS AVAILABLE</span>
         </div>
       )}
 

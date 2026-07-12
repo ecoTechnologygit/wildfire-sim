@@ -5,9 +5,6 @@ const SAMPLE_SPACING_M = 3_000;
 const MAX_LOCATIONS = 100;
 const M_PER_DEG_LAT = 111_320;
 const FORECAST_HOURS = 7 * 24;
-/** Open-Meteo echoes coordinates rounded to its documented 0.001° precision. */
-const LOCATION_TOLERANCE_DEG = 0.001;
-const LOCATION_DISTANCE_EPSILON = 1e-18;
 const REQUIRED_VARS = [
   'temperature_2m',
   'relative_humidity_2m',
@@ -166,46 +163,12 @@ function parseHourlyTimeline(value: unknown, location: number): string[] {
   return times;
 }
 
-function assertLocation(
-  item: JsonObject,
-  lattice: WeatherLattice,
-  responseIndex: number,
-  assignedSlots: Uint8Array,
-): void {
+function assertLocationCoordinates(item: JsonObject, responseIndex: number): void {
   const latitude = finiteNumber(item.latitude, `latitude at location ${responseIndex}`);
   const longitude = finiteNumber(item.longitude, `longitude at location ${responseIndex}`);
-  let matchedSlot = -1;
-  let bestDistance = Number.POSITIVE_INFINITY;
-  let ambiguous = false;
-
-  for (let slot = 0; slot < assignedSlots.length; slot++) {
-    const latitudeDelta = Math.abs(latitude - lattice.latitudes[slot]);
-    const longitudeDelta = Math.abs(longitude - lattice.longitudes[slot]);
-    if (latitudeDelta > LOCATION_TOLERANCE_DEG || longitudeDelta > LOCATION_TOLERANCE_DEG) continue;
-
-    const distance = latitudeDelta * latitudeDelta + longitudeDelta * longitudeDelta;
-    if (distance + LOCATION_DISTANCE_EPSILON < bestDistance) {
-      matchedSlot = slot;
-      bestDistance = distance;
-      ambiguous = false;
-    } else if (Math.abs(distance - bestDistance) <= LOCATION_DISTANCE_EPSILON) {
-      ambiguous = true;
-    }
+  if (latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180) {
+    throw new Error(`Open-Meteo location ${responseIndex} has out-of-range coordinates`);
   }
-
-  if (matchedSlot < 0) {
-    throw new Error(`Open-Meteo location ${responseIndex} does not match a requested lattice slot`);
-  }
-  if (ambiguous) {
-    throw new Error(`Open-Meteo location ${responseIndex} ambiguously matches multiple requested lattice slots`);
-  }
-  if (matchedSlot !== responseIndex) {
-    throw new Error(`Open-Meteo location ${responseIndex} does not match the requested lattice slot`);
-  }
-  if (assignedSlots[matchedSlot] !== 0) {
-    throw new Error(`Open-Meteo location ${responseIndex} duplicates requested lattice slot ${matchedSlot}`);
-  }
-  assignedSlots[matchedSlot] = 1;
 }
 
 
@@ -220,7 +183,8 @@ export function parseOpenMeteoResponse(payload: unknown, lattice: WeatherLattice
   let hours = 0;
   let referenceTimes: string[] | null = null;
   let referenceCurrentTime: string | null = null;
-  const assignedSlots = new Uint8Array(expectedLocations);
+  // Open-Meteo preserves request order but reports forecast-model grid coordinates.
+  // Keep the requested lattice as interpolation geometry and use response order as slot mapping.
   let windSpeedMps!: Float32Array;
   let windFromDeg!: Float32Array;
   let relHumidityPct!: Float32Array;
@@ -229,7 +193,7 @@ export function parseOpenMeteoResponse(payload: unknown, lattice: WeatherLattice
   for (let location = 0; location < locations.length; location++) {
     const item = locations[location];
     if (!isObject(item)) throw new Error(`Open-Meteo location ${location} is malformed`);
-    assertLocation(item, lattice, location, assignedSlots);
+    assertLocationCoordinates(item, location);
 
     const current = objectAt(item, 'current', location);
     const currentUnits = objectAt(item, 'current_units', location);
