@@ -1,0 +1,1966 @@
+b638d91 T1: harden weather response validation
+c5e5e85 T1: complete field and provenance regressions
+66df729 T1: fix live weather review findings
+e1b85f9 T1: ignore linked dependencies
+c5174fe T1: add source-local Open-Meteo weather fields
+
+diff --git a/.gitignore b/.gitignore
+index 3c25e1e..cb4b03c 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -1,3 +1,3 @@
+-node_modules/
++node_modules
+ dist/
+ *.log
+diff --git a/.omp/line/context/conventions.md b/.omp/line/context/conventions.md
+new file mode 100644
+index 0000000..ec52c38
+--- /dev/null
++++ b/.omp/line/context/conventions.md
+@@ -0,0 +1,6 @@
++# Conventions
++
++Patterns builders MUST follow in this repo. Maintained by the line orchestrator.
++Keep under ~150 lines; compact, don't accumulate.
++
++- (none recorded yet)
+diff --git a/.omp/line/context/decisions.md b/.omp/line/context/decisions.md
+new file mode 100644
+index 0000000..ec33408
+--- /dev/null
++++ b/.omp/line/context/decisions.md
+@@ -0,0 +1,3 @@
++# Decision log
++
++Append-only, one line each: `T<id> — <decision> — <why>`.
+diff --git a/.omp/line/context/repo-map.md b/.omp/line/context/repo-map.md
+new file mode 100644
+index 0000000..0217d02
+--- /dev/null
++++ b/.omp/line/context/repo-map.md
+@@ -0,0 +1,6 @@
++# Repo map
++
++Entry points, key modules, where things live. Orchestrator: fill this on first run,
++refresh when structure shifts. Keep under ~150 lines.
++
++- (not mapped yet)
+diff --git a/.omp/line/runs/T1/decision.md b/.omp/line/runs/T1/decision.md
+new file mode 100644
+index 0000000..e47db39
+--- /dev/null
++++ b/.omp/line/runs/T1/decision.md
+@@ -0,0 +1,11 @@
++# T1 exceptional rework #3 decision
++
++Coordinate validation retains the documented 0.001° Open-Meteo echo bound but no longer treats every in-bound coordinate as the response-index slot. It finds the unique nearest requested lattice point, rejects equal-distance ambiguity, requires that point to be the response-index slot, and records each slot exactly once. This preserves valid exact responses for sub-tolerance 3×3 lattices while rejecting duplicated, reordered, wrong, and midpoint-ambiguous coordinates.
++
++`current.time` now uses the same calendar-valid ISO-minute parser as the hourly timeline, with hourly timestamps additionally constrained to `:00`. Every current timestamp must fall within its response's complete hourly forecast window and match the other locations in the batch. Hourly timeline agreement is checked first so a shifted location still reports the more fundamental batch-timeline defect.
++
++The active-front regression now ignites and observably samples the hazardous eastern source before the humid western source. It asserts sample order `hazardous, humid`, exactly two samples, the hazardous representative weather, and `active-front` provenance after the tick. Spread tuning is fixed at 20 so the reordered deterministic random stream still produces a distinct hazardous-region footprint while the humid region remains unchanged.
++
++Rejected alternatives: shrinking the global tolerance without one-to-one assignment, accepting arbitrary current strings, remapping reordered payload entries, or relying on ignition comments without observing source sample order.
++
++Evidence: the focused Open-Meteo/environment suites passed 15 tests; all five prior T1-focused suites passed 41 tests; `tsc --noEmit` passed with no diagnostics.
+diff --git a/.omp/line/runs/T1/handoff.md b/.omp/line/runs/T1/handoff.md
+new file mode 100644
+index 0000000..37a21cd
+--- /dev/null
++++ b/.omp/line/runs/T1/handoff.md
+@@ -0,0 +1,9 @@
++# T1 handoff
++
++- Coordinate echoes map to one unique nearest requested slot within 0.001°, then must preserve batch order and one-use-per-slot.
++- Sub-tolerance lattices accept exact coordinates but reject duplicates, reorderings, wrong points, and equidistant ambiguity.
++- `current.time` must be calendar-valid ISO minute precision, inside the hourly horizon, and identical across locations.
++- The active-front regression observes sample order `hazardous, humid`; the maximum is deliberately not last.
++- It asserts two samples, hazardous representative weather, and `active-front` provenance after the tick.
++- Preserve same-pass representative selection; do not add a second weather scan.
++- Focused evidence: 41 tests in five T1 suites passed; `tsc --noEmit` passed.
+diff --git a/.omp/line/runs/T1/plan.md b/.omp/line/runs/T1/plan.md
+new file mode 100644
+index 0000000..b2d7fdc
+--- /dev/null
++++ b/.omp/line/runs/T1/plan.md
+@@ -0,0 +1,17 @@
++# T1 exceptional rework #3 plan
++
++## Approach
++1. Replace tolerance-only coordinate lookup with a defensive one-to-one assignment: every returned coordinate must match exactly one requested lattice slot, and every requested slot must be assigned exactly once. Reject zero-match, multi-match, duplicate, and reordered/adjacent substitution payloads.
++2. Parse `current.time` as a strict Open-Meteo timestamp and require it to agree with the response's hourly timeline semantics, while preserving the existing all-or-nothing fetch behavior.
++3. Strengthen the active-front representative regression so the maximum-risk burning source is visited before a lower-risk final source; assert both representative weather and provenance without adding a second field scan.
++
++## Files to touch
++- `src/engine/data/openMeteo.ts`
++- `src/engine/__tests__/openMeteo.test.ts`
++- `src/engine/__tests__/environmentField.test.ts`
++- `.omp/line/runs/T1/{plan,decision,handoff}.md`
++
++## Exact evidence
++- `./node_modules/.bin/vitest run src/engine/__tests__/openMeteo.test.ts src/engine/__tests__/environmentField.test.ts` — 2 files and 15 tests passed.
++- `./node_modules/.bin/vitest run src/engine/__tests__/openMeteo.test.ts src/engine/__tests__/environmentField.test.ts src/engine/__tests__/storeWeather.test.ts src/engine/__tests__/engine.test.ts src/ui/__tests__/StatusBar.test.ts` — all 5 prior T1-focused files and 41 tests passed.
++- `./node_modules/.bin/tsc --noEmit` — passed with no diagnostics.
+diff --git a/.omp/line/runs/T1/task.md b/.omp/line/runs/T1/task.md
+new file mode 100644
+index 0000000..4d8ffe1
+--- /dev/null
++++ b/.omp/line/runs/T1/task.md
+@@ -0,0 +1,76 @@
++# T1 — Open-Meteo LIVE mode with per-cell forecast weather
++
++status: building · rework: 0 · created: 2026-07-12T01:09:25.690Z
++
++## Spec
++
++# Open-Meteo LIVE mode with per-cell forecast weather
++
++## Pitch — what & why
++The Environment panel is manual-only while the data catalog promises Open-Meteo. A single global or fire-centroid weather value is inaccurate when a front spans terrain or multiple fires occupy different parts of the grid: wind affects spread nonlinearly, so averaging locations can create conditions that exist nowhere and suppress dangerous local wind. LIVE mode should expose the forecast as a spatial field sampled where each burning cell spreads.
++
++## Goal
++FETCH LIVE retrieves current conditions plus a 7-day hourly Open-Meteo forecast on a coarse lattice covering the captured simulation bbox. While LIVE, the engine samples temporally and spatially interpolated wind speed/direction, RH, and temperature once per burning source cell and uses that local environment for its neighbor spread attempts. MANUAL mode remains the same behavior expressed as a constant environment field. The UI reports the most hazardous active-front sample without altering the per-cell model. Mark the Open-Meteo catalog source `wired`.
++
++## Decisions (settled)
++- **Per-cell field, not centroid/global env** (accuracy-first user decision). Do not add a burning centroid as the atmospheric coupling and do not use a store-side per-tick `setEnv` follow loop.
++- **Lazy field, not full-grid weather rasters.** Resolve forecast values at coarse sample points once per tick, then bilinearly sample once per burning source cell; reuse that sample for its up-to-eight neighbor attempts. Target complexity: O(samples + burning cells), allocation-free in the spread hot path.
++- **Dynamic sampling density:** approximately 3 km spacing across the bbox, including bbox edges and center where geometry permits, capped at Open-Meteo's 100-location batch limit. Do not hard-code 5×5 for every bbox and do not claim resolution beyond the underlying forecast model.
++- **Temporal behavior:** forecast hour 0 ↔ sim tick 0; sim minutes = `tick × minutesPerTick`; smooth hourly interpolation; hold final values beyond the 7-day horizon. Reset rewinds to forecast hour 0.
++- **Spatial behavior:** temporal interpolation at coarse samples first, then spatial bilinear interpolation at source-cell location. Wind direction uses shortest-arc circular interpolation at every blend (350°→10° crosses 0°).
++- **Manual behavior:** existing controls configure a constant field. Any manual env edit switches LIVE → MANUAL and freezes the currently displayed values plus the edit as the new constant field.
++- **Grid rebuild:** capture-area and reroll rebuilds switch to MANUAL; the fetched field is invalidated and requires one-click refetch. Uniform rule, no reroll special case.
++- **Tick ownership:** field sampling happens inside `SimulationEngine.step()` before factor evaluation, not in Zustand after `onTick`; engine behavior stays deterministic and works without UI/store wiring.
++- **Factor semantics:** `InfluenceContext.env` is local to the current burning source cell. Reuse it for adjacent targets because simulation cells (~30 m default) are far below forecast spatial resolution.
++- **LIVE readout:** show the weather from the currently burning cell with the highest heuristic convergence-risk score, labeled `ACTIVE-FRONT MAX`; with no burning cells, show grid-center weather labeled `GRID CENTER`. This is a display summary only, never an input substituted for the local field.
++- **Current modeling limits stay explicit:** Open-Meteo RH drives the existing ambient-RH heuristic; it is not dead-fuel moisture. Air temperature currently affects the displayed risk index, not spread probability.
++
++## Acceptance criteria
++1. FETCH LIVE issues one batched Open-Meteo request for a dynamically generated ~3 km lattice covering the current bbox, capped at 100 locations, requesting current plus 7-day hourly wind speed/direction, RH, and temperature; success activates LIVE without disabling controls.
++2. At each engine tick in LIVE mode, forecast samples are temporally resolved once, then local env is spatially sampled once per burning source cell and reused for all its neighbor spread attempts. Simulation correctness requires no store/onTick feedback loop.
++3. Two simultaneously burning regions under different forecast samples receive different wind and RH influences in the same tick. An engine behavior test demonstrates spatially divergent spread; a constant-field equivalence test demonstrates unchanged deterministic MANUAL behavior.
++4. Temporal/spatial interpolation is smooth: linear for speed/RH/temp; shortest-arc circular for wind direction; coordinates clamp to lattice edges; sim times clamp before start and hold final values beyond the forecast horizon.
++5. Reset while LIVE rewinds forecast time to hour 0. Editing any env control switches to MANUAL and creates a constant field from the displayed sample plus the edit. Grid rebuild invalidates LIVE and returns to MANUAL.
++6. Fetch failure (offline, timeout, malformed payload, or partial multi-location response) leaves the active field and displayed env untouched, shows a visible error, and does not impair manual operation.
++7. While LIVE with active fire, the panel and risk/status UI display the highest-risk burning-cell weather and label it `ACTIVE-FRONT MAX`; before ignition/after extinction they display grid-center weather labeled `GRID CENTER`. Selection occurs during the existing per-burning-cell sampling pass; no second weather scan.
++8. `src/engine/data/sources.ts` marks `open-meteo` as `wired`; wind and moisture factor source labels reflect LIVE-capable Open-Meteo data.
++9. Pure tests cover batched URL/lattice generation; response validation and unit mapping (`wind_speed_unit=ms`, meteorological from-degrees, RH %, °C); time interpolation; spatial bilinear interpolation; circular wind wrap; edge/horizon clamping; malformed/partial responses.
++10. Hot-path verification shows no per-spread-attempt object allocation, no risk-result allocation per burning cell, and no per-tick materialization of full-grid weather arrays. Weather work scales with coarse samples + burning cells, not total grid cells or neighbor attempts.
++
++## Constraints
++- No API key or server component; direct client-side fetch with timeout, following the LANDFIRE failure/status pattern. One HTTP request per FETCH LIVE action.
++- Preserve deterministic engine execution for a given seed, forecast field, and action sequence; field behavior cannot depend on Zustand or wall-clock progression after fetch.
++- Preserve current manual simulations through a constant-field implementation; no compatibility shim or parallel scalar-vs-field execution path.
++- Keep factor hot paths allocation-free. Temporally resolve the coarse lattice once per tick; do not repeat temporal interpolation independently in wind and moisture factors.
++- Track active-front maximum risk allocation-free during the same source-cell loop (e.g. scalar score helper + copy into reusable representative-env storage); create at most the final UI `RiskIndex` object once per tick.
++- Do not claim Open-Meteo RH is fuel moisture or that point downscaling creates 30 m atmospheric resolution.
++- Request batched `latitude`/`longitude`, `current`, `hourly=temperature_2m,relative_humidity_2m,wind_speed_10m,wind_direction_10m`, `wind_speed_unit=ms`, and `forecast_days=7`; verify wind convention against `WindDial` semantics.
++
++## Pointers / predicted blast radius
++- `src/engine/data/openMeteo.ts` — new: dynamic lattice and batched URL, fetch/validation, forecast field, temporal/spatial interpolation
++- `src/engine/data/sources.ts` — Open-Meteo `wired`
++- `src/engine/types.ts` — environment-field/provider contract and representative-env output
++- `src/engine/engine.ts` — select constant/live field; sample once per burning source; track active-front max during same pass
++- `src/engine/factors.ts` — document/enforce source-local `ctx.env`
++- `src/engine/factors/wind.ts` — remove global object-identity cache assumption; consume local wind allocation-free
++- `src/engine/factors/moisture.ts` — verify local RH behavior and provenance
++- `src/engine/risk.ts` — allocation-free scalar scoring helper plus existing UI result wrapper
++- `src/state/store.ts` — fetch/status/mode orchestration and representative display env; no tick-follow feedback loop
++- `src/ui/panels/EnvironmentPanel.tsx` — FETCH LIVE, status/error/provenance, `ACTIVE-FRONT MAX` / `GRID CENTER` label
++- `src/engine/__tests__/` — provider/interpolation tests, constant-field equivalence, spatial-divergence behavior, determinism/hot-path checks
++
++_Promoted from idea I2._
++
++## Blast radius (predicted)
++
++- src/engine/data/openMeteo.ts
++- src/engine/data/sources.ts
++- src/engine/types.ts
++- src/engine/engine.ts
++- src/engine/factors.ts
++- src/engine/factors/wind.ts
++- src/engine/factors/moisture.ts
++- src/engine/risk.ts
++- src/state/store.ts
++- src/ui/panels/EnvironmentPanel.tsx
++- src/engine/__tests__/
+diff --git a/src/engine/__tests__/engine.test.ts b/src/engine/__tests__/engine.test.ts
+index 065e717..554b88c 100644
+--- a/src/engine/__tests__/engine.test.ts
++++ b/src/engine/__tests__/engine.test.ts
+@@ -13,6 +13,8 @@ import {
+ } from '../data/synthetic';
+ import {
+   CellState,
++  ConstantEnvironmentField,
++  DEFAULT_ENV,
+   FBFM,
+   FUEL_BY_CODE,
+   FUEL_MODELS,
+@@ -22,6 +24,10 @@ import {
+ 
+ const SIZE = 48;
+ 
++function manualField(patch: Partial<EnvironmentState> = {}): ConstantEnvironmentField {
++  return new ConstantEnvironmentField({ ...DEFAULT_ENV, ...patch });
++}
++
+ function makeEngine(opts: {
+   seed?: number;
+   env?: Partial<EnvironmentState>;
+@@ -34,7 +40,7 @@ function makeEngine(opts: {
+   return new SimulationEngine({
+     grid: config,
+     factors: opts.factors ?? defaultFactors(),
+-    env: { windSpeedMps: 0, relHumidityPct: 30, airTempC: 25, windFromDeg: 0, ...opts.env },
++    environmentField: manualField({ windSpeedMps: 0, relHumidityPct: 30, airTempC: 25, windFromDeg: 0, ...opts.env }),
+     providers: opts.providers,
+     factorOverrides: opts.factorOverrides,
+   });
+@@ -338,7 +344,7 @@ describe('ROS calibration', () => {
+     const e = new SimulationEngine({
+       grid: config,
+       factors: defaultFactors(),
+-      env: { windSpeedMps: 0, relHumidityPct: 0, airTempC: 25, windFromDeg: 0 },
++      environmentField: manualField({ windSpeedMps: 0, relHumidityPct: 0, airTempC: 25, windFromDeg: 0 }),
+       providers: { elevation: uniformElevation(500), fuel: uniformFuel(fuelCode), moisture: zeroMoisture },
+     });
+     const igniteCol = 6;
+@@ -377,7 +383,7 @@ describe('resolution invariance', () => {
+   it('derives tick duration from cell size (62.5 m reference), override wins', () => {
+     const bbox = bboxFromCenter(39.76, -121.6, 48 * 100);
+     const config = gridConfigFromBBox(bbox, 42, 48); // 100 m cells
+-    const derived = new SimulationEngine({ grid: config, factors: defaultFactors() });
++    const derived = new SimulationEngine({ grid: config, factors: defaultFactors(), environmentField: manualField() });
+     expect(derived.grid.cellSizeM).toBeCloseTo(100, 6);
+     expect(derived.tuning.minutesPerTick).toBeCloseTo(1.6, 6);
+ 
+@@ -385,6 +391,7 @@ describe('resolution invariance', () => {
+       grid: config,
+       factors: defaultFactors(),
+       tuning: { minutesPerTick: 1 },
++      environmentField: manualField(),
+     });
+     expect(pinned.tuning.minutesPerTick).toBe(1);
+   });
+@@ -394,6 +401,7 @@ describe('resolution invariance', () => {
+       new SimulationEngine({
+         grid: gridConfigFromBBox(bboxFromCenter(39.76, -121.6, 48 * cellM), 42, 48),
+         factors: defaultFactors(),
++        environmentField: manualField(),
+       });
+     const coarse = mk(100); // τ = 1.6 min
+     const fine = mk(50); //   τ = 0.8 min
+@@ -418,7 +426,7 @@ describe('resolution invariance', () => {
+       const e = new SimulationEngine({
+         grid: config,
+         factors: defaultFactors(),
+-        env: { windSpeedMps: 10, windFromDeg: 270, relHumidityPct: 30, airTempC: 25 },
++        environmentField: manualField({ windSpeedMps: 10, windFromDeg: 270, relHumidityPct: 30, airTempC: 25 }),
+         providers: { elevation: uniformElevation(500), fuel: uniformFuel(FBFM.GR2), moisture: zeroMoisture },
+       });
+       const igniteCol = Math.round(cols * 0.25);
+diff --git a/src/engine/__tests__/environmentField.test.ts b/src/engine/__tests__/environmentField.test.ts
+new file mode 100644
+index 0000000..51eed58
+--- /dev/null
++++ b/src/engine/__tests__/environmentField.test.ts
+@@ -0,0 +1,187 @@
++import { describe, expect, it, vi } from 'vitest';
++import { SimulationEngine, type EngineOptions } from '../engine';
++import type { SpreadFactor } from '../factors';
++import { windFactor } from '../factors/wind';
++import { moistureFactor } from '../factors/moisture';
++import { defaultFactors } from '../factors/index';
++import { uniformElevation, uniformFuel, zeroMoisture } from '../data/synthetic';
++import {
++  CellState,
++  ConstantEnvironmentField,
++  FBFM,
++  type EnvironmentField,
++  type EnvironmentState,
++  type GridConfig,
++} from '../types';
++
++const GRID: GridConfig = {
++  rows: 32,
++  cols: 32,
++  cellSizeM: 60,
++  bbox: { north: 40, south: 39.9, east: -121.9, west: -122 },
++  seed: 7331,
++};
++const MANUAL: EnvironmentState = {
++  windSpeedMps: 7,
++  windFromDeg: 270,
++  relHumidityPct: 31,
++  airTempC: 29,
++};
++
++function providers(): EngineOptions['providers'] {
++  return { elevation: uniformElevation(), fuel: uniformFuel(FBFM.GR2), moisture: zeroMoisture };
++}
++
++function stateHash(state: Uint8Array): string {
++  let hash = 0x811c9dc5;
++  for (const value of state) {
++    hash ^= value;
++    hash = Math.imul(hash, 0x01000193);
++  }
++  return (hash >>> 0).toString(16).padStart(8, '0');
++}
++
++class DividedField implements EnvironmentField {
++  readonly mode = 'live' as const;
++  resolveCalls = 0;
++  sampleCalls = 0;
++  readonly sampleOrder: string[] = [];
++
++  resolveTick(_simMinutes: number): void {
++    this.resolveCalls++;
++  }
++
++  sampleInto(_lat: number, lng: number, out: EnvironmentState): void {
++    this.sampleCalls++;
++    const region = lng < -121.95 ? 'humid' : 'hazardous';
++    this.sampleOrder.push(region);
++    if (region === 'humid') {
++      out.windSpeedMps = 5;
++      out.windFromDeg = 0;
++      out.relHumidityPct = 95;
++      out.airTempC = 5;
++    } else {
++      out.windSpeedMps = 25;
++      out.windFromDeg = 270;
++      out.relHumidityPct = 5;
++      out.airTempC = 40;
++    }
++  }
++}
++
++describe('engine environment fields', () => {
++  it('keeps MANUAL constant-field behavior fixed to a deterministic regression oracle', () => {
++    const engine = new SimulationEngine({
++      grid: GRID,
++      providers: providers(),
++      factors: defaultFactors(),
++      environmentField: new ConstantEnvironmentField(MANUAL),
++    });
++    expect(engine.ignite(16, 16)).toBe(true);
++    for (let tick = 0; tick < 12; tick++) engine.step();
++
++    expect(engine.stats()).toEqual({
++      tick: 12,
++      simMinutes: 11.52,
++      burningCount: 1,
++      burnedCount: 2,
++      ignitedThisTick: 1,
++      footprintHa: 1.08,
++    });
++    expect(stateHash(engine.grid.state)).toBe('99d05378');
++  });
++
++  it('samples and prepares weather once per source while production wind and RH influences diverge', () => {
++    const weather = new DividedField();
++    const windInfluences = new Set<number>();
++    const moistureInfluences = new Set<number>();
++    let influenceCalls = 0;
++    const observedProductionWeather: SpreadFactor = {
++      id: 'observed-production-weather',
++      label: 'Observed production weather',
++      description: 'Runs the production wind and moisture factors while recording their outputs.',
++      source: { name: 'test', mode: 'synthetic' },
++      defaultWeight: 1,
++      influence(ctx, from, to, dir) {
++        influenceCalls++;
++        const wind = windFactor.influence(ctx, from, to, dir);
++        const moisture = moistureFactor.influence(ctx, from, to, dir);
++        windInfluences.add(Math.round(wind * 1_000_000));
++        moistureInfluences.add(Math.round(moisture * 1_000_000));
++        return wind * moisture;
++      },
++    };
++    const engine = new SimulationEngine({
++      grid: GRID,
++      providers: providers(),
++      factors: [observedProductionWeather],
++      environmentField: weather,
++      tuning: { maxSpreadProb: 0.9, spreadScale: 20 },
++    });
++    // Source iteration follows ignition order: visit the hazardous maximum first,
++    // then a lower-risk humid source so last-source substitution cannot satisfy the oracle.
++    expect(engine.ignite(16, 26)).toBe(true);
++    expect(engine.ignite(16, 5)).toBe(true);
++    weather.resolveCalls = 0;
++    expect(engine.representativeSample).toBe('grid-center');
++    weather.sampleCalls = 0;
++    weather.sampleOrder.length = 0;
++
++    const sin = vi.spyOn(Math, 'sin');
++    const cos = vi.spyOn(Math, 'cos');
++    engine.step();
++    const regionalIgnitions = (row: number, col: number) => {
++      const ignitions: string[] = [];
++      for (let dr = -1; dr <= 1; dr++) {
++        for (let dc = -1; dc <= 1; dc++) {
++          if (dr === 0 && dc === 0) continue;
++          const idx = engine.grid.idx(row + dr, col + dc);
++          if (engine.grid.state[idx] !== CellState.Fuel) ignitions.push(`${dr},${dc}`);
++        }
++      }
++      return ignitions;
++    };
++    expect({
++      humidWest: regionalIgnitions(16, 5),
++      dryWindyEast: regionalIgnitions(16, 26),
++    }).toEqual({
++      humidWest: [],
++      dryWindyEast: ['-1,0', '-1,1', '0,1', '1,1'],
++    });
++
++    expect(weather.resolveCalls).toBe(1);
++    expect(weather.sampleCalls).toBe(2);
++    expect(weather.sampleOrder).toEqual(['hazardous', 'humid']);
++    expect(sin).toHaveBeenCalledTimes(2);
++    expect(cos).toHaveBeenCalledTimes(2);
++    sin.mockRestore();
++    cos.mockRestore();
++    expect(influenceCalls).toBeGreaterThan(2);
++    expect(windInfluences.size).toBeGreaterThan(1);
++    expect(moistureInfluences.size).toBeGreaterThan(1);
++    expect(engine.env).toMatchObject({ windSpeedMps: 25, relHumidityPct: 5, airTempC: 40 });
++    expect(engine.representativeSample).toBe('active-front');
++  });
++
++  it('rewinds field time and restores the grid-center representative on reset', () => {
++    const resolvedMinutes: number[] = [];
++    const field: EnvironmentField = {
++      mode: 'live',
++      resolveTick(minutes) { resolvedMinutes.push(minutes); },
++      sampleInto(_lat, _lng, out) {
++        out.windSpeedMps = resolvedMinutes.at(-1) ?? -1;
++        out.windFromDeg = 0;
++        out.relHumidityPct = 50;
++        out.airTempC = 20;
++      },
++    };
++    const engine = new SimulationEngine({ grid: GRID, providers: providers(), factors: [], environmentField: field });
++    engine.ignite(16, 16);
++    engine.step();
++    engine.step();
++    engine.resetFires();
++    expect(resolvedMinutes.at(-1)).toBe(0);
++    expect(engine.tick).toBe(0);
++    expect(engine.env.windSpeedMps).toBe(0);
++  });
++});
+diff --git a/src/engine/__tests__/openMeteo.test.ts b/src/engine/__tests__/openMeteo.test.ts
+new file mode 100644
+index 0000000..74f6c23
+--- /dev/null
++++ b/src/engine/__tests__/openMeteo.test.ts
+@@ -0,0 +1,311 @@
++import { describe, expect, it, vi } from 'vitest';
++import {
++  OpenMeteoEnvironmentField,
++  buildOpenMeteoUrl,
++  circularLerpDegrees,
++  fetchOpenMeteoField,
++  createWeatherLattice,
++  parseOpenMeteoResponse,
++  type OpenMeteoForecastData,
++  type WeatherLattice,
++} from '../data/openMeteo';
++import type { BBox, EnvironmentState } from '../types';
++
++const BBOX: BBox = { south: 39.7, north: 39.808, west: -121.68, east: -121.54 };
++interface TestResponseLocation {
++  latitude: number;
++  longitude: number;
++  current_units: Record<string, unknown>;
++  current: Record<string, unknown>;
++  hourly_units: Record<string, unknown>;
++  hourly: {
++    time: string[];
++    temperature_2m: number[];
++    relative_humidity_2m: number[];
++    wind_speed_10m: number[];
++    wind_direction_10m: number[];
++  };
++}
++
++
++function responseLocation(
++  latitude: number,
++  longitude: number,
++  hours = 168,
++  overrides: Partial<TestResponseLocation> = {},
++): TestResponseLocation {
++  return {
++    latitude,
++    longitude,
++    current_units: {
++      time: 'iso8601', interval: 'seconds', temperature_2m: '°C', relative_humidity_2m: '%',
++      wind_speed_10m: 'm/s', wind_direction_10m: '°',
++    },
++    current: {
++      time: '2026-07-11T00:00', interval: 900, temperature_2m: 20,
++      relative_humidity_2m: 40, wind_speed_10m: 4, wind_direction_10m: 350,
++    },
++    hourly_units: {
++      time: 'iso8601', temperature_2m: '°C', relative_humidity_2m: '%',
++      wind_speed_10m: 'm/s', wind_direction_10m: '°',
++    },
++    hourly: {
++      time: Array.from({ length: hours }, (_, hour) => new Date(Date.UTC(2026, 6, 11, hour)).toISOString().slice(0, 16)),
++      temperature_2m: Array.from({ length: hours }, (_, hour) => 20 + hour * 10),
++      relative_humidity_2m: Array.from({ length: hours }, (_, hour) => hour === 0 ? 40 : 60),
++      wind_speed_10m: Array.from({ length: hours }, (_, hour) => 4 + hour * 4),
++      wind_direction_10m: Array.from({ length: hours }, (_, hour) => hour === 0 ? 350 : 10),
++    },
++    ...overrides,
++  };
++}
++
++function completeResponse(lattice: WeatherLattice): TestResponseLocation[] {
++  return Array.from({ length: lattice.rows * lattice.cols }, (_, location) =>
++    responseLocation(lattice.latitudes[location], lattice.longitudes[location]));
++}
++
++function syntheticForecast(
++  lattice: WeatherLattice,
++  hours: number,
++  value: (location: number, hour: number) => EnvironmentState,
++): OpenMeteoForecastData {
++  const size = lattice.rows * lattice.cols * hours;
++  const windSpeedMps = new Float32Array(size);
++  const windFromDeg = new Float32Array(size);
++  const relHumidityPct = new Float32Array(size);
++  const airTempC = new Float32Array(size);
++  for (let location = 0; location < lattice.rows * lattice.cols; location++) {
++    for (let hour = 0; hour < hours; hour++) {
++      const offset = location * hours + hour;
++      const env = value(location, hour);
++      windSpeedMps[offset] = env.windSpeedMps;
++      windFromDeg[offset] = env.windFromDeg;
++      relHumidityPct[offset] = env.relHumidityPct;
++      airTempC[offset] = env.airTempC;
++    }
++  }
++  return { lattice, hours, windSpeedMps, windFromDeg, relHumidityPct, airTempC };
++}
++
++describe('Open-Meteo lattice and request', () => {
++  it('generates a dynamic edge/center-inclusive ~3 km lattice and caps batches at 100', () => {
++    const lattice = createWeatherLattice(BBOX);
++    expect(lattice.rows).toBe(5);
++    expect(lattice.cols).toBe(5);
++    expect(lattice.latitudes[0]).toBe(BBOX.south);
++    expect(lattice.longitudes[0]).toBe(BBOX.west);
++    expect(lattice.latitudes[12]).toBeCloseTo((BBOX.south + BBOX.north) / 2);
++    expect(lattice.longitudes[12]).toBeCloseTo((BBOX.west + BBOX.east) / 2);
++    expect(lattice.latitudes[24]).toBe(BBOX.north);
++    expect(lattice.longitudes[24]).toBe(BBOX.east);
++
++    const large = createWeatherLattice({ south: 35, north: 36, west: -122, east: -120 });
++    expect(large.rows * large.cols).toBeLessThanOrEqual(100);
++    expect(large.rows % 2).toBe(1);
++    expect(large.cols % 2).toBe(1);
++  });
++
++  it('builds one batched current plus 7-day hourly request with explicit units', () => {
++    const lattice = createWeatherLattice(BBOX);
++    const url = new URL(buildOpenMeteoUrl(lattice));
++    expect(url.origin + url.pathname).toBe('https://api.open-meteo.com/v1/forecast');
++    expect(url.searchParams.get('latitude')?.split(',')).toHaveLength(25);
++    expect(url.searchParams.get('longitude')?.split(',')).toHaveLength(25);
++    expect(url.searchParams.get('current')).toBe('temperature_2m,relative_humidity_2m,wind_speed_10m,wind_direction_10m');
++    expect(url.searchParams.get('hourly')).toBe('temperature_2m,relative_humidity_2m,wind_speed_10m,wind_direction_10m');
++    expect(url.searchParams.get('wind_speed_unit')).toBe('ms');
++    expect(url.searchParams.get('forecast_days')).toBe('7');
++  });
++
++  it('uses a single fetch and aborts a stalled request at the timeout', async () => {
++    const lattice = createWeatherLattice(BBOX);
++    const payload = completeResponse(lattice);
++    const successfulFetch = vi.fn(async () => ({
++      ok: true,
++      status: 200,
++      json: async () => payload,
++    }) as Response);
++    await fetchOpenMeteoField(BBOX, { fetchImpl: successfulFetch as typeof fetch, timeoutMs: 100 });
++    expect(successfulFetch).toHaveBeenCalledTimes(1);
++
++    const stalledFetch = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
++      init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true });
++    }));
++    await expect(fetchOpenMeteoField(BBOX, {
++      fetchImpl: stalledFetch as typeof fetch,
++      timeoutMs: 5,
++    })).rejects.toThrow(/timed out/);
++    expect(stalledFetch).toHaveBeenCalledTimes(1);
++  });
++});
++
++describe('Open-Meteo validation', () => {
++  it('maps validated m/s, meteorological from-degrees, RH %, and °C series', () => {
++
++    const lattice = createWeatherLattice(BBOX);
++    const parsed = parseOpenMeteoResponse(completeResponse(lattice), lattice);
++    expect(parsed.hours).toBe(168);
++    expect(Array.from(parsed.windSpeedMps.slice(0, 2))).toEqual([4, 8]);
++    expect(Array.from(parsed.windFromDeg.slice(0, 2))).toEqual([350, 10]);
++    expect(Array.from(parsed.relHumidityPct.slice(0, 2))).toEqual([40, 60]);
++    expect(Array.from(parsed.airTempC.slice(0, 2))).toEqual([20, 30]);
++  });
++
++  it('rejects partial batches and malformed series', () => {
++    const lattice = createWeatherLattice(BBOX);
++    expect(() => parseOpenMeteoResponse(completeResponse(lattice).slice(1), lattice)).toThrow(/24 of 25/);
++
++    const malformed = completeResponse(lattice);
++    const original = malformed[4].hourly;
++    malformed[4] = responseLocation(lattice.latitudes[4], lattice.longitudes[4], 168, {
++      hourly: { ...original, temperature_2m: [20] },
++    });
++    expect(() => parseOpenMeteoResponse(malformed, lattice)).toThrow(/hourly/);
++  });
++
++  it('rejects invalid timestamps, non-hourly cadence, truncated horizons, and mismatched timelines', () => {
++    const lattice = createWeatherLattice(BBOX);
++    const invalid = completeResponse(lattice);
++    invalid[0].hourly.time[5] = 'not-a-time';
++    expect(() => parseOpenMeteoResponse(invalid, lattice)).toThrow(/invalid hourly timestamp/);
++
++    const cadence = completeResponse(lattice);
++    cadence[0].hourly.time[5] = '2026-07-11T06:00';
++    expect(() => parseOpenMeteoResponse(cadence, lattice)).toThrow(/non-hourly forecast cadence/);
++
++    const truncated = completeResponse(lattice);
++    truncated[0] = responseLocation(lattice.latitudes[0], lattice.longitudes[0], 2);
++    expect(() => parseOpenMeteoResponse(truncated, lattice)).toThrow(/complete 7-day/);
++
++    const timeline = completeResponse(lattice);
++    timeline[1].hourly.time = Array.from(
++      { length: 168 },
++      (_, hour) => new Date(Date.UTC(2026, 6, 12, hour)).toISOString().slice(0, 16),
++    );
++    expect(() => parseOpenMeteoResponse(timeline, lattice)).toThrow(/mismatched hourly timeline/);
++  });
++
++  it('rejects duplicate, wrong, and reordered lattice locations within API rounding tolerance', () => {
++    const lattice = createWeatherLattice(BBOX);
++    const duplicate = completeResponse(lattice);
++    duplicate[1] = duplicate[0];
++    expect(() => parseOpenMeteoResponse(duplicate, lattice)).toThrow(/requested lattice slot/);
++
++    const wrong = completeResponse(lattice);
++    wrong[7] = responseLocation(lattice.latitudes[7] + 0.01, lattice.longitudes[7]);
++    expect(() => parseOpenMeteoResponse(wrong, lattice)).toThrow(/requested lattice slot/);
++
++    const reordered = completeResponse(lattice);
++    [reordered[5], reordered[6]] = [reordered[6], reordered[5]];
++    expect(() => parseOpenMeteoResponse(reordered, lattice)).toThrow(/requested lattice slot/);
++  });
++
++  it('rejects duplicate, reordered, and ambiguous coordinates in a sub-tolerance lattice', () => {
++    const lattice = createWeatherLattice({
++      south: 39.7,
++      north: 39.7006,
++      west: -121.68,
++      east: -121.6794,
++    });
++    expect(lattice.rows).toBe(3);
++    expect(lattice.cols).toBe(3);
++    expect(lattice.longitudes[1] - lattice.longitudes[0]).toBeLessThanOrEqual(0.001);
++    expect(() => parseOpenMeteoResponse(completeResponse(lattice), lattice)).not.toThrow();
++
++    const duplicate = completeResponse(lattice);
++    duplicate[1] = duplicate[0];
++    expect(() => parseOpenMeteoResponse(duplicate, lattice)).toThrow(/requested lattice slot/);
++
++    const reordered = completeResponse(lattice);
++    [reordered[0], reordered[1]] = [reordered[1], reordered[0]];
++    expect(() => parseOpenMeteoResponse(reordered, lattice)).toThrow(/requested lattice slot/);
++
++    const ambiguous = completeResponse(lattice);
++    ambiguous[1] = responseLocation(
++      lattice.latitudes[1],
++      (lattice.longitudes[0] + lattice.longitudes[1]) / 2,
++    );
++    expect(() => parseOpenMeteoResponse(ambiguous, lattice)).toThrow(/ambiguously matches/);
++  });
++
++  it('strictly validates current.time against the shared hourly timeline', () => {
++    const lattice = createWeatherLattice(BBOX);
++    const malformed = completeResponse(lattice);
++    malformed[0].current = { ...malformed[0].current, time: 'garbage' };
++    expect(() => parseOpenMeteoResponse(malformed, lattice)).toThrow(/invalid current\.time/);
++
++    const outsideTimeline = completeResponse(lattice);
++    outsideTimeline[0].current = { ...outsideTimeline[0].current, time: '2026-07-10T23:45' };
++    expect(() => parseOpenMeteoResponse(outsideTimeline, lattice)).toThrow(/outside the hourly timeline/);
++
++    const mismatched = completeResponse(lattice);
++    mismatched[1].current = { ...mismatched[1].current, time: '2026-07-11T00:15' };
++    expect(() => parseOpenMeteoResponse(mismatched, lattice)).toThrow(/mismatched current\.time/);
++  });
++
++  it('validates current units independently of hourly units', () => {
++    const lattice = createWeatherLattice(BBOX);
++    const wrongCurrentUnits = completeResponse(lattice);
++    wrongCurrentUnits[0] = responseLocation(lattice.latitudes[0], lattice.longitudes[0], 168, {
++      current_units: { ...wrongCurrentUnits[0].current_units, wind_speed_10m: 'km/h' },
++    });
++    expect(() => parseOpenMeteoResponse(wrongCurrentUnits, lattice)).toThrow(/current_units.*unit/);
++
++    const wrongHourlyUnits = completeResponse(lattice);
++    wrongHourlyUnits[0] = responseLocation(lattice.latitudes[0], lattice.longitudes[0], 168, {
++      hourly_units: { ...wrongHourlyUnits[0].hourly_units, relative_humidity_2m: 'fraction' },
++    });
++    expect(() => parseOpenMeteoResponse(wrongHourlyUnits, lattice)).toThrow(/hourly_units.*unit/);
++  });
++});
++
++describe('forecast interpolation', () => {
++  const lattice = createWeatherLattice(BBOX);
++  const center = { lat: (BBOX.south + BBOX.north) / 2, lng: (BBOX.west + BBOX.east) / 2 };
++
++  it('interpolates time linearly and wind direction by the shortest circular arc', () => {
++    const field = new OpenMeteoEnvironmentField(syntheticForecast(lattice, 2, (_location, hour) => ({
++      windSpeedMps: hour === 0 ? 2 : 10,
++      windFromDeg: hour === 0 ? 350 : 10,
++      relHumidityPct: hour === 0 ? 20 : 60,
++      airTempC: hour === 0 ? 10 : 30,
++    })));
++    const out = {} as EnvironmentState;
++    field.resolveTick(30);
++    field.sampleInto(center.lat, center.lng, out);
++    expect(out).toMatchObject({ windSpeedMps: 6, relHumidityPct: 40, airTempC: 20 });
++    expect(Math.min(out.windFromDeg, 360 - out.windFromDeg)).toBeCloseTo(0);
++    expect(circularLerpDegrees(10, 350, 0.5)).toBe(0);
++  });
++
++  it('bilinearly interpolates space and clamps coordinates and forecast horizons', () => {
++    const field = new OpenMeteoEnvironmentField(syntheticForecast(lattice, 2, (location, hour) => {
++      const row = Math.floor(location / lattice.cols);
++      const col = location % lattice.cols;
++      const base = row * 10 + col * 2;
++      return { windSpeedMps: base + hour * 100, windFromDeg: 350 + col * 5, relHumidityPct: base, airTempC: base };
++    }));
++    const out = {} as EnvironmentState;
++    field.resolveTick(-60);
++    field.sampleInto(center.lat, center.lng, out);
++    expect(out.windSpeedMps).toBeCloseTo(24);
++    expect(out.relHumidityPct).toBeCloseTo(24);
++
++    const wrapField = new OpenMeteoEnvironmentField(syntheticForecast(lattice, 2, (location) => ({
++      windSpeedMps: 5,
++      windFromDeg: location % lattice.cols < 2 ? 350 : 10,
++      relHumidityPct: 30,
++      airTempC: 20,
++    })));
++    wrapField.sampleInto(BBOX.south, BBOX.west + (BBOX.east - BBOX.west) * 0.375, out);
++    expect(Math.min(out.windFromDeg, 360 - out.windFromDeg)).toBeCloseTo(0);
++
++    field.sampleInto(BBOX.north + 10, BBOX.west - 10, out);
++    expect(out.relHumidityPct).toBe(40);
++
++    field.resolveTick(60 * 999);
++    field.sampleInto(BBOX.south, BBOX.west, out);
++    expect(out.windSpeedMps).toBe(100);
++  });
++});
+diff --git a/src/engine/__tests__/storeWeather.test.ts b/src/engine/__tests__/storeWeather.test.ts
+new file mode 100644
+index 0000000..062cad4
+--- /dev/null
++++ b/src/engine/__tests__/storeWeather.test.ts
+@@ -0,0 +1,132 @@
++import { beforeEach, describe, expect, it, vi } from 'vitest';
++import { FBFM, type EnvironmentField, type EnvironmentState } from '../types';
++
++const mocks = vi.hoisted(() => ({ fetchWeather: vi.fn() }));
++
++vi.mock('../data/openMeteo', () => ({ fetchOpenMeteoField: mocks.fetchWeather }));
++vi.mock('../data/landfire', () => ({
++  landfireFuel: () => ({
++    id: 'fuel-test',
++    source: { name: 'test fuel', mode: 'synthetic' },
++    fill(grid: { fuel: Uint8Array }) { grid.fuel.fill(102); },
++  }),
++}));
++
++import { getEngine, useSimStore } from '../../state/store';
++
++class TrackingField implements EnvironmentField {
++  readonly mode = 'live' as const;
++  readonly resolved: number[] = [];
++
++  resolveTick(minutes: number): void {
++    this.resolved.push(minutes);
++  }
++
++  sampleInto(_lat: number, _lng: number, out: EnvironmentState): void {
++    out.windSpeedMps = 12;
++    out.windFromDeg = 350;
++    out.relHumidityPct = 18;
++    out.airTempC = 36;
++  }
++}
++
++describe('weather store transitions', () => {
++  beforeEach(() => {
++    mocks.fetchWeather.mockReset();
++    const state = useSimStore.getState();
++    state.resetFires();
++    state.setEnvField({ windSpeedMps: 6, windFromDeg: 240, relHumidityPct: 28, airTempC: 31 });
++  });
++
++  it('activates LIVE atomically, freezes displayed values on edit, and preserves state on failure', async () => {
++    const first = new TrackingField();
++    mocks.fetchWeather.mockResolvedValueOnce(first);
++    await useSimStore.getState().fetchLiveWeather();
++    let state = useSimStore.getState();
++    expect(state.environmentMode).toBe('live');
++    expect(state.weatherStatus).toBe('live');
++    expect(state.env).toEqual({ windSpeedMps: 12, windFromDeg: 350, relHumidityPct: 18, airTempC: 36 });
++    expect(state.factors.find((factor) => factor.id === 'wind')?.sourceMode).toBe('live');
++    expect(state.factors.find((factor) => factor.id === 'moisture')?.sourceMode).toBe('live');
++
++    state.setEnvField({ airTempC: 41 });
++    state = useSimStore.getState();
++    expect(state.environmentMode).toBe('manual');
++    expect(state.env).toEqual({ windSpeedMps: 12, windFromDeg: 350, relHumidityPct: 18, airTempC: 41 });
++    expect(state.factors.find((factor) => factor.id === 'wind')?.sourceMode).toBe('manual');
++    expect(state.factors.find((factor) => factor.id === 'moisture')?.sourceMode).toBe('manual');
++
++    const second = new TrackingField();
++    mocks.fetchWeather.mockResolvedValueOnce(second);
++    await state.fetchLiveWeather();
++    const beforeFailure = useSimStore.getState();
++    const preservedEnv = beforeFailure.env;
++    const preservedField = getEngine().environmentField;
++    mocks.fetchWeather.mockRejectedValueOnce(new Error('offline'));
++    await beforeFailure.fetchLiveWeather();
++    state = useSimStore.getState();
++    expect(state.environmentMode).toBe('live');
++    expect(state.weatherStatus).toBe('error');
++    expect(state.weatherError).toBe('offline');
++    expect(state.env).toBe(preservedEnv);
++    expect(getEngine().environmentField).toBe(preservedField);
++  });
++
++  it('lets a manual edit deterministically defeat an older deferred LIVE fetch', async () => {
++    let completeFetch: (field: EnvironmentField) => void = () => {
++      throw new Error('fetch resolver was not installed');
++    };
++    const deferred = new Promise<EnvironmentField>((resolve) => {
++      completeFetch = resolve;
++    });
++    mocks.fetchWeather.mockReturnValueOnce(deferred);
++    const request = useSimStore.getState().fetchLiveWeather();
++    useSimStore.getState().setEnvField({ airTempC: 44 });
++    completeFetch(new TrackingField());
++    await request;
++
++    const state = useSimStore.getState();
++    expect(state.environmentMode).toBe('manual');
++    expect(state.weatherStatus).toBe('idle');
++    expect(state.env.airTempC).toBe(44);
++    expect(getEngine().environmentField.mode).toBe('manual');
++  });
++
++  it('keeps grid-center provenance through fetch while burning and ignition before the first step', async () => {
++    const field = new TrackingField();
++    const engine = getEngine();
++    engine.grid.fuel.fill(FBFM.GR2);
++    expect(engine.ignite(10, 10)).toBe(true);
++    expect(useSimStore.getState().weatherSampleLabel).toBe('GRID CENTER');
++
++    mocks.fetchWeather.mockResolvedValueOnce(field);
++    await useSimStore.getState().fetchLiveWeather();
++    expect(useSimStore.getState().weatherSampleLabel).toBe('GRID CENTER');
++    expect(engine.representativeSample).toBe('grid-center');
++
++    engine.step();
++    expect(useSimStore.getState().weatherSampleLabel).toBe('ACTIVE-FRONT MAX');
++    expect(engine.representativeSample).toBe('active-front');
++  });
++
++  it('rewinds LIVE forecast on reset and invalidates it on a grid reroll', async () => {
++    const field = new TrackingField();
++    mocks.fetchWeather.mockResolvedValueOnce(field);
++    await useSimStore.getState().fetchLiveWeather();
++    const engine = getEngine();
++    engine.grid.fuel.fill(FBFM.GR2);
++    engine.ignite(10, 10);
++    engine.step();
++    engine.step();
++    expect(field.resolved.some((minutes) => minutes > 0)).toBe(true);
++
++    useSimStore.getState().resetFires();
++    expect(field.resolved.at(-1)).toBe(0);
++    expect(useSimStore.getState().weatherSampleLabel).toBe('GRID CENTER');
++    useSimStore.getState().rerollSeed();
++    const state = useSimStore.getState();
++    expect(state.environmentMode).toBe('manual');
++    expect(state.weatherStatus).toBe('idle');
++    expect(getEngine().environmentField.mode).toBe('manual');
++  });
++});
+diff --git a/src/engine/data/openMeteo.ts b/src/engine/data/openMeteo.ts
+new file mode 100644
+index 0000000..a226df5
+--- /dev/null
++++ b/src/engine/data/openMeteo.ts
+@@ -0,0 +1,396 @@
++import type { BBox, EnvironmentField, EnvironmentState } from '../types';
++
++const API_URL = 'https://api.open-meteo.com/v1/forecast';
++const SAMPLE_SPACING_M = 3_000;
++const MAX_LOCATIONS = 100;
++const M_PER_DEG_LAT = 111_320;
++const FORECAST_HOURS = 7 * 24;
++/** Open-Meteo echoes coordinates rounded to its documented 0.001° precision. */
++const LOCATION_TOLERANCE_DEG = 0.001;
++const LOCATION_DISTANCE_EPSILON = 1e-18;
++const REQUIRED_VARS = [
++  'temperature_2m',
++  'relative_humidity_2m',
++  'wind_speed_10m',
++  'wind_direction_10m',
++] as const;
++
++export interface WeatherLattice {
++  readonly bbox: BBox;
++  readonly rows: number;
++  readonly cols: number;
++  readonly latitudes: Float64Array;
++  readonly longitudes: Float64Array;
++}
++
++export interface OpenMeteoForecastData {
++  readonly lattice: WeatherLattice;
++  readonly hours: number;
++  readonly windSpeedMps: Float32Array;
++  readonly windFromDeg: Float32Array;
++  readonly relHumidityPct: Float32Array;
++  readonly airTempC: Float32Array;
++}
++
++type JsonObject = Record<string, unknown>;
++
++function isObject(value: unknown): value is JsonObject {
++  return typeof value === 'object' && value !== null && !Array.isArray(value);
++}
++
++function evenIntervals(spanM: number): number {
++  const approximate = Math.max(2, Math.round(spanM / SAMPLE_SPACING_M));
++  return approximate % 2 === 0 ? approximate : approximate + 1;
++}
++
++/** Edge-inclusive, center-inclusive (odd point counts) lattice near 3 km spacing. */
++export function createWeatherLattice(bbox: BBox): WeatherLattice {
++  if (
++    !Number.isFinite(bbox.north) ||
++    !Number.isFinite(bbox.south) ||
++    !Number.isFinite(bbox.east) ||
++    !Number.isFinite(bbox.west) ||
++    bbox.north <= bbox.south ||
++    bbox.east <= bbox.west
++  ) {
++    throw new Error('Open-Meteo requires a finite, non-empty bounding box');
++  }
++
++  const midLatRad = (((bbox.north + bbox.south) / 2) * Math.PI) / 180;
++  const heightM = (bbox.north - bbox.south) * M_PER_DEG_LAT;
++  const widthM = (bbox.east - bbox.west) * M_PER_DEG_LAT * Math.max(Math.cos(midLatRad), 0.01);
++  let rowIntervals = evenIntervals(heightM);
++  let colIntervals = evenIntervals(widthM);
++
++  // Removing two intervals preserves an exact center point and edge coverage.
++  while ((rowIntervals + 1) * (colIntervals + 1) > MAX_LOCATIONS) {
++    const rowSpacing = heightM / rowIntervals;
++    const colSpacing = widthM / colIntervals;
++    if (rowIntervals > 2 && (rowSpacing <= colSpacing || colIntervals === 2)) rowIntervals -= 2;
++    else if (colIntervals > 2) colIntervals -= 2;
++    else throw new Error('Unable to fit weather lattice within Open-Meteo batch limit');
++  }
++
++  const rows = rowIntervals + 1;
++  const cols = colIntervals + 1;
++  const count = rows * cols;
++  const latitudes = new Float64Array(count);
++  const longitudes = new Float64Array(count);
++  let i = 0;
++  for (let row = 0; row < rows; row++) {
++    const lat = bbox.south + ((bbox.north - bbox.south) * row) / rowIntervals;
++    for (let col = 0; col < cols; col++) {
++      latitudes[i] = lat;
++      longitudes[i] = bbox.west + ((bbox.east - bbox.west) * col) / colIntervals;
++      i++;
++    }
++  }
++  return { bbox: { ...bbox }, rows, cols, latitudes, longitudes };
++}
++
++export function buildOpenMeteoUrl(lattice: WeatherLattice): string {
++  const params = new URLSearchParams({
++    latitude: Array.from(lattice.latitudes, (v) => v.toFixed(6)).join(','),
++    longitude: Array.from(lattice.longitudes, (v) => v.toFixed(6)).join(','),
++    current: REQUIRED_VARS.join(','),
++    hourly: REQUIRED_VARS.join(','),
++    wind_speed_unit: 'ms',
++    forecast_days: '7',
++  });
++  return `${API_URL}?${params.toString()}`;
++}
++
++function objectAt(parent: JsonObject, key: string, location: number): JsonObject {
++  const value = parent[key];
++  if (!isObject(value)) throw new Error(`Open-Meteo location ${location} has invalid ${key}`);
++  return value;
++}
++
++function assertUnits(units: JsonObject, location: number, group: string): void {
++  const expected: Record<(typeof REQUIRED_VARS)[number], string> = {
++    temperature_2m: '°C',
++    relative_humidity_2m: '%',
++    wind_speed_10m: 'm/s',
++    wind_direction_10m: '°',
++  };
++  for (const key of REQUIRED_VARS) {
++    if (units[key] !== expected[key]) {
++      throw new Error(`Open-Meteo location ${location} has unexpected ${group}.${key} unit`);
++    }
++  }
++}
++
++function finiteNumber(value: unknown, label: string): number {
++  if (typeof value !== 'number' || !Number.isFinite(value)) throw new Error(`Open-Meteo has invalid ${label}`);
++  return value;
++}
++
++function numericSeries(hourly: JsonObject, key: string, hours: number, location: number): number[] {
++  const values = hourly[key];
++  if (!Array.isArray(values) || values.length !== hours) {
++    throw new Error(`Open-Meteo location ${location} has invalid hourly.${key}`);
++  }
++  return values.map((value, hour) => finiteNumber(value, `${key}[${hour}]`));
++}
++function parseTimestamp(value: unknown, location: number, label: string, hourly: boolean): {
++  text: string;
++  instant: number;
++} {
++  const pattern = hourly
++    ? /^\d{4}-\d{2}-\d{2}T\d{2}:00$/
++    : /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/;
++  if (typeof value !== 'string' || !pattern.test(value)) {
++    throw new Error(`Open-Meteo location ${location} has invalid ${label}`);
++  }
++  const instant = Date.parse(`${value}Z`);
++  if (!Number.isFinite(instant) || new Date(instant).toISOString().slice(0, 16) !== value) {
++    throw new Error(`Open-Meteo location ${location} has invalid ${label}`);
++  }
++  return { text: value, instant };
++}
++
++function parseHourlyTimeline(value: unknown, location: number): string[] {
++  if (!Array.isArray(value) || value.length !== FORECAST_HOURS) {
++    throw new Error(`Open-Meteo location ${location} must contain the complete 7-day hourly timeline`);
++  }
++  let previous = Number.NaN;
++  const times: string[] = [];
++  for (let hour = 0; hour < value.length; hour++) {
++    const parsed = parseTimestamp(value[hour], location, `hourly timestamp ${hour}`, true);
++    if (hour > 0 && parsed.instant - previous !== 60 * 60 * 1_000) {
++      throw new Error(`Open-Meteo location ${location} has a non-hourly forecast cadence`);
++    }
++    previous = parsed.instant;
++    times.push(parsed.text);
++  }
++  return times;
++}
++
++function assertLocation(
++  item: JsonObject,
++  lattice: WeatherLattice,
++  responseIndex: number,
++  assignedSlots: Uint8Array,
++): void {
++  const latitude = finiteNumber(item.latitude, `latitude at location ${responseIndex}`);
++  const longitude = finiteNumber(item.longitude, `longitude at location ${responseIndex}`);
++  let matchedSlot = -1;
++  let bestDistance = Number.POSITIVE_INFINITY;
++  let ambiguous = false;
++
++  for (let slot = 0; slot < assignedSlots.length; slot++) {
++    const latitudeDelta = Math.abs(latitude - lattice.latitudes[slot]);
++    const longitudeDelta = Math.abs(longitude - lattice.longitudes[slot]);
++    if (latitudeDelta > LOCATION_TOLERANCE_DEG || longitudeDelta > LOCATION_TOLERANCE_DEG) continue;
++
++    const distance = latitudeDelta * latitudeDelta + longitudeDelta * longitudeDelta;
++    if (distance + LOCATION_DISTANCE_EPSILON < bestDistance) {
++      matchedSlot = slot;
++      bestDistance = distance;
++      ambiguous = false;
++    } else if (Math.abs(distance - bestDistance) <= LOCATION_DISTANCE_EPSILON) {
++      ambiguous = true;
++    }
++  }
++
++  if (matchedSlot < 0) {
++    throw new Error(`Open-Meteo location ${responseIndex} does not match a requested lattice slot`);
++  }
++  if (ambiguous) {
++    throw new Error(`Open-Meteo location ${responseIndex} ambiguously matches multiple requested lattice slots`);
++  }
++  if (matchedSlot !== responseIndex) {
++    throw new Error(`Open-Meteo location ${responseIndex} does not match the requested lattice slot`);
++  }
++  if (assignedSlots[matchedSlot] !== 0) {
++    throw new Error(`Open-Meteo location ${responseIndex} duplicates requested lattice slot ${matchedSlot}`);
++  }
++  assignedSlots[matchedSlot] = 1;
++}
++
++
++/** Strictly validate and flatten a complete multi-location Open-Meteo response. */
++export function parseOpenMeteoResponse(payload: unknown, lattice: WeatherLattice): OpenMeteoForecastData {
++  const expectedLocations = lattice.rows * lattice.cols;
++  const locations = Array.isArray(payload) ? payload : expectedLocations === 1 ? [payload] : [];
++  if (locations.length !== expectedLocations) {
++    throw new Error(`Open-Meteo returned ${locations.length} of ${expectedLocations} requested locations`);
++  }
++
++  let hours = 0;
++  let referenceTimes: string[] | null = null;
++  let referenceCurrentTime: string | null = null;
++  const assignedSlots = new Uint8Array(expectedLocations);
++  let windSpeedMps!: Float32Array;
++  let windFromDeg!: Float32Array;
++  let relHumidityPct!: Float32Array;
++  let airTempC!: Float32Array;
++
++  for (let location = 0; location < locations.length; location++) {
++    const item = locations[location];
++    if (!isObject(item)) throw new Error(`Open-Meteo location ${location} is malformed`);
++    assertLocation(item, lattice, location, assignedSlots);
++
++    const current = objectAt(item, 'current', location);
++    const currentUnits = objectAt(item, 'current_units', location);
++    const hourly = objectAt(item, 'hourly', location);
++    const hourlyUnits = objectAt(item, 'hourly_units', location);
++    assertUnits(currentUnits, location, 'current_units');
++    assertUnits(hourlyUnits, location, 'hourly_units');
++    const currentTime = parseTimestamp(current.time, location, 'current.time', false);
++    const currentSpeed = finiteNumber(current.wind_speed_10m, `current.wind_speed_10m at location ${location}`);
++    const currentDirection = finiteNumber(current.wind_direction_10m, `current.wind_direction_10m at location ${location}`);
++    const currentHumidity = finiteNumber(current.relative_humidity_2m, `current.relative_humidity_2m at location ${location}`);
++    finiteNumber(current.temperature_2m, `current.temperature_2m at location ${location}`);
++    if (currentSpeed < 0 || currentDirection < 0 || currentDirection > 360 || currentHumidity < 0 || currentHumidity > 100) {
++      throw new Error(`Open-Meteo location ${location} has out-of-range current weather`);
++    }
++
++    const times = parseHourlyTimeline(hourly.time, location);
++    if (location === 0) {
++      referenceTimes = times;
++      hours = FORECAST_HOURS;
++      const size = expectedLocations * hours;
++      windSpeedMps = new Float32Array(size);
++      windFromDeg = new Float32Array(size);
++      relHumidityPct = new Float32Array(size);
++      airTempC = new Float32Array(size);
++    } else if (times.length !== hours || times.some((time, i) => time !== referenceTimes![i])) {
++      throw new Error(`Open-Meteo location ${location} has a mismatched hourly timeline`);
++    }
++    const firstHourlyInstant = Date.parse(`${times[0]}Z`);
++    const endHourlyInstant = Date.parse(`${times[times.length - 1]}Z`) + 60 * 60 * 1_000;
++    if (currentTime.instant < firstHourlyInstant || currentTime.instant >= endHourlyInstant) {
++      throw new Error(`Open-Meteo location ${location} has current.time outside the hourly timeline`);
++    }
++    if (referenceCurrentTime === null) referenceCurrentTime = currentTime.text;
++    else if (currentTime.text !== referenceCurrentTime) {
++      throw new Error(`Open-Meteo location ${location} has a mismatched current.time`);
++    }
++
++    const speed = numericSeries(hourly, 'wind_speed_10m', hours, location);
++    const direction = numericSeries(hourly, 'wind_direction_10m', hours, location);
++    const humidity = numericSeries(hourly, 'relative_humidity_2m', hours, location);
++    const temperature = numericSeries(hourly, 'temperature_2m', hours, location);
++    if (
++      speed.some((value) => value < 0) ||
++      direction.some((value) => value < 0 || value > 360) ||
++      humidity.some((value) => value < 0 || value > 100)
++    ) {
++      throw new Error(`Open-Meteo location ${location} has out-of-range hourly weather`);
++    }
++    const offset = location * hours;
++    for (let hour = 0; hour < hours; hour++) {
++      windSpeedMps[offset + hour] = speed[hour];
++      windFromDeg[offset + hour] = normalizeDegrees(direction[hour]);
++      relHumidityPct[offset + hour] = humidity[hour];
++      airTempC[offset + hour] = temperature[hour];
++    }
++  }
++
++  return { lattice, hours, windSpeedMps, windFromDeg, relHumidityPct, airTempC };
++}
++
++export function normalizeDegrees(degrees: number): number {
++  return ((degrees % 360) + 360) % 360;
++}
++
++export function circularLerpDegrees(from: number, to: number, amount: number): number {
++  const delta = ((to - from + 540) % 360) - 180;
++  return normalizeDegrees(from + delta * amount);
++}
++
++/** Lazy forecast field: O(coarse locations) temporal work, O(1) per source sample. */
++export class OpenMeteoEnvironmentField implements EnvironmentField {
++  readonly mode = 'live' as const;
++  private readonly resolvedWindSpeed: Float32Array;
++  private readonly resolvedWindDirection: Float32Array;
++  private readonly resolvedHumidity: Float32Array;
++  private readonly resolvedTemperature: Float32Array;
++
++  constructor(readonly forecast: OpenMeteoForecastData) {
++    const count = forecast.lattice.rows * forecast.lattice.cols;
++    this.resolvedWindSpeed = new Float32Array(count);
++    this.resolvedWindDirection = new Float32Array(count);
++    this.resolvedHumidity = new Float32Array(count);
++    this.resolvedTemperature = new Float32Array(count);
++    this.resolveTick(0);
++  }
++
++  resolveTick(simMinutes: number): void {
++    const last = this.forecast.hours - 1;
++    const hour = Math.min(Math.max(simMinutes / 60, 0), last);
++    const h0 = Math.floor(hour);
++    const h1 = Math.min(h0 + 1, last);
++    const amount = hour - h0;
++    const count = this.resolvedWindSpeed.length;
++    for (let location = 0; location < count; location++) {
++      const offset = location * this.forecast.hours;
++      const a = offset + h0;
++      const b = offset + h1;
++      this.resolvedWindSpeed[location] = this.forecast.windSpeedMps[a] +
++        (this.forecast.windSpeedMps[b] - this.forecast.windSpeedMps[a]) * amount;
++      this.resolvedWindDirection[location] = circularLerpDegrees(
++        this.forecast.windFromDeg[a],
++        this.forecast.windFromDeg[b],
++        amount,
++      );
++      this.resolvedHumidity[location] = this.forecast.relHumidityPct[a] +
++        (this.forecast.relHumidityPct[b] - this.forecast.relHumidityPct[a]) * amount;
++      this.resolvedTemperature[location] = this.forecast.airTempC[a] +
++        (this.forecast.airTempC[b] - this.forecast.airTempC[a]) * amount;
++    }
++  }
++
++  sampleInto(lat: number, lng: number, out: EnvironmentState): void {
++    const { bbox, rows, cols } = this.forecast.lattice;
++    const x = Math.min(Math.max(((lng - bbox.west) / (bbox.east - bbox.west)) * (cols - 1), 0), cols - 1);
++    const y = Math.min(Math.max(((lat - bbox.south) / (bbox.north - bbox.south)) * (rows - 1), 0), rows - 1);
++    const col0 = Math.min(Math.floor(x), cols - 2);
++    const row0 = Math.min(Math.floor(y), rows - 2);
++    const row1 = row0 + 1;
++    const fx = x - col0;
++    const fy = y - row0;
++    const sw = row0 * cols + col0;
++    const se = sw + 1;
++    const nw = row1 * cols + col0;
++    const ne = nw + 1;
++
++    out.windSpeedMps = bilinear(this.resolvedWindSpeed, sw, se, nw, ne, fx, fy);
++    const southDirection = circularLerpDegrees(this.resolvedWindDirection[sw], this.resolvedWindDirection[se], fx);
++    const northDirection = circularLerpDegrees(this.resolvedWindDirection[nw], this.resolvedWindDirection[ne], fx);
++    out.windFromDeg = circularLerpDegrees(southDirection, northDirection, fy);
++    out.relHumidityPct = bilinear(this.resolvedHumidity, sw, se, nw, ne, fx, fy);
++    out.airTempC = bilinear(this.resolvedTemperature, sw, se, nw, ne, fx, fy);
++  }
++}
++
++function bilinear(values: Float32Array, sw: number, se: number, nw: number, ne: number, fx: number, fy: number): number {
++  const south = values[sw] + (values[se] - values[sw]) * fx;
++  const north = values[nw] + (values[ne] - values[nw]) * fx;
++  return south + (north - south) * fy;
++}
++
++export async function fetchOpenMeteoField(
++  bbox: BBox,
++  options: { signal?: AbortSignal; timeoutMs?: number; fetchImpl?: typeof fetch } = {},
++): Promise<OpenMeteoEnvironmentField> {
++  const lattice = createWeatherLattice(bbox);
++  const controller = new AbortController();
++  const timeoutMs = options.timeoutMs ?? 12_000;
++  const timer = setTimeout(() => controller.abort(new Error('Open-Meteo request timed out')), timeoutMs);
++  const abort = () => controller.abort(options.signal?.reason);
++  options.signal?.addEventListener('abort', abort, { once: true });
++  try {
++    const response = await (options.fetchImpl ?? fetch)(buildOpenMeteoUrl(lattice), { signal: controller.signal });
++    if (!response.ok) throw new Error(`Open-Meteo request failed (${response.status})`);
++    const payload: unknown = await response.json();
++    return new OpenMeteoEnvironmentField(parseOpenMeteoResponse(payload, lattice));
++  } catch (error) {
++    if (controller.signal.aborted) throw new Error('Open-Meteo request timed out or was cancelled');
++    throw error instanceof Error ? error : new Error('Open-Meteo request failed');
++  } finally {
++    clearTimeout(timer);
++    options.signal?.removeEventListener('abort', abort);
++  }
++}
+diff --git a/src/engine/data/sources.ts b/src/engine/data/sources.ts
+index bebc056..7ce6a9e 100644
+--- a/src/engine/data/sources.ts
++++ b/src/engine/data/sources.ts
+@@ -19,7 +19,7 @@ export const PUBLIC_SOURCES: readonly PublicSource[] = [
+     url: 'https://open-meteo.com/',
+     provides: 'Wind speed/direction, RH, temperature (no API key)',
+     consumer: 'environment → wind & moisture factors',
+-    status: 'planned',
++    status: 'wired',
+   },
+   {
+     key: 'usgs-3dep',
+diff --git a/src/engine/engine.ts b/src/engine/engine.ts
+index 834f2fe..c05fc1c 100644
+--- a/src/engine/engine.ts
++++ b/src/engine/engine.ts
+@@ -3,6 +3,7 @@ import { SimGrid } from './grid';
+ import { mulberry32, deriveSeed, type Rng } from './rng';
+ import { syntheticProviders } from './data/synthetic';
+ import type { ProviderSet } from './data/providers';
++import { computeRiskScore } from './risk';
+ import {
+   BASE_ROS_M_PER_MIN,
+   CellState,
+@@ -12,6 +13,7 @@ import {
+   FUEL_RESIDENCE_MIN,
+   FUEL_ROS,
+   REFERENCE_CELL_M,
++  type EnvironmentField,
+   type EnvironmentState,
+   type GridConfig,
+   type SimTuning,
+@@ -21,7 +23,7 @@ import {
+ export interface EngineOptions {
+   grid: GridConfig;
+   tuning?: Partial<SimTuning>;
+-  env?: Partial<EnvironmentState>;
++  environmentField: EnvironmentField;
+   /** Data layers; defaults to the synthetic set. */
+   providers?: ProviderSet;
+   /** Spread factors; defaults come from factors/index.ts at the call site. */
+@@ -51,7 +53,11 @@ export class SimulationEngine {
+   /** Resolves when all providers/factor-prepares finished (sync for synthetic). */
+   readonly ready: Promise<void>;
+ 
+-  env: EnvironmentState;
++  /** Reusable representative sample exposed to UI/store consumers. */
++  readonly env: EnvironmentState = { ...DEFAULT_ENV };
++  environmentField: EnvironmentField;
++  /** Provenance of the values currently stored in `env`. */
++  representativeSample: 'active-front' | 'grid-center' = 'grid-center';
+   tick = 0;
+ 
+   private rng: Rng;
+@@ -61,6 +67,8 @@ export class SimulationEngine {
+   private listeners = new Set<(stats: TickStats) => void>();
+   /** Residence minutes → ticks, precomputed per FBFM40 code for this grid's tick duration. */
+   private readonly burnTicksByCode: Uint16Array;
++  /** One caller-owned source-local sample, reused for every burning cell. */
++  private readonly localEnv: EnvironmentState = { ...DEFAULT_ENV };
+ 
+   constructor(opts: EngineOptions) {
+     this.grid = new SimGrid(opts.grid);
+@@ -71,7 +79,9 @@ export class SimulationEngine {
+       minutesPerTick: this.grid.cellSizeM / REFERENCE_CELL_M,
+       ...opts.tuning,
+     };
+-    this.env = { ...DEFAULT_ENV, ...opts.env };
++    this.environmentField = opts.environmentField;
++    this.environmentField.resolveTick(0);
++    this.sampleGridCenter(this.env);
+     this.rng = mulberry32(deriveSeed(opts.grid.seed, 0));
+ 
+     // Attack window per fuel: a cell keeps igniting neighbors while the front
+@@ -106,9 +116,12 @@ export class SimulationEngine {
+     this.ready = pending.length ? Promise.all(pending).then(() => undefined) : Promise.resolve();
+   }
+ 
+-  /** Replace environment (new object identity lets factors re-derive caches). */
+-  setEnv(patch: Partial<EnvironmentState>): void {
+-    this.env = { ...this.env, ...patch };
++
++  /** Atomically activate a field and refresh its grid-center display sample. */
++  setEnvironmentField(field: EnvironmentField): void {
++    this.environmentField = field;
++    field.resolveTick(this.tick * this.tuning.minutesPerTick);
++    this.sampleGridCenter(this.env);
+   }
+ 
+   /** Ticks a cell of this fuel code sustains combustion on this grid (residence ÷ tick duration). */
+@@ -143,17 +156,37 @@ export class SimulationEngine {
+     const { grid, tuning } = this;
+     const { state, fuel, burnTimer, ignitionTick } = grid;
+     const dirs = grid.dirs;
+-    const ctx: InfluenceContext = { grid, env: this.env, tick: this.tick };
++    const field = this.environmentField;
++    field.resolveTick(this.tick * tuning.minutesPerTick);
++    const ctx: InfluenceContext = {
++      grid,
++      env: this.localEnv,
++      tick: this.tick,
++      windTowardE: 0,
++      windTowardN: 1,
++    };
+ 
+     if (this.burning.length === 0) {
++      this.sampleGridCenter(this.env);
+       this.lastIgnited = 0;
+       return this.stats();
+     }
+ 
++    let representativeRisk = -1;
+     const ignited: number[] = [];
+     for (const from of this.burning) {
+       const row = grid.rowOf(from);
+       const col = grid.colOf(from);
++      const lat = grid.bbox.north - ((row + 0.5) / grid.rows) * (grid.bbox.north - grid.bbox.south);
++      const lng = grid.bbox.west + ((col + 0.5) / grid.cols) * (grid.bbox.east - grid.bbox.west);
++      field.sampleInto(lat, lng, this.localEnv);
++      this.prepareSourceWind(ctx);
++      const sourceRisk = computeRiskScore(this.localEnv);
++      if (sourceRisk > representativeRisk) {
++        representativeRisk = sourceRisk;
++        this.copyEnvironment(this.localEnv, this.env);
++        this.representativeSample = 'active-front';
++      }
+       for (let d = 0; d < 8; d++) {
+         const dir = dirs[d];
+         const nr = row + dir.dr;
+@@ -200,6 +233,7 @@ export class SimulationEngine {
+     this.burning = survivors;
+     this.lastIgnited = ignited.length;
+     this.tick++;
++    if (this.burning.length === 0) this.sampleGridCenter(this.env);
+ 
+     const stats = this.stats();
+     this.emit(stats);
+@@ -217,6 +251,8 @@ export class SimulationEngine {
+     this.lastIgnited = 0;
+     this.tick = 0;
+     this.rng = mulberry32(deriveSeed(this.grid.seed, 0));
++    this.environmentField.resolveTick(0);
++    this.sampleGridCenter(this.env);
+     this.emit();
+   }
+ 
+@@ -237,6 +273,35 @@ export class SimulationEngine {
+     return () => this.listeners.delete(cb);
+   }
+ 
++  private sampleGridCenter(out: EnvironmentState): void {
++    const { bbox } = this.grid;
++    this.environmentField.sampleInto(
++      (bbox.north + bbox.south) / 2,
++      (bbox.east + bbox.west) / 2,
++      out,
++    );
++    this.representativeSample = 'grid-center';
++  }
++
++  private prepareSourceWind(ctx: InfluenceContext): void {
++    if (ctx.env.windSpeedMps <= 0.01) {
++      ctx.windTowardE = 0;
++      ctx.windTowardN = 1;
++      return;
++    }
++    // Convert meteorological "blowing FROM" to a "blowing TOWARD" unit vector.
++    const towardRad = (((ctx.env.windFromDeg + 180) % 360) * Math.PI) / 180;
++    ctx.windTowardE = Math.sin(towardRad);
++    ctx.windTowardN = Math.cos(towardRad);
++  }
++
++  private copyEnvironment(from: EnvironmentState, to: EnvironmentState): void {
++    to.windSpeedMps = from.windSpeedMps;
++    to.windFromDeg = from.windFromDeg;
++    to.relHumidityPct = from.relHumidityPct;
++    to.airTempC = from.airTempC;
++  }
++
+   private emit(stats: TickStats = this.stats()): void {
+     for (const cb of this.listeners) cb(stats);
+   }
+diff --git a/src/engine/factors.ts b/src/engine/factors.ts
+index 101c832..cfd7376 100644
+--- a/src/engine/factors.ts
++++ b/src/engine/factors.ts
+@@ -2,11 +2,17 @@ import type { SimGrid } from './grid';
+ import type { DataSourceRef } from './data/providers';
+ import type { DirEntry, EnvironmentState } from './types';
+ 
+-/** Read-only view handed to factors on every spread attempt. */
++/**
++ * Read-only view handed to factors on every spread attempt. `env` is the
++ * source burning cell's local weather and is reused for all of its neighbors.
++ */
+ export interface InfluenceContext {
+   grid: SimGrid;
+   env: EnvironmentState;
+   tick: number;
++  /** Source-constant wind vector, prepared once after field sampling. */
++  windTowardE: number;
++  windTowardN: number;
+ }
+ 
+ /**
+diff --git a/src/engine/factors/moisture.ts b/src/engine/factors/moisture.ts
+index 5fad9cd..8ef2ccb 100644
+--- a/src/engine/factors/moisture.ts
++++ b/src/engine/factors/moisture.ts
+@@ -8,14 +8,14 @@ import type { SpreadFactor } from '../factors';
+  *
+  * At RH 10% → ~0.96 (near-neutral), RH 50% → ~0.77, RH 100% → 0.25.
+  *
+- * Input today: manual RH slider.
+- * Planned upgrade: Open-Meteo hourly RH + gridMET fuel moisture.
++ * Ambient RH input is source-local, from a MANUAL constant or Open-Meteo
++ * forecast. It is a heuristic and is not dead-fuel moisture.
+  */
+ export const moistureFactor: SpreadFactor = {
+   id: 'moisture',
+   label: 'Fuel moisture',
+   description: 'Humidity and wet fuels damp ignition probability.',
+-  source: { name: 'Manual · Open-Meteo planned', mode: 'manual', url: 'https://open-meteo.com/' },
++  source: { name: 'Manual ambient RH · Open-Meteo forecast', mode: 'live', url: 'https://open-meteo.com/' },
+   defaultWeight: 1,
+   influence(ctx, _fromIdx, toIdx) {
+     const rh = Math.max(0, Math.min(1, ctx.env.relHumidityPct / 100));
+diff --git a/src/engine/factors/wind.ts b/src/engine/factors/wind.ts
+index f2f5713..9c74651 100644
+--- a/src/engine/factors/wind.ts
++++ b/src/engine/factors/wind.ts
+@@ -1,5 +1,4 @@
+ import type { SpreadFactor } from '../factors';
+-import type { EnvironmentState } from '../types';
+ 
+ /**
+  * Wind-driven anisotropy, after the cellular-automaton wildfire model of
+@@ -10,33 +9,22 @@ import type { EnvironmentState } from '../types';
+  * V = wind speed (m/s), θ = angle between wind vector and spread direction.
+  * Downwind spread is boosted (exp(c1·V)), upwind strongly suppressed.
+  *
+- * Input today: manual dial in the Environment panel.
+- * Planned upgrade: Open-Meteo point forecast for the grid center.
++ * Input: a source-local MANUAL constant or Open-Meteo forecast sample. The
++ * engine prepares its toward-vector once per burning source for reuse here.
+  */
+ const C1 = 0.045;
+ const C2 = 0.131;
+ 
+-let cachedEnv: EnvironmentState | null = null;
+-let windE = 0;
+-let windN = 0;
+-
+ export const windFactor: SpreadFactor = {
+   id: 'wind',
+   label: 'Wind',
+   description: 'Boosts downwind spread, suppresses upwind spread (Alexandridis et al. 2008).',
+-  source: { name: 'Manual · Open-Meteo planned', mode: 'manual', url: 'https://open-meteo.com/' },
++  source: { name: 'Manual · Open-Meteo forecast', mode: 'live', url: 'https://open-meteo.com/' },
+   defaultWeight: 1,
+   influence(ctx, _fromIdx, _toIdx, dir) {
+     const v = ctx.env.windSpeedMps;
+     if (v <= 0.01) return 1;
+-    if (ctx.env !== cachedEnv) {
+-      // Convert meteorological "blowing FROM" to a "blowing TOWARD" unit vector.
+-      const towardRad = (((ctx.env.windFromDeg + 180) % 360) * Math.PI) / 180;
+-      windE = Math.sin(towardRad);
+-      windN = Math.cos(towardRad);
+-      cachedEnv = ctx.env;
+-    }
+-    const cosTheta = windE * dir.ue + windN * dir.un;
++    const cosTheta = ctx.windTowardE * dir.ue + ctx.windTowardN * dir.un;
+     return Math.exp(C1 * v + C2 * v * (cosTheta - 1));
+   },
+ };
+diff --git a/src/engine/risk.ts b/src/engine/risk.ts
+index 7478fcc..226b6c4 100644
+--- a/src/engine/risk.ts
++++ b/src/engine/risk.ts
+@@ -13,11 +13,16 @@ export interface RiskIndex {
+   band: RiskBand;
+ }
+ 
+-export function computeRisk(env: EnvironmentState): RiskIndex {
++/** Allocation-free score used while selecting the representative active-front sample. */
++export function computeRiskScore(env: EnvironmentState): number {
+   const wind = Math.min(env.windSpeedMps / 25, 1);
+   const dryness = 1 - Math.min(Math.max(env.relHumidityPct, 0), 100) / 100;
+   const heat = Math.min(Math.max((env.airTempC - 5) / 35, 0), 1);
+-  const score = Math.round(100 * (0.45 * wind + 0.35 * dryness + 0.2 * heat));
++  return Math.round(100 * (0.45 * wind + 0.35 * dryness + 0.2 * heat));
++}
++
++export function computeRisk(env: EnvironmentState): RiskIndex {
++  const score = computeRiskScore(env);
+   const band: RiskBand =
+     score >= 75 ? 'EXTREME' : score >= 50 ? 'HIGH' : score >= 25 ? 'MODERATE' : 'LOW';
+   return { score, band };
+diff --git a/src/engine/types.ts b/src/engine/types.ts
+index 9e038de..50fa31c 100644
+--- a/src/engine/types.ts
++++ b/src/engine/types.ts
+@@ -203,17 +203,47 @@ export const FUEL_GROUPS: Record<FuelGroup, { label: string; color: [number, num
+ };
+ 
+ /**
+- * Shared environmental state. Today it is set manually from the UI;
+- * the same shape will be filled from live feeds (Open-Meteo / NWS).
++ * Atmospheric values at one time and place. Wind direction follows the
++ * meteorological convention used by Open-Meteo and the WindDial.
+  */
+ export interface EnvironmentState {
+   windSpeedMps: number;
+-  /** Meteorological convention: direction the wind blows FROM, degrees clockwise from north. */
++  /** Direction the wind blows FROM, degrees clockwise from north. */
+   windFromDeg: number;
+   relHumidityPct: number;
+   airTempC: number;
+ }
+ 
++/**
++ * The engine's only atmospheric input. Implementations resolve any
++ * time-dependent coarse data once per tick, then copy samples into a caller
++ * owned object so the burning-cell hot path does not allocate.
++ */
++export interface EnvironmentField {
++  readonly mode: 'manual' | 'live';
++  resolveTick(simMinutes: number): void;
++  sampleInto(lat: number, lng: number, out: EnvironmentState): void;
++}
++
++/** Constant MANUAL field; all coordinates and ticks return the same values. */
++export class ConstantEnvironmentField implements EnvironmentField {
++  readonly mode = 'manual' as const;
++  readonly value: EnvironmentState;
++
++  constructor(value: EnvironmentState) {
++    this.value = { ...value };
++  }
++
++  resolveTick(_simMinutes: number): void {}
++
++  sampleInto(_lat: number, _lng: number, out: EnvironmentState): void {
++    out.windSpeedMps = this.value.windSpeedMps;
++    out.windFromDeg = this.value.windFromDeg;
++    out.relHumidityPct = this.value.relHumidityPct;
++    out.airTempC = this.value.airTempC;
++  }
++}
++
+ /**
+  * Calibration reference: at 62.5 m cells one tick represents one simulated
+  * minute. Tick duration scales with cell size (minutesPerTick =
+diff --git a/src/state/store.ts b/src/state/store.ts
+index 1b31e8b..cfa2325 100644
+--- a/src/state/store.ts
++++ b/src/state/store.ts
+@@ -5,8 +5,9 @@ import { bboxFromCenter, gridConfigFromBBox } from '../engine/grid';
+ import { computeRisk, type RiskIndex } from '../engine/risk';
+ import { landfireFuel, type FuelDataStatus } from '../engine/data/landfire';
+ import { syntheticElevation, zeroMoisture } from '../engine/data/synthetic';
++import { fetchOpenMeteoField } from '../engine/data/openMeteo';
+ import type { SourceMode } from '../engine/data/providers';
+-import type { BBox, EnvironmentState, GridConfig, TickStats } from '../engine/types';
++import { ConstantEnvironmentField, DEFAULT_ENV, type BBox, type EnvironmentState, type GridConfig, type TickStats } from '../engine/types';
+ import { simEvents } from './events';
+ 
+ export interface GridInfo {
+@@ -27,12 +28,20 @@ export interface FactorView {
+   weight: number;
+ }
+ 
++export type EnvironmentMode = 'manual' | 'live';
++export type WeatherStatus = 'idle' | 'loading' | 'live' | 'error';
++
+ export interface SimStore {
+   running: boolean;
+   speedTps: number;
+   stats: TickStats;
+   env: EnvironmentState;
+   risk: RiskIndex;
++  environmentMode: EnvironmentMode;
++  weatherStatus: WeatherStatus;
++  weatherError: string | null;
++  /** Meaning of the representative environment readout. */
++  weatherSampleLabel: 'ACTIVE-FRONT MAX' | 'GRID CENTER';
+   factors: FactorView[];
+   gridInfo: GridInfo;
+   spreadScale: number;
+@@ -50,6 +59,7 @@ export interface SimStore {
+   resetFires(): void;
+   setSpeed(tps: number): void;
+   setEnvField(patch: Partial<EnvironmentState>): void;
++  fetchLiveWeather(): Promise<void>;
+   setFactorEnabled(id: string, enabled: boolean): void;
+   setFactorWeight(id: string, weight: number): void;
+   setSpreadScale(scale: number): void;
+@@ -70,6 +80,7 @@ let timer: number | null = null;
+ let engineToken = 0;
+ let storeCreated = false;
+ let fuelStatus: FuelDataStatus = { mode: 'loading', detail: 'Fetching LANDFIRE FBFM40…' };
++let weatherToken = 0;
+ 
+ let engine = buildEngine(DEFAULT_CONFIG);
+ 
+@@ -92,7 +103,7 @@ function buildEngine(config: GridConfig, prev?: SimulationEngine): SimulationEng
+     grid: config,
+     factors: defaultFactors(),
+     providers: { elevation: syntheticElevation, fuel: landfireFuel(onFuelStatus), moisture: zeroMoisture },
+-    env: prev ? { ...prev.env } : undefined,
++    environmentField: new ConstantEnvironmentField(prev ? { ...prev.env } : DEFAULT_ENV),
+     // minutesPerTick is intentionally NOT carried over: it derives from the
+     // new grid's cell size (resolution-invariant rate of spread).
+     tuning: prev
+@@ -107,13 +118,13 @@ export function getEngine(): SimulationEngine {
+   return engine;
+ }
+ 
+-function factorViews(e: SimulationEngine): FactorView[] {
++function factorViews(e: SimulationEngine, environmentMode: EnvironmentMode): FactorView[] {
+   return e.registry.list().map((s) => ({
+     id: s.factor.id,
+     label: s.factor.label,
+     description: s.factor.description,
+     sourceName: s.factor.source.name,
+-    sourceMode: s.factor.source.mode,
++    sourceMode: s.factor.id === 'wind' || s.factor.id === 'moisture' ? environmentMode : s.factor.source.mode,
+     enabled: s.enabled,
+     weight: s.weight,
+   }));
+@@ -137,14 +148,20 @@ export const useSimStore = create<SimStore>()((set, get) => {
+   };
+   const rebuild = (config: GridConfig) => {
+     get().pause();
++    weatherToken++; // invalidates any in-flight weather response
+     engine = buildEngine(config, engine);
+     wireTick();
++    const env = { ...engine.env };
+     set({
+       stats: engine.stats(),
+       gridInfo: gridInfoOf(engine),
+-      factors: factorViews(engine),
+-      env: engine.env,
+-      risk: computeRisk(engine.env),
++      factors: factorViews(engine, 'manual'),
++      env,
++      risk: computeRisk(env),
++      environmentMode: 'manual',
++      weatherStatus: 'idle',
++      weatherError: null,
++      weatherSampleLabel: 'GRID CENTER',
+       spreadScale: engine.tuning.spreadScale,
+       fuelData: fuelStatus,
+       minutesPerTick: engine.tuning.minutesPerTick,
+@@ -156,9 +173,13 @@ export const useSimStore = create<SimStore>()((set, get) => {
+     running: false,
+     speedTps: 10,
+     stats: engine.stats(),
+-    env: engine.env,
++    env: { ...engine.env },
+     risk: computeRisk(engine.env),
+-    factors: factorViews(engine),
++    environmentMode: 'manual',
++    weatherStatus: 'idle',
++    weatherError: null,
++    weatherSampleLabel: 'GRID CENTER',
++    factors: factorViews(engine, 'manual'),
+     gridInfo: gridInfoOf(engine),
+     spreadScale: engine.tuning.spreadScale,
+     fuelData: fuelStatus,
+@@ -191,16 +212,52 @@ export const useSimStore = create<SimStore>()((set, get) => {
+       if (get().running) startTimer();
+     },
+     setEnvField(patch) {
+-      engine.setEnv(patch);
+-      set({ env: engine.env, risk: computeRisk(engine.env) });
++      weatherToken++; // a user edit takes precedence over every older fetch
++      const next = { ...get().env, ...patch };
++      engine.setEnvironmentField(new ConstantEnvironmentField(next));
++      set({
++        env: { ...engine.env },
++        risk: computeRisk(engine.env),
++        environmentMode: 'manual',
++        weatherStatus: 'idle',
++        weatherError: null,
++        weatherSampleLabel: engine.representativeSample === 'active-front' ? 'ACTIVE-FRONT MAX' : 'GRID CENTER',
++        factors: factorViews(engine, 'manual'),
++      });
++    },
++    async fetchLiveWeather() {
++      const requestToken = ++weatherToken;
++      const targetEngine = engine;
++      set({ weatherStatus: 'loading', weatherError: null });
++      try {
++        const field = await fetchOpenMeteoField(targetEngine.grid.bbox);
++        if (requestToken !== weatherToken || targetEngine !== engine) return;
++        targetEngine.setEnvironmentField(field);
++        const env = { ...targetEngine.env };
++        set({
++          env,
++          risk: computeRisk(env),
++          environmentMode: 'live',
++          weatherStatus: 'live',
++          weatherError: null,
++          weatherSampleLabel: targetEngine.representativeSample === 'active-front' ? 'ACTIVE-FRONT MAX' : 'GRID CENTER',
++          factors: factorViews(targetEngine, 'live'),
++        });
++      } catch (error) {
++        if (requestToken !== weatherToken || targetEngine !== engine) return;
++        set({
++          weatherStatus: 'error',
++          weatherError: error instanceof Error ? error.message : 'Open-Meteo request failed',
++        });
++      }
+     },
+     setFactorEnabled(id, enabled) {
+       engine.registry.setEnabled(id, enabled);
+-      set({ factors: factorViews(engine) });
++      set({ factors: factorViews(engine, get().environmentMode) });
+     },
+     setFactorWeight(id, weight) {
+       engine.registry.setWeight(id, weight);
+-      set({ factors: factorViews(engine) });
++      set({ factors: factorViews(engine, get().environmentMode) });
+     },
+     setSpreadScale(scale) {
+       engine.tuning.spreadScale = scale;
+@@ -233,7 +290,13 @@ export const useSimStore = create<SimStore>()((set, get) => {
+ function wireTick(): void {
+   unsubTick?.();
+   unsubTick = engine.onTick((stats) => {
+-    useSimStore.setState({ stats });
++    const env = { ...engine.env };
++    useSimStore.setState({
++      stats,
++      env,
++      risk: computeRisk(env),
++      weatherSampleLabel: engine.representativeSample === 'active-front' ? 'ACTIVE-FRONT MAX' : 'GRID CENTER',
++    });
+     simEvents.emit('paint');
+     const st = useSimStore.getState();
+     if (st.running && stats.burningCount === 0 && stats.tick > 0) st.pause();
+diff --git a/src/ui/StatusBar.tsx b/src/ui/StatusBar.tsx
+index 76ec432..da5c34d 100644
+--- a/src/ui/StatusBar.tsx
++++ b/src/ui/StatusBar.tsx
+@@ -4,6 +4,7 @@ import { formatHa, formatSimTime } from './format';
+ export function StatusBar() {
+   const stats = useSimStore((s) => s.stats);
+   const risk = useSimStore((s) => s.risk);
++  const weatherSampleLabel = useSimStore((s) => s.weatherSampleLabel);
+   const running = useSimStore((s) => s.running);
+ 
+   return (
+@@ -37,7 +38,7 @@ export function StatusBar() {
+       <div className="statusbar-spacer" />
+ 
+       <div className="metric metric-risk" title="Heuristic composite of wind, dryness and heat — not an official fire danger rating">
+-        <span className="metric-label">CONVERGENCE RISK</span>
++        <span className="metric-label">CONVERGENCE RISK · {weatherSampleLabel}</span>
+         <span className={`risk-chip risk-${risk.band.toLowerCase()}`}>
+           {risk.score} · {risk.band}
+         </span>
+diff --git a/src/ui/__tests__/StatusBar.test.ts b/src/ui/__tests__/StatusBar.test.ts
+new file mode 100644
+index 0000000..19e050e
+--- /dev/null
++++ b/src/ui/__tests__/StatusBar.test.ts
+@@ -0,0 +1,33 @@
++import { createElement } from 'react';
++import { renderToStaticMarkup } from 'react-dom/server';
++import { describe, expect, it, vi } from 'vitest';
++
++const view = vi.hoisted(() => ({
++  state: {
++    stats: { tick: 0, simMinutes: 0, burningCount: 0, burnedCount: 0, ignitedThisTick: 0, footprintHa: 0 },
++    risk: { score: 51, band: 'HIGH' },
++    running: false,
++    weatherSampleLabel: 'GRID CENTER',
++  },
++}));
++
++vi.mock('../../state/store', () => ({
++  useSimStore: (selector: (state: typeof view.state) => unknown) => selector(view.state),
++}));
++
++import { StatusBar } from '../StatusBar';
++
++describe('StatusBar weather provenance', () => {
++  it.each([
++    ['ACTIVE-FRONT MAX', 82, 'EXTREME'],
++    ['GRID CENTER', 18, 'LOW'],
++  ] as const)('renders %s beside the convergence-risk readout', (weatherSampleLabel, score, band) => {
++    view.state.weatherSampleLabel = weatherSampleLabel;
++    view.state.risk = { score, band };
++
++    const markup = renderToStaticMarkup(createElement(StatusBar));
++
++    expect(markup).toContain(`CONVERGENCE RISK · ${weatherSampleLabel}`);
++    expect(markup).toContain(`${score} · ${band}`);
++  });
++});
+diff --git a/src/ui/panels/EnvironmentPanel.tsx b/src/ui/panels/EnvironmentPanel.tsx
+index 9c4f9cb..0bb49dd 100644
+--- a/src/ui/panels/EnvironmentPanel.tsx
++++ b/src/ui/panels/EnvironmentPanel.tsx
+@@ -5,14 +5,35 @@ import { WindDial } from '../controls/WindDial';
+ export function EnvironmentPanel() {
+   const env = useSimStore((s) => s.env);
+   const setEnvField = useSimStore((s) => s.setEnvField);
++  const mode = useSimStore((s) => s.environmentMode);
++  const weatherStatus = useSimStore((s) => s.weatherStatus);
++  const weatherError = useSimStore((s) => s.weatherError);
++  const sampleLabel = useSimStore((s) => s.weatherSampleLabel);
++  const fetchLiveWeather = useSimStore((s) => s.fetchLiveWeather);
+ 
+   return (
+     <section className="panel">
+       <header className="panel-head">
+         <h2 className="panel-title">ENVIRONMENT</h2>
+-        <span className="panel-sub">MANUAL · OPEN-METEO PLANNED</span>
++        <span className="panel-sub">{mode.toUpperCase()} · {sampleLabel}</span>
++        <button
++          type="button"
++          className="mini-btn"
++          disabled={weatherStatus === 'loading'}
++          onClick={() => void fetchLiveWeather()}
++          title="Fetch one batched 7-day Open-Meteo forecast for this grid"
++        >
++          {weatherStatus === 'loading' ? 'FETCHING…' : 'FETCH LIVE'}
++        </button>
+       </header>
+ 
++      {weatherError && (
++        <div className="ctl-row" role="alert" title={weatherError}>
++          <span className="ctl-label">OPEN-METEO ERROR</span>
++          <span className="ctl-value">MANUAL CONTROLS AVAILABLE</span>
++        </div>
++      )}
++
+       <WindDial
+         fromDeg={env.windFromDeg}
+         speedMps={env.windSpeedMps}
+@@ -46,6 +67,10 @@ export function EnvironmentPanel() {
+         display={`${env.airTempC} °C`}
+         onChange={(v) => setEnvField({ airTempC: v })}
+       />
++      <div className="ctl-row" title="Open-Meteo forecast model is sampled on an approximately 3 km lattice; RH is an ambient heuristic, not dead-fuel moisture.">
++        <span className="ctl-label">SOURCE</span>
++        <span className="ctl-value">{mode === 'live' ? 'OPEN-METEO · ~3 KM' : 'MANUAL CONSTANT'}</span>
++      </div>
+     </section>
+   );
+ }
