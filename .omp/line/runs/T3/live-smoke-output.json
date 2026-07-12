@@ -1,5 +1,9 @@
 {
   "observedAt": "2026-07-12",
+  "affineTags": {
+    "ModelTiepoint": [0, 0, 0, -121.6754665119957, 39.81616816385196, 0],
+    "ModelPixelScale": [0.0003505796616700994, 0.00026949335249732337, 0]
+  },
   "http": {
     "status": 200,
     "contentType": "image/tiff",

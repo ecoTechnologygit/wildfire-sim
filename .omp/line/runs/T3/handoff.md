@@ -1,9 +1,9 @@
 # T3 handoff
-- GeoTIFF decode now rejects rotated/skewed, south-up, reversed/nonfinite, and extent-inconsistent affine geometry before reading raster values.
-- Valid north-up tiepoint/pixel-scale and explicit affine rasters retain strict pixel-center resampling and atomic installation.
-- Viridis is a fixed 256-entry byte LUT with exact endpoints and strictly increasing CIELAB lightness.
-- Fire tick/upload uses preallocated front storage, one callback, and WebGL2 unpack-row controls over one persistent pixel buffer.
-- Store readiness tests independently rebuild/reset each generation and cover stale failure/success/status, selected elevation error persistence, and queued timer races.
-- Focused evidence: 5 Vitest files, 56 tests passed; `npm run build` passed TypeScript and Vite.
-- Prior live Paradise evidence remains `live-smoke-output.json`: HTTP 200 TIFF, 402×402, 160000/160000 coverage, 122.641–1010.155 m.
-- External USGS/CORS/network failure remains intentionally blocking and retryable; no fallback, cache, or partial install was added.
+- GeoTIFF geometry authority is raw file-directory `hasTag`/`getValue` data; never restore origin/resolution/bounding-box convenience accessors.
+- Supported forms are one zero-I/J/K six-value tiepoint plus three-value positive-X/Y scale, or one 16-value axis-aligned north-up homogeneous transform.
+- Duplicate affine forms, missing partners, offsets, malformed/nonfinite arrays, bad scale signs, rotation/skew, south-up/reversed axes, and invalid Z/homogeneous terms reject before raster reads.
+- Pixel-edge extent is raw-affine-derived and drives unchanged pixel-center bilinear resampling; failed geometry leaves destination elevation untouched.
+- Fresh live ArcGIS output uses the supported zero-offset tiepoint/scale form and matched the requested extent exactly at 402×402 with 100% coverage.
+- Evidence: `live-smoke-output.json`; 5 focused Vitest files/74 tests passed; TypeScript/Vite build passed.
+- Prior Viridis, fire-upload allocation, readiness, generation-race, and blocking/retry behavior remains unchanged.
+- External USGS/CORS/network failure remains fatal and retryable; there is still no fallback, partial install, or application cache.

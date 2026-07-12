@@ -89,8 +89,30 @@ export function build3depExportRequest(grid: Pick<SimGrid, 'bbox' | 'rows' | 'co
   return { url: `${IMAGE_SERVER}/exportImage?${params}`, width, height, extent };
 }
 
-function finitePositive(value: number, label: string): void {
-  if (!Number.isFinite(value) || value <= 0) throw new Error(`3DEP GeoTIFF has invalid ${label}`);
+interface RawFileDirectory {
+  hasTag(name: string): boolean;
+  getValue(name: string): unknown;
+}
+
+function optionalNumericTag(
+  directory: RawFileDirectory,
+  name: string,
+  length: number,
+): number[] | undefined {
+  if (!directory.hasTag(name)) return undefined;
+  const raw = directory.getValue(name);
+  if (typeof raw !== 'object' || raw === null || !('length' in raw) || raw.length !== length) {
+    throw new Error(`${name} must contain exactly ${length} values`);
+  }
+  const values = new Array<number>(length);
+  for (let i = 0; i < length; i++) {
+    const value = (raw as ArrayLike<unknown>)[i];
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+      throw new Error(`${name} must contain only finite numbers`);
+    }
+    values[i] = value;
+  }
+  return values;
 }
 
 /** Decode one numeric, georeferenced GeoTIFF band. Elevation service values are documented meters. */
@@ -104,76 +126,94 @@ export async function decode3depGeoTiff(buffer: ArrayBuffer): Promise<ElevationR
   }
   const width = image.getWidth();
   const height = image.getHeight();
-  finitePositive(width, 'width');
-  finitePositive(height, 'height');
+  if (!Number.isSafeInteger(width) || width <= 0) throw new Error('3DEP GeoTIFF has invalid width');
+  if (!Number.isSafeInteger(height) || height <= 0) throw new Error('3DEP GeoTIFF has invalid height');
   if (image.getSamplesPerPixel() !== 1) throw new Error('3DEP GeoTIFF must contain exactly one band');
 
-  const directory = image.getFileDirectory() as unknown as Record<string, unknown>;
+  const directory = image.getFileDirectory() as unknown as RawFileDirectory;
   let originX: number;
   let originY: number;
   let stepX: number;
   let stepY: number;
   try {
-    const transformation = directory.ModelTransformation as ArrayLike<number> | undefined;
-    if (transformation) {
-      if (transformation.length !== 16) throw new Error('invalid affine transformation');
-      for (let i = 0; i < transformation.length; i++) {
-        if (!Number.isFinite(Number(transformation[i]))) throw new Error('non-finite affine transformation');
-      }
-      if (Number(transformation[1]) !== 0 || Number(transformation[4]) !== 0) {
-        throw new Error('rotated or skewed affine transformation');
-      }
-      originX = Number(transformation[3]);
-      originY = Number(transformation[7]);
-      stepX = Number(transformation[0]);
-      stepY = Number(transformation[5]);
-    } else {
-      [originX, originY] = image.getOrigin();
-      [stepX, stepY] = image.getResolution();
+    const hasTransformation = directory.hasTag('ModelTransformation');
+    const hasTiepoint = directory.hasTag('ModelTiepoint');
+    const hasPixelScale = directory.hasTag('ModelPixelScale');
+    if (hasTransformation && (hasTiepoint || hasPixelScale)) {
+      throw new Error('conflicting transformation and tiepoint/pixel-scale definitions');
     }
+
+    if (hasTransformation) {
+      const transformation = optionalNumericTag(directory, 'ModelTransformation', 16)!;
+      if (
+        transformation[1] !== 0 ||
+        transformation[2] !== 0 ||
+        transformation[4] !== 0 ||
+        transformation[6] !== 0
+      ) {
+        throw new Error('ModelTransformation must not contain rotation or skew');
+      }
+      if (
+        transformation[8] !== 0 ||
+        transformation[9] !== 0 ||
+        transformation[10] !== 1 ||
+        transformation[11] !== 0 ||
+        transformation[12] !== 0 ||
+        transformation[13] !== 0 ||
+        transformation[14] !== 0 ||
+        transformation[15] !== 1
+      ) {
+        throw new Error('ModelTransformation must have identity Z and homogeneous terms');
+      }
+      originX = transformation[3];
+      originY = transformation[7];
+      stepX = transformation[0];
+      stepY = transformation[5];
+    } else {
+      if (!hasTiepoint || !hasPixelScale) {
+        throw new Error('ModelTiepoint and ModelPixelScale must both be present');
+      }
+      const tiepoint = optionalNumericTag(directory, 'ModelTiepoint', 6)!;
+      const pixelScale = optionalNumericTag(directory, 'ModelPixelScale', 3)!;
+      if (tiepoint[0] !== 0 || tiepoint[1] !== 0 || tiepoint[2] !== 0) {
+        throw new Error('ModelTiepoint raster I/J/K offsets must be zero');
+      }
+      if (tiepoint[5] !== 0) {
+        throw new Error('ModelTiepoint model Z must be zero');
+      }
+      if (pixelScale[0] <= 0 || pixelScale[1] <= 0 || pixelScale[2] < 0) {
+        throw new Error('ModelPixelScale X/Y must be positive and Z must be nonnegative');
+      }
+      originX = tiepoint[3];
+      originY = tiepoint[4];
+      stepX = pixelScale[0];
+      stepY = -pixelScale[1];
+    }
+
+    if (stepX <= 0) throw new Error('X step must be eastward');
+    if (stepY >= 0) throw new Error('Y step must be north-up');
   } catch (error) {
     throw new Error(
       `3DEP GeoTIFF has incompatible embedded affine geometry: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
-  if (!Number.isFinite(originX) || !Number.isFinite(originY)) {
-    throw new Error('3DEP GeoTIFF has incompatible embedded affine geometry: non-finite origin');
-  }
-  if (!Number.isFinite(stepX) || stepX <= 0) {
-    throw new Error('3DEP GeoTIFF has incompatible embedded affine geometry: X step must be finite and eastward');
-  }
-  if (!Number.isFinite(stepY) || stepY >= 0) {
-    throw new Error('3DEP GeoTIFF has incompatible embedded affine geometry: Y step must be finite and north-up');
-  }
 
-  let extent: number[];
-  try {
-    extent = image.getBoundingBox();
-  } catch (error) {
-    throw new Error(`3DEP GeoTIFF is missing finite embedded georeferencing: ${error instanceof Error ? error.message : String(error)}`);
-  }
-  const [west, south, east, north] = extent;
+  const west = originX;
+  const north = originY;
+  const east = originX + stepX * width;
+  const south = originY + stepY * height;
   if (![west, south, east, north].every(Number.isFinite) || !(east > west) || !(north > south)) {
-    throw new Error('3DEP GeoTIFF is missing finite embedded georeferencing');
-  }
-  const affineEast = originX + stepX * width;
-  const affineSouth = originY + stepY * height;
-  const consistent = (actual: number, expected: number) =>
-    Math.abs(actual - expected) <= Number.EPSILON * 32 * Math.max(1, Math.abs(actual), Math.abs(expected));
-  if (
-    !consistent(west, originX) ||
-    !consistent(north, originY) ||
-    !consistent(east, affineEast) ||
-    !consistent(south, affineSouth)
-  ) {
-    throw new Error('3DEP GeoTIFF affine pixel geometry is inconsistent with dimensions and returned extent');
+    throw new Error('3DEP GeoTIFF has incompatible embedded affine geometry: invalid derived pixel-edge extent');
   }
   const dLng = stepX;
   const dLat = -stepY;
 
-  const sampleFormat = Array.isArray(directory.SampleFormat)
-    ? Number(directory.SampleFormat[0])
-    : Number(directory.SampleFormat ?? 1);
+  const rawSampleFormat = directory.hasTag('SampleFormat') ? directory.getValue('SampleFormat') : 1;
+  const sampleFormatValue =
+    typeof rawSampleFormat === 'object' && rawSampleFormat !== null && 'length' in rawSampleFormat
+      ? (rawSampleFormat as ArrayLike<unknown>)[0]
+      : rawSampleFormat;
+  const sampleFormat = typeof sampleFormatValue === 'number' ? sampleFormatValue : Number.NaN;
   if (![1, 2, 3].includes(sampleFormat)) throw new Error('3DEP GeoTIFF band is not numeric');
   const metadata = await image.getGDALMetadata?.() as Record<string, string> | null | undefined;
   const declaredUnit = metadata?.UNITTYPE ?? metadata?.unit ?? metadata?.units;

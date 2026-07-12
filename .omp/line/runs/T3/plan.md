@@ -1,18 +1,18 @@
-# T3 rework #1 plan
+# T3 rework #2 plan
 
 ## Approach
-- Validate GeoTIFF affine geometry before raster reads: obtain the embedded origin and pixel steps, reject rotation/skew and south-up/east-reversed transforms, and require the affine-derived corners to match the normalized returned extent.
-- Replace module-time Viridis interpolation with the canonical 256-entry precomputed byte table and verify every adjacent entry increases in CIELAB perceptual lightness.
-- Make the renderer hot path allocation-free with preallocated burning-front storage, one stable flush callback, and WebGL2 unpack-row state so dirty bands upload directly from the persistent full texture buffer.
-- Extend deterministic provider, engine/store race/readiness/timer, elevation-state, and render upload tests for every reviewer finding while preserving the accepted live-smoke evidence.
+- Make raw GeoTIFF file-directory affine tags the sole geometry authority before raster I/O.
+- Support exactly one of two north-up, axis-aligned forms: `ModelTiepoint` with one six-value zero-raster-offset tiepoint plus a three-value positive `ModelPixelScale`, or a fully validated 16-value homogeneous `ModelTransformation`.
+- Reject missing tag partners, nonzero tiepoint I/J/K offsets, simultaneous transformation and tiepoint/scale definitions, malformed/nonfinite arrays, non-eastward or south-up steps, rotation/skew, and invalid homogeneous/Z terms.
+- Derive pixel-edge west/south/east/north directly from the validated raw affine and raster dimensions; do not consult mutually derived GeoTIFF.js origin/resolution/bounding-box accessors, and independently compare the raw-derived live extent with the requested ArcGIS extent in smoke evidence.
+- Add realistic tag-level tests proving malformed geometry fails before `readRasters()` and cannot alter destination elevation, while both supported official north-up forms retain existing decode/resampling behavior.
 
 ## Expected files
 - `src/engine/data/usgs3dep.ts`
-- `src/ui/elevationLayer.ts`
-- `src/ui/fireLayer.ts`
-- Focused tests in `src/engine/__tests__/` and `src/ui/__tests__/`
+- `src/engine/__tests__/usgs3dep.test.ts`
 - `.omp/line/runs/T3/{plan,decision,handoff}.md`
 
 ## Test plan
-- Run focused Vitest files for USGS decoding/fetch failures, engine all-input readiness, store generation/timer races, Viridis, and allocation-free dirty-band uploads.
-- Run the TypeScript/Vite build after focused behavior passes.
+- Run the focused USGS 3DEP Vitest file, including raw-tag validation, pre-read rejection, atomic preservation, and valid-form resampling.
+- Run affected engine/store/UI focused suites from the prior T3 change.
+- Run the TypeScript/Vite build.

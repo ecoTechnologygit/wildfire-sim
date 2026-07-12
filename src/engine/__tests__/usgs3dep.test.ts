@@ -52,20 +52,56 @@ function raster(overrides: Partial<ElevationRaster> = {}): ElevationRaster {
   };
 }
 
+function tiepointDirectory(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    SampleFormat: [3],
+    ModelTiepoint: new Float64Array([0, 0, 0, 0, 4, 0]),
+    ModelPixelScale: new Float64Array([1, 1, 0]),
+    ...overrides,
+  };
+}
+
+function transformationDirectory(
+  values: ArrayLike<number> = [1, 0, 0, 0, 0, -1, 0, 4, 0, 0, 1, 0, 0, 0, 0, 1],
+): Record<string, unknown> {
+  return {
+    SampleFormat: [3],
+    ModelTransformation: new Float64Array(values),
+  };
+}
+
+function fileDirectory(tags: Record<string, unknown>): Record<string, unknown> {
+  return {
+    hasTag: (name: string) => Object.prototype.hasOwnProperty.call(tags, name),
+    getValue: (name: string) => tags[name],
+  };
+}
+
 function installImage(overrides: Record<string, unknown> = {}): void {
   geotiff.image = {
     getWidth: () => 4,
     getHeight: () => 4,
     getSamplesPerPixel: () => 1,
-    getOrigin: () => [0, 4, 0],
-    getResolution: () => [1, -1, 0],
-    getBoundingBox: () => [0, 0, 4, 4],
-    getFileDirectory: () => ({ SampleFormat: [3] }),
+    getFileDirectory: () => fileDirectory(tiepointDirectory()),
     getGDALMetadata: async () => ({ UNITTYPE: 'meters' }),
     getGDALNoData: () => -9999,
     readRasters: async () => [raster().data],
     ...overrides,
   };
+}
+
+async function expectGeometryRejected(directory: Record<string, unknown>, message: RegExp): Promise<void> {
+  const readRasters = vi.fn(async () => [raster().data]);
+  installImage({ getFileDirectory: () => fileDirectory(directory), readRasters });
+  vi.stubGlobal('fetch', vi.fn(async () =>
+    new Response(new ArrayBuffer(8), { status: 200, headers: { 'content-type': 'image/tiff' } }),
+  ));
+  const grid = new SimGrid(CONFIG);
+  grid.elevation.fill(777);
+
+  await expect(usgs3depElevation(() => {}).fill(grid)).rejects.toThrow(message);
+  expect(readRasters).not.toHaveBeenCalled();
+  expect([...grid.elevation]).toEqual([777, 777, 777, 777]);
 }
 
 afterEach(() => {
@@ -94,41 +130,134 @@ describe('USGS 3DEP export and decode', () => {
     expect(decoded.data[4]).toBe(10);
   });
 
-  it('accepts an explicit axis-aligned north-up affine transformation', async () => {
-    installImage({
-      getFileDirectory: () => ({
-        SampleFormat: [3],
-        ModelTransformation: [1, 0, 0, 0, 0, -1, 0, 4, 0, 0, 1, 0, 0, 0, 0, 1],
-      }),
+  it('accepts an explicit axis-aligned north-up homogeneous transformation', async () => {
+    installImage({ getFileDirectory: () => fileDirectory(transformationDirectory()) });
+    await expect(decode3depGeoTiff(new ArrayBuffer(8))).resolves.toMatchObject({
+      west: 0,
+      south: 0,
+      east: 4,
+      north: 4,
+      dLng: 1,
+      dLat: 1,
     });
-    await expect(decode3depGeoTiff(new ArrayBuffer(8))).resolves.toMatchObject({ dLng: 1, dLat: 1 });
   });
 
   it.each([
-    ['rotated', [1, 0.25, 0, 0, 0, -1, 0, 4, 0, 0, 1, 0, 0, 0, 0, 1]],
-    ['skewed', [1, 0, 0, 0, 0.25, -1, 0, 4, 0, 0, 1, 0, 0, 0, 0, 1]],
-  ])('rejects a %s affine before reading raster values', async (_kind, transformation) => {
-    const readRasters = vi.fn(async () => [raster().data]);
-    installImage({
-      getFileDirectory: () => ({ SampleFormat: [3], ModelTransformation: transformation }),
-      readRasters,
-    });
-    await expect(decode3depGeoTiff(new ArrayBuffer(8))).rejects.toThrow(/rotated or skewed/);
-    expect(readRasters).not.toHaveBeenCalled();
-  });
-
-  it('rejects south-up affine orientation before reading raster values', async () => {
-    const readRasters = vi.fn(async () => [raster().data]);
-    installImage({ getResolution: () => [1, 1, 0], readRasters });
-    await expect(decode3depGeoTiff(new ArrayBuffer(8))).rejects.toThrow(/north-up/);
-    expect(readRasters).not.toHaveBeenCalled();
-  });
-
-  it('rejects affine pixel size inconsistent with dimensions and returned extent', async () => {
-    const readRasters = vi.fn(async () => [raster().data]);
-    installImage({ getResolution: () => [0.5, -1, 0], readRasters });
-    await expect(decode3depGeoTiff(new ArrayBuffer(8))).rejects.toThrow(/inconsistent with dimensions/);
-    expect(readRasters).not.toHaveBeenCalled();
+    [
+      'nonzero tiepoint raster offset',
+      tiepointDirectory({ ModelTiepoint: new Float64Array([1, 2, 3, 0, 4, 0]) }),
+      /raster I\/J\/K offsets must be zero/,
+    ],
+    [
+      'conflicting affine tag sets',
+      { ...tiepointDirectory(), ModelTransformation: transformationDirectory().ModelTransformation },
+      /conflicting transformation and tiepoint\/pixel-scale definitions/,
+    ],
+    [
+      'missing pixel scale',
+      { SampleFormat: [3], ModelTiepoint: new Float64Array([0, 0, 0, 0, 4, 0]) },
+      /must both be present/,
+    ],
+    [
+      'missing tiepoint',
+      { SampleFormat: [3], ModelPixelScale: new Float64Array([1, 1, 0]) },
+      /must both be present/,
+    ],
+    [
+      'malformed tiepoint length',
+      tiepointDirectory({ ModelTiepoint: new Float64Array([0, 0, 0, 0, 4]) }),
+      /ModelTiepoint must contain exactly 6 values/,
+    ],
+    [
+      'nonfinite tiepoint',
+      tiepointDirectory({ ModelTiepoint: new Float64Array([0, 0, 0, Number.NaN, 4, 0]) }),
+      /ModelTiepoint must contain only finite numbers/,
+    ],
+    [
+      'nonzero tiepoint model Z',
+      tiepointDirectory({ ModelTiepoint: new Float64Array([0, 0, 0, 0, 4, 1]) }),
+      /model Z must be zero/,
+    ],
+    [
+      'malformed pixel scale length',
+      tiepointDirectory({ ModelPixelScale: new Float64Array([1, 1]) }),
+      /ModelPixelScale must contain exactly 3 values/,
+    ],
+    [
+      'nonfinite pixel scale',
+      tiepointDirectory({ ModelPixelScale: new Float64Array([1, Number.NaN, 0]) }),
+      /ModelPixelScale must contain only finite numbers/,
+    ],
+    [
+      'negative X pixel scale',
+      tiepointDirectory({ ModelPixelScale: new Float64Array([-1, 1, 0]) }),
+      /X\/Y must be positive and Z must be nonnegative/,
+    ],
+    [
+      'negative Y pixel scale',
+      tiepointDirectory({ ModelPixelScale: new Float64Array([1, -1, 0]) }),
+      /X\/Y must be positive and Z must be nonnegative/,
+    ],
+    [
+      'negative Z pixel scale',
+      tiepointDirectory({ ModelPixelScale: new Float64Array([1, 1, -1]) }),
+      /X\/Y must be positive and Z must be nonnegative/,
+    ],
+    [
+      'malformed transformation length',
+      transformationDirectory([1, 0, 0, 0, 0, -1, 0, 4, 0, 0, 1, 0, 0, 0, 0]),
+      /ModelTransformation must contain exactly 16 values/,
+    ],
+    [
+      'nonfinite transformation',
+      transformationDirectory([1, 0, 0, 0, 0, -1, 0, 4, 0, 0, 1, 0, 0, 0, 0, Number.NaN]),
+      /ModelTransformation must contain only finite numbers/,
+    ],
+    [
+      'rotated transformation',
+      transformationDirectory([1, 0.25, 0, 0, 0, -1, 0, 4, 0, 0, 1, 0, 0, 0, 0, 1]),
+      /must not contain rotation or skew/,
+    ],
+    [
+      'skewed transformation',
+      transformationDirectory([1, 0, 0, 0, 0.25, -1, 0, 4, 0, 0, 1, 0, 0, 0, 0, 1]),
+      /must not contain rotation or skew/,
+    ],
+    [
+      'south-up transformation',
+      transformationDirectory([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
+      /Y step must be north-up/,
+    ],
+    [
+      'westward transformation',
+      transformationDirectory([-1, 0, 0, 4, 0, -1, 0, 4, 0, 0, 1, 0, 0, 0, 0, 1]),
+      /X step must be eastward/,
+    ],
+    [
+      'nonidentity transformation Z row',
+      transformationDirectory([1, 0, 0, 0, 0, -1, 0, 4, 1, 0, 1, 0, 0, 0, 0, 1]),
+      /identity Z and homogeneous terms/,
+    ],
+    [
+      'perspective transformation',
+      transformationDirectory([1, 0, 0, 0, 0, -1, 0, 4, 0, 0, 1, 0, 1, 0, 0, 1]),
+      /identity Z and homogeneous terms/,
+    ],
+    [
+      'nonhomogeneous transformation',
+      transformationDirectory([1, 0, 0, 0, 0, -1, 0, 4, 0, 0, 1, 0, 0, 0, 0, 2]),
+      /identity Z and homogeneous terms/,
+    ],
+    [
+      'nonfinite derived extent',
+      tiepointDirectory({
+        ModelTiepoint: new Float64Array([0, 0, 0, Number.MAX_VALUE, 4, 0]),
+        ModelPixelScale: new Float64Array([Number.MAX_VALUE, 1, 0]),
+      }),
+      /invalid derived pixel-edge extent/,
+    ],
+  ])('rejects %s from raw tags before raster reads and preserves destination', async (_kind, directory, message) => {
+    await expectGeometryRejected(directory, message);
   });
 
   it('reports an actual GeoTIFF parser rejection', async () => {
@@ -140,7 +269,7 @@ describe('USGS 3DEP export and decode', () => {
 
   it.each([
     [{ getSamplesPerPixel: () => 2 }, 'exactly one band'],
-    [{ getBoundingBox: () => [0, 0, 0, 4] }, 'georeferencing'],
+    [{ getWidth: () => 4.5 }, 'invalid width'],
     [{ getGDALMetadata: async () => ({ UNITTYPE: 'feet' }) }, 'incompatible elevation unit'],
     [{ readRasters: async () => [new Float32Array(3)] }, 'dimensions'],
   ])('rejects incompatible TIFF metadata %#', async (override, message) => {
