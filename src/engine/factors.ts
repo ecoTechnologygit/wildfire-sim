@@ -2,7 +2,10 @@ import type { SimGrid } from './grid';
 import type { DataSourceRef } from './data/providers';
 import type { DirEntry, EnvironmentState } from './types';
 
-/** Read-only view handed to factors on every spread attempt. */
+/**
+ * Read-only view handed to factors on every spread attempt. `env` is the
+ * source burning cell's local weather and is reused for all of its neighbors.
+ */
 export interface InfluenceContext {
   grid: SimGrid;
   env: EnvironmentState;

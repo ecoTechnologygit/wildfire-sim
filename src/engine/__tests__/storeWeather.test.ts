@@ -1,0 +1,90 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { FBFM, type EnvironmentField, type EnvironmentState } from '../types';
+
+const mocks = vi.hoisted(() => ({ fetchWeather: vi.fn() }));
+
+vi.mock('../data/openMeteo', () => ({ fetchOpenMeteoField: mocks.fetchWeather }));
+vi.mock('../data/landfire', () => ({
+  landfireFuel: () => ({
+    id: 'fuel-test',
+    source: { name: 'test fuel', mode: 'synthetic' },
+    fill(grid: { fuel: Uint8Array }) { grid.fuel.fill(102); },
+  }),
+}));
+
+import { getEngine, useSimStore } from '../../state/store';
+
+class TrackingField implements EnvironmentField {
+  readonly mode = 'live' as const;
+  readonly resolved: number[] = [];
+
+  resolveTick(minutes: number): void {
+    this.resolved.push(minutes);
+  }
+
+  sampleInto(_lat: number, _lng: number, out: EnvironmentState): void {
+    out.windSpeedMps = 12;
+    out.windFromDeg = 350;
+    out.relHumidityPct = 18;
+    out.airTempC = 36;
+  }
+}
+
+describe('weather store transitions', () => {
+  beforeEach(() => {
+    mocks.fetchWeather.mockReset();
+    const state = useSimStore.getState();
+    state.setEnvField({ windSpeedMps: 6, windFromDeg: 240, relHumidityPct: 28, airTempC: 31 });
+  });
+
+  it('activates LIVE atomically, freezes displayed values on edit, and preserves state on failure', async () => {
+    const first = new TrackingField();
+    mocks.fetchWeather.mockResolvedValueOnce(first);
+    await useSimStore.getState().fetchLiveWeather();
+    let state = useSimStore.getState();
+    expect(state.environmentMode).toBe('live');
+    expect(state.weatherStatus).toBe('live');
+    expect(state.env).toEqual({ windSpeedMps: 12, windFromDeg: 350, relHumidityPct: 18, airTempC: 36 });
+
+    state.setEnvField({ airTempC: 41 });
+    state = useSimStore.getState();
+    expect(state.environmentMode).toBe('manual');
+    expect(state.env).toEqual({ windSpeedMps: 12, windFromDeg: 350, relHumidityPct: 18, airTempC: 41 });
+
+    const second = new TrackingField();
+    mocks.fetchWeather.mockResolvedValueOnce(second);
+    await state.fetchLiveWeather();
+    const beforeFailure = useSimStore.getState();
+    const preservedEnv = beforeFailure.env;
+    const preservedField = getEngine().environmentField;
+    mocks.fetchWeather.mockRejectedValueOnce(new Error('offline'));
+    await beforeFailure.fetchLiveWeather();
+    state = useSimStore.getState();
+    expect(state.environmentMode).toBe('live');
+    expect(state.weatherStatus).toBe('error');
+    expect(state.weatherError).toBe('offline');
+    expect(state.env).toBe(preservedEnv);
+    expect(getEngine().environmentField).toBe(preservedField);
+  });
+
+  it('rewinds LIVE forecast on reset and invalidates it on a grid reroll', async () => {
+    const field = new TrackingField();
+    mocks.fetchWeather.mockResolvedValueOnce(field);
+    await useSimStore.getState().fetchLiveWeather();
+    const engine = getEngine();
+    engine.grid.fuel.fill(FBFM.GR2);
+    engine.ignite(10, 10);
+    engine.step();
+    engine.step();
+    expect(field.resolved.some((minutes) => minutes > 0)).toBe(true);
+
+    useSimStore.getState().resetFires();
+    expect(field.resolved.at(-1)).toBe(0);
+    expect(useSimStore.getState().weatherSampleLabel).toBe('GRID CENTER');
+    useSimStore.getState().rerollSeed();
+    const state = useSimStore.getState();
+    expect(state.environmentMode).toBe('manual');
+    expect(state.weatherStatus).toBe('idle');
+    expect(getEngine().environmentField.mode).toBe('manual');
+  });
+});

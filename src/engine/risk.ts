@@ -13,11 +13,16 @@ export interface RiskIndex {
   band: RiskBand;
 }
 
-export function computeRisk(env: EnvironmentState): RiskIndex {
+/** Allocation-free score used while selecting the representative active-front sample. */
+export function computeRiskScore(env: EnvironmentState): number {
   const wind = Math.min(env.windSpeedMps / 25, 1);
   const dryness = 1 - Math.min(Math.max(env.relHumidityPct, 0), 100) / 100;
   const heat = Math.min(Math.max((env.airTempC - 5) / 35, 0), 1);
-  const score = Math.round(100 * (0.45 * wind + 0.35 * dryness + 0.2 * heat));
+  return Math.round(100 * (0.45 * wind + 0.35 * dryness + 0.2 * heat));
+}
+
+export function computeRisk(env: EnvironmentState): RiskIndex {
+  const score = computeRiskScore(env);
   const band: RiskBand =
     score >= 75 ? 'EXTREME' : score >= 50 ? 'HIGH' : score >= 25 ? 'MODERATE' : 'LOW';
   return { score, band };

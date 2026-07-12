@@ -8,14 +8,14 @@ import type { SpreadFactor } from '../factors';
  *
  * At RH 10% → ~0.96 (near-neutral), RH 50% → ~0.77, RH 100% → 0.25.
  *
- * Input today: manual RH slider.
- * Planned upgrade: Open-Meteo hourly RH + gridMET fuel moisture.
+ * Ambient RH input is source-local, from a MANUAL constant or Open-Meteo
+ * forecast. It is a heuristic and is not dead-fuel moisture.
  */
 export const moistureFactor: SpreadFactor = {
   id: 'moisture',
   label: 'Fuel moisture',
   description: 'Humidity and wet fuels damp ignition probability.',
-  source: { name: 'Manual · Open-Meteo planned', mode: 'manual', url: 'https://open-meteo.com/' },
+  source: { name: 'Manual ambient RH · Open-Meteo forecast', mode: 'live', url: 'https://open-meteo.com/' },
   defaultWeight: 1,
   influence(ctx, _fromIdx, toIdx) {
     const rh = Math.max(0, Math.min(1, ctx.env.relHumidityPct / 100));

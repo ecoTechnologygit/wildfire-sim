@@ -203,15 +203,45 @@ export const FUEL_GROUPS: Record<FuelGroup, { label: string; color: [number, num
 };
 
 /**
- * Shared environmental state. Today it is set manually from the UI;
- * the same shape will be filled from live feeds (Open-Meteo / NWS).
+ * Atmospheric values at one time and place. Wind direction follows the
+ * meteorological convention used by Open-Meteo and the WindDial.
  */
 export interface EnvironmentState {
   windSpeedMps: number;
-  /** Meteorological convention: direction the wind blows FROM, degrees clockwise from north. */
+  /** Direction the wind blows FROM, degrees clockwise from north. */
   windFromDeg: number;
   relHumidityPct: number;
   airTempC: number;
+}
+
+/**
+ * The engine's only atmospheric input. Implementations resolve any
+ * time-dependent coarse data once per tick, then copy samples into a caller
+ * owned object so the burning-cell hot path does not allocate.
+ */
+export interface EnvironmentField {
+  readonly mode: 'manual' | 'live';
+  resolveTick(simMinutes: number): void;
+  sampleInto(lat: number, lng: number, out: EnvironmentState): void;
+}
+
+/** Constant MANUAL field; all coordinates and ticks return the same values. */
+export class ConstantEnvironmentField implements EnvironmentField {
+  readonly mode = 'manual' as const;
+  readonly value: EnvironmentState;
+
+  constructor(value: EnvironmentState) {
+    this.value = { ...value };
+  }
+
+  resolveTick(_simMinutes: number): void {}
+
+  sampleInto(_lat: number, _lng: number, out: EnvironmentState): void {
+    out.windSpeedMps = this.value.windSpeedMps;
+    out.windFromDeg = this.value.windFromDeg;
+    out.relHumidityPct = this.value.relHumidityPct;
+    out.airTempC = this.value.airTempC;
+  }
 }
 
 /**

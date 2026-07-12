@@ -5,8 +5,9 @@ import { bboxFromCenter, gridConfigFromBBox } from '../engine/grid';
 import { computeRisk, type RiskIndex } from '../engine/risk';
 import { landfireFuel, type FuelDataStatus } from '../engine/data/landfire';
 import { syntheticElevation, zeroMoisture } from '../engine/data/synthetic';
+import { fetchOpenMeteoField } from '../engine/data/openMeteo';
 import type { SourceMode } from '../engine/data/providers';
-import type { BBox, EnvironmentState, GridConfig, TickStats } from '../engine/types';
+import { ConstantEnvironmentField, type BBox, type EnvironmentState, type GridConfig, type TickStats } from '../engine/types';
 import { simEvents } from './events';
 
 export interface GridInfo {
@@ -27,12 +28,20 @@ export interface FactorView {
   weight: number;
 }
 
+export type EnvironmentMode = 'manual' | 'live';
+export type WeatherStatus = 'idle' | 'loading' | 'live' | 'error';
+
 export interface SimStore {
   running: boolean;
   speedTps: number;
   stats: TickStats;
   env: EnvironmentState;
   risk: RiskIndex;
+  environmentMode: EnvironmentMode;
+  weatherStatus: WeatherStatus;
+  weatherError: string | null;
+  /** Meaning of the representative environment readout. */
+  weatherSampleLabel: 'ACTIVE-FRONT MAX' | 'GRID CENTER';
   factors: FactorView[];
   gridInfo: GridInfo;
   spreadScale: number;
@@ -50,6 +59,7 @@ export interface SimStore {
   resetFires(): void;
   setSpeed(tps: number): void;
   setEnvField(patch: Partial<EnvironmentState>): void;
+  fetchLiveWeather(): Promise<void>;
   setFactorEnabled(id: string, enabled: boolean): void;
   setFactorWeight(id: string, weight: number): void;
   setSpreadScale(scale: number): void;
@@ -70,6 +80,7 @@ let timer: number | null = null;
 let engineToken = 0;
 let storeCreated = false;
 let fuelStatus: FuelDataStatus = { mode: 'loading', detail: 'Fetching LANDFIRE FBFM40…' };
+let weatherToken = 0;
 
 let engine = buildEngine(DEFAULT_CONFIG);
 
@@ -137,14 +148,20 @@ export const useSimStore = create<SimStore>()((set, get) => {
   };
   const rebuild = (config: GridConfig) => {
     get().pause();
+    weatherToken++; // invalidates any in-flight weather response
     engine = buildEngine(config, engine);
     wireTick();
+    const env = { ...engine.env };
     set({
       stats: engine.stats(),
       gridInfo: gridInfoOf(engine),
       factors: factorViews(engine),
-      env: engine.env,
-      risk: computeRisk(engine.env),
+      env,
+      risk: computeRisk(env),
+      environmentMode: 'manual',
+      weatherStatus: 'idle',
+      weatherError: null,
+      weatherSampleLabel: 'GRID CENTER',
       spreadScale: engine.tuning.spreadScale,
       fuelData: fuelStatus,
       minutesPerTick: engine.tuning.minutesPerTick,
@@ -156,8 +173,12 @@ export const useSimStore = create<SimStore>()((set, get) => {
     running: false,
     speedTps: 10,
     stats: engine.stats(),
-    env: engine.env,
+    env: { ...engine.env },
     risk: computeRisk(engine.env),
+    environmentMode: 'manual',
+    weatherStatus: 'idle',
+    weatherError: null,
+    weatherSampleLabel: 'GRID CENTER',
     factors: factorViews(engine),
     gridInfo: gridInfoOf(engine),
     spreadScale: engine.tuning.spreadScale,
@@ -191,8 +212,40 @@ export const useSimStore = create<SimStore>()((set, get) => {
       if (get().running) startTimer();
     },
     setEnvField(patch) {
-      engine.setEnv(patch);
-      set({ env: engine.env, risk: computeRisk(engine.env) });
+      const next = { ...get().env, ...patch };
+      engine.setEnvironmentField(new ConstantEnvironmentField(next));
+      set({
+        env: { ...engine.env },
+        risk: computeRisk(engine.env),
+        environmentMode: 'manual',
+        weatherStatus: 'idle',
+        weatherError: null,
+      });
+    },
+    async fetchLiveWeather() {
+      const requestToken = ++weatherToken;
+      const targetEngine = engine;
+      set({ weatherStatus: 'loading', weatherError: null });
+      try {
+        const field = await fetchOpenMeteoField(targetEngine.grid.bbox);
+        if (requestToken !== weatherToken || targetEngine !== engine) return;
+        targetEngine.setEnvironmentField(field);
+        const env = { ...targetEngine.env };
+        set({
+          env,
+          risk: computeRisk(env),
+          environmentMode: 'live',
+          weatherStatus: 'live',
+          weatherError: null,
+          weatherSampleLabel: targetEngine.burningCells.length > 0 ? 'ACTIVE-FRONT MAX' : 'GRID CENTER',
+        });
+      } catch (error) {
+        if (requestToken !== weatherToken || targetEngine !== engine) return;
+        set({
+          weatherStatus: 'error',
+          weatherError: error instanceof Error ? error.message : 'Open-Meteo request failed',
+        });
+      }
     },
     setFactorEnabled(id, enabled) {
       engine.registry.setEnabled(id, enabled);
@@ -233,7 +286,13 @@ export const useSimStore = create<SimStore>()((set, get) => {
 function wireTick(): void {
   unsubTick?.();
   unsubTick = engine.onTick((stats) => {
-    useSimStore.setState({ stats });
+    const env = { ...engine.env };
+    useSimStore.setState({
+      stats,
+      env,
+      risk: computeRisk(env),
+      weatherSampleLabel: stats.burningCount > 0 ? 'ACTIVE-FRONT MAX' : 'GRID CENTER',
+    });
     simEvents.emit('paint');
     const st = useSimStore.getState();
     if (st.running && stats.burningCount === 0 && stats.tick > 0) st.pause();

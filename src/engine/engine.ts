@@ -3,6 +3,7 @@ import { SimGrid } from './grid';
 import { mulberry32, deriveSeed, type Rng } from './rng';
 import { syntheticProviders } from './data/synthetic';
 import type { ProviderSet } from './data/providers';
+import { computeRiskScore } from './risk';
 import {
   BASE_ROS_M_PER_MIN,
   CellState,
@@ -12,6 +13,8 @@ import {
   FUEL_RESIDENCE_MIN,
   FUEL_ROS,
   REFERENCE_CELL_M,
+  ConstantEnvironmentField,
+  type EnvironmentField,
   type EnvironmentState,
   type GridConfig,
   type SimTuning,
@@ -22,6 +25,7 @@ export interface EngineOptions {
   grid: GridConfig;
   tuning?: Partial<SimTuning>;
   env?: Partial<EnvironmentState>;
+  environmentField?: EnvironmentField;
   /** Data layers; defaults to the synthetic set. */
   providers?: ProviderSet;
   /** Spread factors; defaults come from factors/index.ts at the call site. */
@@ -51,7 +55,9 @@ export class SimulationEngine {
   /** Resolves when all providers/factor-prepares finished (sync for synthetic). */
   readonly ready: Promise<void>;
 
-  env: EnvironmentState;
+  /** Reusable representative sample exposed to UI/store consumers. */
+  readonly env: EnvironmentState = { ...DEFAULT_ENV };
+  environmentField: EnvironmentField;
   tick = 0;
 
   private rng: Rng;
@@ -61,6 +67,8 @@ export class SimulationEngine {
   private listeners = new Set<(stats: TickStats) => void>();
   /** Residence minutes → ticks, precomputed per FBFM40 code for this grid's tick duration. */
   private readonly burnTicksByCode: Uint16Array;
+  /** One caller-owned source-local sample, reused for every burning cell. */
+  private readonly localEnv: EnvironmentState = { ...DEFAULT_ENV };
 
   constructor(opts: EngineOptions) {
     this.grid = new SimGrid(opts.grid);
@@ -71,7 +79,10 @@ export class SimulationEngine {
       minutesPerTick: this.grid.cellSizeM / REFERENCE_CELL_M,
       ...opts.tuning,
     };
-    this.env = { ...DEFAULT_ENV, ...opts.env };
+    const initialEnv = { ...DEFAULT_ENV, ...opts.env };
+    this.environmentField = opts.environmentField ?? new ConstantEnvironmentField(initialEnv);
+    this.environmentField.resolveTick(0);
+    this.sampleGridCenter(this.env);
     this.rng = mulberry32(deriveSeed(opts.grid.seed, 0));
 
     // Attack window per fuel: a cell keeps igniting neighbors while the front
@@ -106,9 +117,16 @@ export class SimulationEngine {
     this.ready = pending.length ? Promise.all(pending).then(() => undefined) : Promise.resolve();
   }
 
-  /** Replace environment (new object identity lets factors re-derive caches). */
+  /** Replace MANUAL values with a new constant field. */
   setEnv(patch: Partial<EnvironmentState>): void {
-    this.env = { ...this.env, ...patch };
+    this.setEnvironmentField(new ConstantEnvironmentField({ ...this.env, ...patch }));
+  }
+
+  /** Atomically activate a field and refresh its grid-center display sample. */
+  setEnvironmentField(field: EnvironmentField): void {
+    this.environmentField = field;
+    field.resolveTick(this.tick * this.tuning.minutesPerTick);
+    this.sampleGridCenter(this.env);
   }
 
   /** Ticks a cell of this fuel code sustains combustion on this grid (residence ÷ tick duration). */
@@ -143,17 +161,29 @@ export class SimulationEngine {
     const { grid, tuning } = this;
     const { state, fuel, burnTimer, ignitionTick } = grid;
     const dirs = grid.dirs;
-    const ctx: InfluenceContext = { grid, env: this.env, tick: this.tick };
+    const field = this.environmentField;
+    field.resolveTick(this.tick * tuning.minutesPerTick);
+    const ctx: InfluenceContext = { grid, env: this.localEnv, tick: this.tick };
 
     if (this.burning.length === 0) {
+      this.sampleGridCenter(this.env);
       this.lastIgnited = 0;
       return this.stats();
     }
 
+    let representativeRisk = -1;
     const ignited: number[] = [];
     for (const from of this.burning) {
       const row = grid.rowOf(from);
       const col = grid.colOf(from);
+      const lat = grid.bbox.north - ((row + 0.5) / grid.rows) * (grid.bbox.north - grid.bbox.south);
+      const lng = grid.bbox.west + ((col + 0.5) / grid.cols) * (grid.bbox.east - grid.bbox.west);
+      field.sampleInto(lat, lng, this.localEnv);
+      const sourceRisk = computeRiskScore(this.localEnv);
+      if (sourceRisk > representativeRisk) {
+        representativeRisk = sourceRisk;
+        this.copyEnvironment(this.localEnv, this.env);
+      }
       for (let d = 0; d < 8; d++) {
         const dir = dirs[d];
         const nr = row + dir.dr;
@@ -200,6 +230,7 @@ export class SimulationEngine {
     this.burning = survivors;
     this.lastIgnited = ignited.length;
     this.tick++;
+    if (this.burning.length === 0) this.sampleGridCenter(this.env);
 
     const stats = this.stats();
     this.emit(stats);
@@ -217,6 +248,8 @@ export class SimulationEngine {
     this.lastIgnited = 0;
     this.tick = 0;
     this.rng = mulberry32(deriveSeed(this.grid.seed, 0));
+    this.environmentField.resolveTick(0);
+    this.sampleGridCenter(this.env);
     this.emit();
   }
 
@@ -235,6 +268,22 @@ export class SimulationEngine {
   onTick(cb: (stats: TickStats) => void): () => void {
     this.listeners.add(cb);
     return () => this.listeners.delete(cb);
+  }
+
+  private sampleGridCenter(out: EnvironmentState): void {
+    const { bbox } = this.grid;
+    this.environmentField.sampleInto(
+      (bbox.north + bbox.south) / 2,
+      (bbox.east + bbox.west) / 2,
+      out,
+    );
+  }
+
+  private copyEnvironment(from: EnvironmentState, to: EnvironmentState): void {
+    to.windSpeedMps = from.windSpeedMps;
+    to.windFromDeg = from.windFromDeg;
+    to.relHumidityPct = from.relHumidityPct;
+    to.airTempC = from.airTempC;
   }
 
   private emit(stats: TickStats = this.stats()): void {

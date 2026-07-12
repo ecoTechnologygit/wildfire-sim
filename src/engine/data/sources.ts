@@ -19,7 +19,7 @@ export const PUBLIC_SOURCES: readonly PublicSource[] = [
     url: 'https://open-meteo.com/',
     provides: 'Wind speed/direction, RH, temperature (no API key)',
     consumer: 'environment → wind & moisture factors',
-    status: 'planned',
+    status: 'wired',
   },
   {
     key: 'usgs-3dep',
