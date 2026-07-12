@@ -108,16 +108,69 @@ export async function decode3depGeoTiff(buffer: ArrayBuffer): Promise<ElevationR
   finitePositive(height, 'height');
   if (image.getSamplesPerPixel() !== 1) throw new Error('3DEP GeoTIFF must contain exactly one band');
 
-  const [west, south, east, north] = image.getBoundingBox();
+  const directory = image.getFileDirectory() as unknown as Record<string, unknown>;
+  let originX: number;
+  let originY: number;
+  let stepX: number;
+  let stepY: number;
+  try {
+    const transformation = directory.ModelTransformation as ArrayLike<number> | undefined;
+    if (transformation) {
+      if (transformation.length !== 16) throw new Error('invalid affine transformation');
+      for (let i = 0; i < transformation.length; i++) {
+        if (!Number.isFinite(Number(transformation[i]))) throw new Error('non-finite affine transformation');
+      }
+      if (Number(transformation[1]) !== 0 || Number(transformation[4]) !== 0) {
+        throw new Error('rotated or skewed affine transformation');
+      }
+      originX = Number(transformation[3]);
+      originY = Number(transformation[7]);
+      stepX = Number(transformation[0]);
+      stepY = Number(transformation[5]);
+    } else {
+      [originX, originY] = image.getOrigin();
+      [stepX, stepY] = image.getResolution();
+    }
+  } catch (error) {
+    throw new Error(
+      `3DEP GeoTIFF has incompatible embedded affine geometry: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  if (!Number.isFinite(originX) || !Number.isFinite(originY)) {
+    throw new Error('3DEP GeoTIFF has incompatible embedded affine geometry: non-finite origin');
+  }
+  if (!Number.isFinite(stepX) || stepX <= 0) {
+    throw new Error('3DEP GeoTIFF has incompatible embedded affine geometry: X step must be finite and eastward');
+  }
+  if (!Number.isFinite(stepY) || stepY >= 0) {
+    throw new Error('3DEP GeoTIFF has incompatible embedded affine geometry: Y step must be finite and north-up');
+  }
+
+  let extent: number[];
+  try {
+    extent = image.getBoundingBox();
+  } catch (error) {
+    throw new Error(`3DEP GeoTIFF is missing finite embedded georeferencing: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  const [west, south, east, north] = extent;
   if (![west, south, east, north].every(Number.isFinite) || !(east > west) || !(north > south)) {
     throw new Error('3DEP GeoTIFF is missing finite embedded georeferencing');
   }
-  const dLng = (east - west) / width;
-  const dLat = (north - south) / height;
-  finitePositive(dLng, 'longitude pixel size');
-  finitePositive(dLat, 'latitude pixel size');
+  const affineEast = originX + stepX * width;
+  const affineSouth = originY + stepY * height;
+  const consistent = (actual: number, expected: number) =>
+    Math.abs(actual - expected) <= Number.EPSILON * 32 * Math.max(1, Math.abs(actual), Math.abs(expected));
+  if (
+    !consistent(west, originX) ||
+    !consistent(north, originY) ||
+    !consistent(east, affineEast) ||
+    !consistent(south, affineSouth)
+  ) {
+    throw new Error('3DEP GeoTIFF affine pixel geometry is inconsistent with dimensions and returned extent');
+  }
+  const dLng = stepX;
+  const dLat = -stepY;
 
-  const directory = image.getFileDirectory() as unknown as Record<string, unknown>;
   const sampleFormat = Array.isArray(directory.SampleFormat)
     ? Number(directory.SampleFormat[0])
     : Number(directory.SampleFormat ?? 1);

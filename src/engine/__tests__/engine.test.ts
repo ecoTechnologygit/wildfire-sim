@@ -86,6 +86,41 @@ function centroid(e: SimulationEngine): { row: number; col: number } {
   return { row: row / cells.length, col: col / cells.length };
 }
 
+describe('complete input readiness', () => {
+  it('waits for asynchronous moisture and factor preparation before becoming ready', async () => {
+    let resolveMoisture = () => {};
+    let resolveFactor = () => {};
+    const moistureReady = new Promise<void>((resolve) => { resolveMoisture = resolve; });
+    const factorReady = new Promise<void>((resolve) => { resolveFactor = resolve; });
+    const moisture = {
+      id: 'async-moisture',
+      source: { name: 'async moisture', mode: 'synthetic' as const },
+      fill: () => moistureReady,
+    };
+    const factor: SpreadFactor = {
+      id: 'async-factor',
+      label: 'Async factor',
+      description: 'Readiness barrier regression factor',
+      source: { name: 'async factor', mode: 'synthetic' },
+      defaultWeight: 1,
+      prepare: () => factorReady,
+      influence: () => 1,
+    };
+    const sim = makeEngine({
+      providers: { elevation: uniformElevation(500), fuel: uniformFuel(FBFM.GR2), moisture },
+      factors: [factor],
+    });
+
+    expect(sim.readiness).toBe('loading');
+    resolveMoisture();
+    await Promise.resolve();
+    expect(sim.readiness).toBe('loading');
+    resolveFactor();
+    await sim.ready;
+    expect(sim.readiness).toBe('ready');
+  });
+});
+
 describe('fuel catalog (FBFM40)', () => {
   it('covers the full LANDFIRE code range with sane values', () => {
     expect(FUEL_MODELS).toHaveLength(45); // 5 non-burnable + 40 S&B models

@@ -1,9 +1,10 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 interface Deferred {
   promise: Promise<void>;
   resolve: () => void;
   reject: (error: Error) => void;
+  status?: (status: { mode: 'loading' | 'ready' | 'error'; detail: string }) => void;
 }
 
 function deferred(): Deferred {
@@ -16,7 +17,10 @@ function deferred(): Deferred {
   return { promise, resolve, reject };
 }
 
-const controls = vi.hoisted(() => ({ elevation: [] as Array<{ promise: Promise<void>; resolve: () => void; reject: (error: Error) => void }>, fuel: [] as Array<{ promise: Promise<void>; resolve: () => void }> }));
+const controls = vi.hoisted(() => ({
+  elevation: [] as Deferred[],
+  fuel: [] as Deferred[],
+}));
 
 vi.mock('../data/usgs3dep', () => ({
   usgs3depElevation: (onStatus?: (status: { mode: 'loading' | 'ready' | 'error'; detail: string }) => void) => ({
@@ -25,6 +29,7 @@ vi.mock('../data/usgs3dep', () => ({
     fill(grid: { elevation: Float32Array }) {
       const control = controls.elevation.shift();
       onStatus?.({ mode: 'loading', detail: 'loading elevation' });
+      if (control) control.status = onStatus;
       if (!control) {
         grid.elevation.fill(500);
         onStatus?.({ mode: 'ready', detail: '100% coverage' });
@@ -75,15 +80,20 @@ beforeEach(async () => {
   controls.elevation.length = 0;
   controls.fuel.length = 0;
   useSimStore.getState().pause();
+  useSimStore.getState().retryElevation();
+  await getEngine().ready;
   await settle();
+  useSimStore.getState().setDisplayMode('base');
+});
+
+afterEach(() => {
+  useSimStore.getState().pause();
+  vi.unstubAllGlobals();
 });
 
 describe('generation-scoped all-provider readiness', () => {
   it('replaces the grid immediately, preserves requested elevation, and guards every simulation action until all settle', async () => {
-    if (useSimStore.getState().engineStatus !== 'ready') {
-      useSimStore.getState().retryElevation();
-      await settle();
-    }
+    expect(useSimStore.getState().engineStatus).toBe('ready');
     useSimStore.getState().setDisplayMode('elevation');
     const oldGrid = getEngine().grid;
     const elevation = deferred();
@@ -126,6 +136,26 @@ describe('generation-scoped all-provider readiness', () => {
     expect(replacement.grid.state).toEqual(modelState);
   });
 
+  it('preserves a previously selected elevation mode across an isolated loading-to-error transition', async () => {
+    useSimStore.getState().setDisplayMode('elevation');
+    const failed = deferred();
+    controls.elevation.push(failed);
+    useSimStore.getState().captureViewArea();
+    expect(useSimStore.getState()).toMatchObject({
+      engineStatus: 'loading',
+      displayMode: 'elevation',
+      elevationScale: null,
+    });
+    failed.reject(new Error('selected elevation failed'));
+    await getEngine().ready.catch(() => undefined);
+    await settle();
+    expect(useSimStore.getState()).toMatchObject({
+      engineStatus: 'error',
+      displayMode: 'elevation',
+      elevationScale: null,
+    });
+  });
+
   it('fails closed with concrete retry and ignores stale generation callbacks', async () => {
     const stale = deferred();
     controls.elevation.push(stale);
@@ -143,6 +173,20 @@ describe('generation-scoped all-provider readiness', () => {
     expect(useSimStore.getState().engineStatus).toBe('ready');
     expect(useSimStore.getState().engineDetail).not.toContain('stale failure');
 
+    const staleSuccess = deferred();
+    controls.elevation.push(staleSuccess);
+    useSimStore.getState().captureViewArea();
+    const successEngine = getEngine();
+    useSimStore.getState().captureViewArea();
+    await getEngine().ready;
+    await settle();
+    staleSuccess.status?.({ mode: 'loading', detail: 'late stale status' });
+    staleSuccess.resolve();
+    await successEngine.ready;
+    await settle();
+    expect(useSimStore.getState().engineStatus).toBe('ready');
+    expect(useSimStore.getState().elevationData.detail).not.toContain('stale');
+
     const failed = deferred();
     controls.elevation.push(failed);
     useSimStore.getState().captureViewArea();
@@ -154,6 +198,32 @@ describe('generation-scoped all-provider readiness', () => {
     useSimStore.getState().retryElevation();
     await settle();
     expect(useSimStore.getState().engineStatus).toBe('ready');
+  });
+
+  it('prevents an already queued timer callback from stepping after replacement fails', async () => {
+    const queued: { callback: (() => void) | null } = { callback: null };
+    vi.stubGlobal('window', {
+      setInterval: vi.fn((callback: () => void) => {
+        queued.callback = callback;
+        return 41;
+      }),
+      clearInterval: vi.fn(),
+    });
+    const previous = getEngine();
+    const step = vi.spyOn(previous, 'step');
+    useSimStore.getState().play();
+    expect(useSimStore.getState().running).toBe(true);
+    expect(queued.callback).not.toBeNull();
+
+    const failed = deferred();
+    controls.elevation.push(failed);
+    useSimStore.getState().captureViewArea();
+    failed.reject(new Error('replacement error'));
+    await getEngine().ready.catch(() => undefined);
+    await settle();
+    expect(useSimStore.getState()).toMatchObject({ engineStatus: 'error', running: false });
+    queued.callback?.();
+    expect(step).not.toHaveBeenCalled();
   });
 
   it('does not allow elevation to be newly selected while blocked', async () => {

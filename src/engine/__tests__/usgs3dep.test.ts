@@ -1,8 +1,16 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SimGrid } from '../grid';
 
-const geotiff = vi.hoisted(() => ({ image: null as unknown as Record<string, unknown> }));
-vi.mock('geotiff', () => ({ fromArrayBuffer: vi.fn(async () => ({ getImage: async () => geotiff.image })) }));
+const geotiff = vi.hoisted(() => ({
+  image: null as unknown as Record<string, unknown>,
+  decodeError: null as Error | null,
+}));
+vi.mock('geotiff', () => ({
+  fromArrayBuffer: vi.fn(async () => {
+    if (geotiff.decodeError) throw geotiff.decodeError;
+    return { getImage: async () => geotiff.image };
+  }),
+}));
 
 import {
   build3depExportRequest,
@@ -49,6 +57,8 @@ function installImage(overrides: Record<string, unknown> = {}): void {
     getWidth: () => 4,
     getHeight: () => 4,
     getSamplesPerPixel: () => 1,
+    getOrigin: () => [0, 4, 0],
+    getResolution: () => [1, -1, 0],
     getBoundingBox: () => [0, 0, 4, 4],
     getFileDirectory: () => ({ SampleFormat: [3] }),
     getGDALMetadata: async () => ({ UNITTYPE: 'meters' }),
@@ -58,7 +68,10 @@ function installImage(overrides: Record<string, unknown> = {}): void {
   };
 }
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  geotiff.decodeError = null;
+  vi.unstubAllGlobals();
+});
 
 describe('USGS 3DEP export and decode', () => {
   it('builds one bounded official raw F32 request with a bilinear collar', () => {
@@ -81,6 +94,50 @@ describe('USGS 3DEP export and decode', () => {
     expect(decoded.data[4]).toBe(10);
   });
 
+  it('accepts an explicit axis-aligned north-up affine transformation', async () => {
+    installImage({
+      getFileDirectory: () => ({
+        SampleFormat: [3],
+        ModelTransformation: [1, 0, 0, 0, 0, -1, 0, 4, 0, 0, 1, 0, 0, 0, 0, 1],
+      }),
+    });
+    await expect(decode3depGeoTiff(new ArrayBuffer(8))).resolves.toMatchObject({ dLng: 1, dLat: 1 });
+  });
+
+  it.each([
+    ['rotated', [1, 0.25, 0, 0, 0, -1, 0, 4, 0, 0, 1, 0, 0, 0, 0, 1]],
+    ['skewed', [1, 0, 0, 0, 0.25, -1, 0, 4, 0, 0, 1, 0, 0, 0, 0, 1]],
+  ])('rejects a %s affine before reading raster values', async (_kind, transformation) => {
+    const readRasters = vi.fn(async () => [raster().data]);
+    installImage({
+      getFileDirectory: () => ({ SampleFormat: [3], ModelTransformation: transformation }),
+      readRasters,
+    });
+    await expect(decode3depGeoTiff(new ArrayBuffer(8))).rejects.toThrow(/rotated or skewed/);
+    expect(readRasters).not.toHaveBeenCalled();
+  });
+
+  it('rejects south-up affine orientation before reading raster values', async () => {
+    const readRasters = vi.fn(async () => [raster().data]);
+    installImage({ getResolution: () => [1, 1, 0], readRasters });
+    await expect(decode3depGeoTiff(new ArrayBuffer(8))).rejects.toThrow(/north-up/);
+    expect(readRasters).not.toHaveBeenCalled();
+  });
+
+  it('rejects affine pixel size inconsistent with dimensions and returned extent', async () => {
+    const readRasters = vi.fn(async () => [raster().data]);
+    installImage({ getResolution: () => [0.5, -1, 0], readRasters });
+    await expect(decode3depGeoTiff(new ArrayBuffer(8))).rejects.toThrow(/inconsistent with dimensions/);
+    expect(readRasters).not.toHaveBeenCalled();
+  });
+
+  it('reports an actual GeoTIFF parser rejection', async () => {
+    geotiff.decodeError = new Error('invalid byte order marker');
+    await expect(decode3depGeoTiff(new ArrayBuffer(8))).rejects.toThrow(
+      '3DEP GeoTIFF decode failed: invalid byte order marker',
+    );
+  });
+
   it.each([
     [{ getSamplesPerPixel: () => 2 }, 'exactly one band'],
     [{ getBoundingBox: () => [0, 0, 0, 4] }, 'georeferencing'],
@@ -101,6 +158,19 @@ describe('USGS 3DEP export and decode', () => {
       headers: { 'content-type': contentType },
     })));
     await expect(fetch3depElevation(new SimGrid(CONFIG))).rejects.toThrow(message);
+  });
+
+  it.each([
+    ['network rejection', new TypeError('network disconnected'), 'network disconnected'],
+    ['timeout abort', new DOMException('request timed out', 'AbortError'), 'request timed out'],
+  ])('reports %s and does not install data', async (_kind, failure, message) => {
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      expect(init?.signal).toBeInstanceOf(AbortSignal);
+      throw failure;
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(fetch3depElevation(new SimGrid(CONFIG))).rejects.toThrow(message);
+    expect(fetchMock).toHaveBeenCalledOnce();
   });
 });
 

@@ -19,6 +19,17 @@ function engine(): SimulationEngine {
   });
 }
 
+function perceptualLightness(red: number, green: number, blue: number): number {
+  const linear = (channel: number) => {
+    const value = channel / 255;
+    return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+  };
+  const y = 0.2126729 * linear(red) + 0.7151522 * linear(green) + 0.072175 * linear(blue);
+  const epsilon = 216 / 24389;
+  const kappa = 24389 / 27;
+  return 116 * (y > epsilon ? Math.cbrt(y) : (kappa * y + 16) / 116) - 16;
+}
+
 describe('Viridis local elevation scale', () => {
   it('uses exact standard endpoints and clamps out-of-range values', () => {
     expect([...VIRIDIS_LUT.slice(0, 3)]).toEqual([0x44, 0x01, 0x54]);
@@ -26,6 +37,21 @@ describe('Viridis local elevation scale', () => {
     expect(elevationLutIndex(-100, 0, 10)).toBe(0);
     expect(elevationLutIndex(100, 0, 10)).toBe(255);
     expect(elevationLutIndex(5, 0, 10)).toBe(128);
+  });
+
+  it('contains a complete fixed table with strictly increasing perceptual lightness', () => {
+    expect(VIRIDIS_LUT).toHaveLength(256 * 3);
+    let previous = perceptualLightness(VIRIDIS_LUT[0], VIRIDIS_LUT[1], VIRIDIS_LUT[2]);
+    for (let index = 1; index < 256; index++) {
+      const offset = index * 3;
+      const current = perceptualLightness(
+        VIRIDIS_LUT[offset],
+        VIRIDIS_LUT[offset + 1],
+        VIRIDIS_LUT[offset + 2],
+      );
+      expect(current, `Viridis lightness at index ${index}`).toBeGreaterThan(previous);
+      previous = current;
+    }
   });
 
   it('normalizes negative values locally without mutating full-precision model values', () => {

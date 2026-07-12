@@ -173,7 +173,8 @@ export class FireRasterLayer implements maplibregl.CustomLayerInterface {
   private latNorth = 0;
   private latSouth = 0;
 
-  private prevBurning: number[] = [];
+  private prevBurning = new Int32Array(0);
+  private prevBurningCount = 0;
   private dirtyMinRow = Number.POSITIVE_INFINITY;
   private dirtyMaxRow = -1;
   private fullDirty = false;
@@ -188,6 +189,11 @@ export class FireRasterLayer implements maplibregl.CustomLayerInterface {
 
   private readonly onVisibility = () => {
     if (!document.hidden && (this.fullDirty || this.dirtyMaxRow >= 0)) this.scheduleFlush();
+  };
+
+  private readonly runScheduledFlush = () => {
+    this.flushQueued = false;
+    this.flush();
   };
 
   /* ── CustomLayerInterface ─────────────────────────────────────────────── */
@@ -263,7 +269,11 @@ export class FireRasterLayer implements maplibregl.CustomLayerInterface {
   setGrid(grid: SimGrid): void {
     this.cols = grid.cols;
     this.rows = grid.rows;
-    if (this.pixels.length !== grid.size * 4) this.pixels = new Uint8Array(grid.size * 4);
+    if (this.pixels.length !== grid.size * 4) {
+      this.pixels = new Uint8Array(grid.size * 4);
+      this.prevBurning = new Int32Array(grid.size);
+    }
+    this.prevBurningCount = 0;
     const { west, south, east, north } = grid.bbox;
     const nw = maplibregl.MercatorCoordinate.fromLngLat({ lng: west, lat: north });
     const se = maplibregl.MercatorCoordinate.fromLngLat({ lng: east, lat: south });
@@ -283,7 +293,9 @@ export class FireRasterLayer implements maplibregl.CustomLayerInterface {
     const grid = engine.grid;
     if (grid.cols !== this.cols || grid.rows !== this.rows) return; // setGrid pending
     for (let i = 0; i < grid.size; i++) this.paintCell(engine, i);
-    this.prevBurning = engine.burningCells.slice();
+    const burning = engine.burningCells;
+    this.prevBurningCount = burning.length;
+    for (let i = 0; i < burning.length; i++) this.prevBurning[i] = burning[i];
     this.fullDirty = true;
     this.scheduleFlush();
   }
@@ -297,12 +309,14 @@ export class FireRasterLayer implements maplibregl.CustomLayerInterface {
     const grid = engine.grid;
     if (grid.cols !== this.cols || grid.rows !== this.rows) return;
     const state = grid.state;
-    for (const i of this.prevBurning) {
+    for (let front = 0; front < this.prevBurningCount; front++) {
+      const i = this.prevBurning[front];
       if (state[i] !== CellState.Burning) this.paintCell(engine, i);
     }
     const burning = engine.burningCells;
-    for (const i of burning) this.paintCell(engine, i);
-    this.prevBurning = burning.slice();
+    for (let front = 0; front < burning.length; front++) this.paintCell(engine, burning[front]);
+    this.prevBurningCount = burning.length;
+    for (let front = 0; front < burning.length; front++) this.prevBurning[front] = burning[front];
     this.stats.cpuTickPaints++;
     this.scheduleFlush();
   }
@@ -320,14 +334,10 @@ export class FireRasterLayer implements maplibregl.CustomLayerInterface {
   private scheduleFlush(): void {
     if (this.flushQueued || this.disposed) return;
     this.flushQueued = true;
-    const run = () => {
-      this.flushQueued = false;
-      this.flush();
-    };
     if (typeof document !== 'undefined' && document.hidden) {
-      window.setTimeout(run, HIDDEN_FLUSH_MS);
+      window.setTimeout(this.runScheduledFlush, HIDDEN_FLUSH_MS);
     } else {
-      requestAnimationFrame(run);
+      requestAnimationFrame(this.runScheduledFlush);
     }
   }
 
@@ -351,11 +361,14 @@ export class FireRasterLayer implements maplibregl.CustomLayerInterface {
       gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, this.cols, this.rows, gl.RGBA, gl.UNSIGNED_BYTE, this.pixels);
       this.stats.fullUploads++;
     } else {
-      // Full-width row band: avoids UNPACK_ROW_LENGTH juggling entirely.
+      // WebGL2 unpack-row controls upload a band directly from persistent full-grid storage.
       const y = this.dirtyMinRow;
       const h = this.dirtyMaxRow - this.dirtyMinRow + 1;
-      const view = this.pixels.subarray(y * this.cols * 4, (y + h) * this.cols * 4);
-      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, y, this.cols, h, gl.RGBA, gl.UNSIGNED_BYTE, view);
+      gl.pixelStorei(gl.UNPACK_ROW_LENGTH, this.cols);
+      gl.pixelStorei(gl.UNPACK_SKIP_ROWS, y);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, y, this.cols, h, gl.RGBA, gl.UNSIGNED_BYTE, this.pixels);
+      gl.pixelStorei(gl.UNPACK_SKIP_ROWS, 0);
+      gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
       this.stats.bandUploads++;
       this.stats.bandRows += h;
     }
