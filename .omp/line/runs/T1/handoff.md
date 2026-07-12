@@ -1,9 +1,9 @@
 # T1 handoff
 
-- `SimulationEngine` is field-only: construct MANUAL weather with `ConstantEnvironmentField` and replace it via `setEnvironmentField`.
-- The regional regression fixes simultaneous humid-west versus dry/windy-east ignition outcomes using production wind and ambient-RH factors.
-- The fixed MANUAL oracle is twelve steps with shipped factors: exact stats plus state hash `99d05378`.
-- StatusBar renders store `weatherSampleLabel` directly beside `CONVERGENCE RISK`.
-- UI coverage server-renders and checks both `ACTIVE-FRONT MAX` and `GRID CENTER` provenance.
-- Preserve engine-owned one-sample/one-wind-preparation per burning source and active-front selection in that pass.
-- Focused evidence: 39 tests in five T1 suites passed; `tsc --noEmit` passed.
+- Coordinate echoes map to one unique nearest requested slot within 0.001°, then must preserve batch order and one-use-per-slot.
+- Sub-tolerance lattices accept exact coordinates but reject duplicates, reorderings, wrong points, and equidistant ambiguity.
+- `current.time` must be calendar-valid ISO minute precision, inside the hourly horizon, and identical across locations.
+- The active-front regression observes sample order `hazardous, humid`; the maximum is deliberately not last.
+- It asserts two samples, hazardous representative weather, and `active-front` provenance after the tick.
+- Preserve same-pass representative selection; do not add a second weather scan.
+- Focused evidence: 41 tests in five T1 suites passed; `tsc --noEmit` passed.

@@ -1,13 +1,11 @@
-# T1 decision
+# T1 exceptional rework #3 decision
 
-Rework #2 completes the field-only cutover by deleting `SimulationEngine.setEnv` and the engine's `ConstantEnvironmentField` import. The only runtime replacement API is now `setEnvironmentField`; MANUAL callers explicitly construct the constant field at their ownership boundary.
+Coordinate validation retains the documented 0.001° Open-Meteo echo bound but no longer treats every in-bound coordinate as the response-index slot. It finds the unique nearest requested lattice point, rejects equal-distance ambiguity, requires that point to be the response-index slot, and records each slot exactly once. This preserves valid exact responses for sub-tolerance 3×3 lattices while rejecting duplicated, reordered, wrong, and midpoint-ambiguous coordinates.
 
-The spatial behavior regression ignites the humid western and dry/windy eastern regions simultaneously, runs the production wind and ambient-RH implementations through one composite observation factor, and uses a fixed seed plus spread tuning to assert the exact resulting neighbor ignition footprints: none in the humid west and the east neighbor in the dry/windy east. This outcome oracle still retains source sample/vector call-count assertions. A global sample, representative-weather substitution, lost RH effect, or lost wind anisotropy changes the fixed result.
+`current.time` now uses the same calendar-valid ISO-minute parser as the hourly timeline, with hourly timestamps additionally constrained to `:00`. Every current timestamp must fall within its response's complete hourly forecast window and match the other locations in the batch. Hourly timeline agreement is checked first so a shifted location still reports the more fundamental batch-timeline defect.
 
-The MANUAL regression now runs the shipped factor composition with a `ConstantEnvironmentField`, fixed seed, ignition, and twelve-step action sequence. It asserts exact final statistics and FNV-1a state hash `99d05378`, rather than comparing two engines that could share the same bug.
+The active-front regression now ignites and observably samples the hazardous eastern source before the humid western source. It asserts sample order `hazardous, humid`, exactly two samples, the hazardous representative weather, and `active-front` provenance after the tick. Spread tuning is fixed at 20 so the reordered deterministic random stream still produces a distinct hazardous-region footprint while the humid region remains unchanged.
 
-StatusBar selects `weatherSampleLabel` directly from the store and renders it in the convergence-risk label. Its focused server-render test observes both `CONVERGENCE RISK · ACTIVE-FRONT MAX` and `CONVERGENCE RISK · GRID CENTER` alongside their risk values, so missing or swapped provenance fails at the user-visible boundary.
+Rejected alternatives: shrinking the global tolerance without one-to-one assignment, accepting arbitrary current strings, remapping reordered payload entries, or relying on ignition comments without observing source sample order.
 
-Rejected alternatives: retaining the scalar mutator as a convenience shim; asserting only production multiplier sets; comparing duplicate MANUAL engines; or relying on EnvironmentPanel coverage to imply StatusBar provenance.
-
-Evidence: 39 tests passed across the five T1-focused engine/store/UI suites; `tsc --noEmit` passed with no diagnostics.
+Evidence: the focused Open-Meteo/environment suites passed 15 tests; all five prior T1-focused suites passed 41 tests; `tsc --noEmit` passed with no diagnostics.

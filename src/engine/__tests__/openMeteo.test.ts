@@ -201,6 +201,49 @@ describe('Open-Meteo validation', () => {
     expect(() => parseOpenMeteoResponse(reordered, lattice)).toThrow(/requested lattice slot/);
   });
 
+  it('rejects duplicate, reordered, and ambiguous coordinates in a sub-tolerance lattice', () => {
+    const lattice = createWeatherLattice({
+      south: 39.7,
+      north: 39.7006,
+      west: -121.68,
+      east: -121.6794,
+    });
+    expect(lattice.rows).toBe(3);
+    expect(lattice.cols).toBe(3);
+    expect(lattice.longitudes[1] - lattice.longitudes[0]).toBeLessThanOrEqual(0.001);
+    expect(() => parseOpenMeteoResponse(completeResponse(lattice), lattice)).not.toThrow();
+
+    const duplicate = completeResponse(lattice);
+    duplicate[1] = duplicate[0];
+    expect(() => parseOpenMeteoResponse(duplicate, lattice)).toThrow(/requested lattice slot/);
+
+    const reordered = completeResponse(lattice);
+    [reordered[0], reordered[1]] = [reordered[1], reordered[0]];
+    expect(() => parseOpenMeteoResponse(reordered, lattice)).toThrow(/requested lattice slot/);
+
+    const ambiguous = completeResponse(lattice);
+    ambiguous[1] = responseLocation(
+      lattice.latitudes[1],
+      (lattice.longitudes[0] + lattice.longitudes[1]) / 2,
+    );
+    expect(() => parseOpenMeteoResponse(ambiguous, lattice)).toThrow(/ambiguously matches/);
+  });
+
+  it('strictly validates current.time against the shared hourly timeline', () => {
+    const lattice = createWeatherLattice(BBOX);
+    const malformed = completeResponse(lattice);
+    malformed[0].current = { ...malformed[0].current, time: 'garbage' };
+    expect(() => parseOpenMeteoResponse(malformed, lattice)).toThrow(/invalid current\.time/);
+
+    const outsideTimeline = completeResponse(lattice);
+    outsideTimeline[0].current = { ...outsideTimeline[0].current, time: '2026-07-10T23:45' };
+    expect(() => parseOpenMeteoResponse(outsideTimeline, lattice)).toThrow(/outside the hourly timeline/);
+
+    const mismatched = completeResponse(lattice);
+    mismatched[1].current = { ...mismatched[1].current, time: '2026-07-11T00:15' };
+    expect(() => parseOpenMeteoResponse(mismatched, lattice)).toThrow(/mismatched current\.time/);
+  });
+
   it('validates current units independently of hourly units', () => {
     const lattice = createWeatherLattice(BBOX);
     const wrongCurrentUnits = completeResponse(lattice);

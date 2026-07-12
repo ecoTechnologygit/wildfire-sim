@@ -45,6 +45,7 @@ class DividedField implements EnvironmentField {
   readonly mode = 'live' as const;
   resolveCalls = 0;
   sampleCalls = 0;
+  readonly sampleOrder: string[] = [];
 
   resolveTick(_simMinutes: number): void {
     this.resolveCalls++;
@@ -52,7 +53,9 @@ class DividedField implements EnvironmentField {
 
   sampleInto(_lat: number, lng: number, out: EnvironmentState): void {
     this.sampleCalls++;
-    if (lng < -121.95) {
+    const region = lng < -121.95 ? 'humid' : 'hazardous';
+    this.sampleOrder.push(region);
+    if (region === 'humid') {
       out.windSpeedMps = 5;
       out.windFromDeg = 0;
       out.relHumidityPct = 95;
@@ -113,13 +116,16 @@ describe('engine environment fields', () => {
       providers: providers(),
       factors: [observedProductionWeather],
       environmentField: weather,
-      tuning: { maxSpreadProb: 0.9, spreadScale: 10 },
+      tuning: { maxSpreadProb: 0.9, spreadScale: 20 },
     });
-    expect(engine.ignite(16, 5)).toBe(true);
+    // Source iteration follows ignition order: visit the hazardous maximum first,
+    // then a lower-risk humid source so last-source substitution cannot satisfy the oracle.
     expect(engine.ignite(16, 26)).toBe(true);
+    expect(engine.ignite(16, 5)).toBe(true);
     weather.resolveCalls = 0;
     expect(engine.representativeSample).toBe('grid-center');
     weather.sampleCalls = 0;
+    weather.sampleOrder.length = 0;
 
     const sin = vi.spyOn(Math, 'sin');
     const cos = vi.spyOn(Math, 'cos');
@@ -140,11 +146,12 @@ describe('engine environment fields', () => {
       dryWindyEast: regionalIgnitions(16, 26),
     }).toEqual({
       humidWest: [],
-      dryWindyEast: ['0,1'],
+      dryWindyEast: ['-1,0', '-1,1', '0,1', '1,1'],
     });
 
     expect(weather.resolveCalls).toBe(1);
     expect(weather.sampleCalls).toBe(2);
+    expect(weather.sampleOrder).toEqual(['hazardous', 'humid']);
     expect(sin).toHaveBeenCalledTimes(2);
     expect(cos).toHaveBeenCalledTimes(2);
     sin.mockRestore();
@@ -153,6 +160,7 @@ describe('engine environment fields', () => {
     expect(windInfluences.size).toBeGreaterThan(1);
     expect(moistureInfluences.size).toBeGreaterThan(1);
     expect(engine.env).toMatchObject({ windSpeedMps: 25, relHumidityPct: 5, airTempC: 40 });
+    expect(engine.representativeSample).toBe('active-front');
   });
 
   it('rewinds field time and restores the grid-center representative on reset', () => {

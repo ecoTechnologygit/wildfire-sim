@@ -7,6 +7,7 @@ const M_PER_DEG_LAT = 111_320;
 const FORECAST_HOURS = 7 * 24;
 /** Open-Meteo echoes coordinates rounded to its documented 0.001° precision. */
 const LOCATION_TOLERANCE_DEG = 0.001;
+const LOCATION_DISTANCE_EPSILON = 1e-18;
 const REQUIRED_VARS = [
   'temperature_2m',
   'relative_humidity_2m',
@@ -131,6 +132,23 @@ function numericSeries(hourly: JsonObject, key: string, hours: number, location:
   }
   return values.map((value, hour) => finiteNumber(value, `${key}[${hour}]`));
 }
+function parseTimestamp(value: unknown, location: number, label: string, hourly: boolean): {
+  text: string;
+  instant: number;
+} {
+  const pattern = hourly
+    ? /^\d{4}-\d{2}-\d{2}T\d{2}:00$/
+    : /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/;
+  if (typeof value !== 'string' || !pattern.test(value)) {
+    throw new Error(`Open-Meteo location ${location} has invalid ${label}`);
+  }
+  const instant = Date.parse(`${value}Z`);
+  if (!Number.isFinite(instant) || new Date(instant).toISOString().slice(0, 16) !== value) {
+    throw new Error(`Open-Meteo location ${location} has invalid ${label}`);
+  }
+  return { text: value, instant };
+}
+
 function parseHourlyTimeline(value: unknown, location: number): string[] {
   if (!Array.isArray(value) || value.length !== FORECAST_HOURS) {
     throw new Error(`Open-Meteo location ${location} must contain the complete 7-day hourly timeline`);
@@ -138,33 +156,56 @@ function parseHourlyTimeline(value: unknown, location: number): string[] {
   let previous = Number.NaN;
   const times: string[] = [];
   for (let hour = 0; hour < value.length; hour++) {
-    const time = value[hour];
-    // Open-Meteo returns local/UTC ISO minute timestamps without an offset.
-    if (typeof time !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:00$/.test(time)) {
-      throw new Error(`Open-Meteo location ${location} has invalid hourly timestamp ${hour}`);
-    }
-    const instant = Date.parse(`${time}Z`);
-    if (!Number.isFinite(instant) || new Date(instant).toISOString().slice(0, 16) !== time) {
-      throw new Error(`Open-Meteo location ${location} has invalid hourly timestamp ${hour}`);
-    }
-    if (hour > 0 && instant - previous !== 60 * 60 * 1_000) {
+    const parsed = parseTimestamp(value[hour], location, `hourly timestamp ${hour}`, true);
+    if (hour > 0 && parsed.instant - previous !== 60 * 60 * 1_000) {
       throw new Error(`Open-Meteo location ${location} has a non-hourly forecast cadence`);
     }
-    previous = instant;
-    times.push(time);
+    previous = parsed.instant;
+    times.push(parsed.text);
   }
   return times;
 }
 
-function assertLocation(item: JsonObject, lattice: WeatherLattice, location: number): void {
-  const latitude = finiteNumber(item.latitude, `latitude at location ${location}`);
-  const longitude = finiteNumber(item.longitude, `longitude at location ${location}`);
-  if (
-    Math.abs(latitude - lattice.latitudes[location]) > LOCATION_TOLERANCE_DEG ||
-    Math.abs(longitude - lattice.longitudes[location]) > LOCATION_TOLERANCE_DEG
-  ) {
-    throw new Error(`Open-Meteo location ${location} does not match the requested lattice slot`);
+function assertLocation(
+  item: JsonObject,
+  lattice: WeatherLattice,
+  responseIndex: number,
+  assignedSlots: Uint8Array,
+): void {
+  const latitude = finiteNumber(item.latitude, `latitude at location ${responseIndex}`);
+  const longitude = finiteNumber(item.longitude, `longitude at location ${responseIndex}`);
+  let matchedSlot = -1;
+  let bestDistance = Number.POSITIVE_INFINITY;
+  let ambiguous = false;
+
+  for (let slot = 0; slot < assignedSlots.length; slot++) {
+    const latitudeDelta = Math.abs(latitude - lattice.latitudes[slot]);
+    const longitudeDelta = Math.abs(longitude - lattice.longitudes[slot]);
+    if (latitudeDelta > LOCATION_TOLERANCE_DEG || longitudeDelta > LOCATION_TOLERANCE_DEG) continue;
+
+    const distance = latitudeDelta * latitudeDelta + longitudeDelta * longitudeDelta;
+    if (distance + LOCATION_DISTANCE_EPSILON < bestDistance) {
+      matchedSlot = slot;
+      bestDistance = distance;
+      ambiguous = false;
+    } else if (Math.abs(distance - bestDistance) <= LOCATION_DISTANCE_EPSILON) {
+      ambiguous = true;
+    }
   }
+
+  if (matchedSlot < 0) {
+    throw new Error(`Open-Meteo location ${responseIndex} does not match a requested lattice slot`);
+  }
+  if (ambiguous) {
+    throw new Error(`Open-Meteo location ${responseIndex} ambiguously matches multiple requested lattice slots`);
+  }
+  if (matchedSlot !== responseIndex) {
+    throw new Error(`Open-Meteo location ${responseIndex} does not match the requested lattice slot`);
+  }
+  if (assignedSlots[matchedSlot] !== 0) {
+    throw new Error(`Open-Meteo location ${responseIndex} duplicates requested lattice slot ${matchedSlot}`);
+  }
+  assignedSlots[matchedSlot] = 1;
 }
 
 
@@ -178,6 +219,8 @@ export function parseOpenMeteoResponse(payload: unknown, lattice: WeatherLattice
 
   let hours = 0;
   let referenceTimes: string[] | null = null;
+  let referenceCurrentTime: string | null = null;
+  const assignedSlots = new Uint8Array(expectedLocations);
   let windSpeedMps!: Float32Array;
   let windFromDeg!: Float32Array;
   let relHumidityPct!: Float32Array;
@@ -186,7 +229,7 @@ export function parseOpenMeteoResponse(payload: unknown, lattice: WeatherLattice
   for (let location = 0; location < locations.length; location++) {
     const item = locations[location];
     if (!isObject(item)) throw new Error(`Open-Meteo location ${location} is malformed`);
-    assertLocation(item, lattice, location);
+    assertLocation(item, lattice, location, assignedSlots);
 
     const current = objectAt(item, 'current', location);
     const currentUnits = objectAt(item, 'current_units', location);
@@ -194,7 +237,7 @@ export function parseOpenMeteoResponse(payload: unknown, lattice: WeatherLattice
     const hourlyUnits = objectAt(item, 'hourly_units', location);
     assertUnits(currentUnits, location, 'current_units');
     assertUnits(hourlyUnits, location, 'hourly_units');
-    if (typeof current.time !== 'string') throw new Error(`Open-Meteo location ${location} has invalid current.time`);
+    const currentTime = parseTimestamp(current.time, location, 'current.time', false);
     const currentSpeed = finiteNumber(current.wind_speed_10m, `current.wind_speed_10m at location ${location}`);
     const currentDirection = finiteNumber(current.wind_direction_10m, `current.wind_direction_10m at location ${location}`);
     const currentHumidity = finiteNumber(current.relative_humidity_2m, `current.relative_humidity_2m at location ${location}`);
@@ -214,6 +257,15 @@ export function parseOpenMeteoResponse(payload: unknown, lattice: WeatherLattice
       airTempC = new Float32Array(size);
     } else if (times.length !== hours || times.some((time, i) => time !== referenceTimes![i])) {
       throw new Error(`Open-Meteo location ${location} has a mismatched hourly timeline`);
+    }
+    const firstHourlyInstant = Date.parse(`${times[0]}Z`);
+    const endHourlyInstant = Date.parse(`${times[times.length - 1]}Z`) + 60 * 60 * 1_000;
+    if (currentTime.instant < firstHourlyInstant || currentTime.instant >= endHourlyInstant) {
+      throw new Error(`Open-Meteo location ${location} has current.time outside the hourly timeline`);
+    }
+    if (referenceCurrentTime === null) referenceCurrentTime = currentTime.text;
+    else if (currentTime.text !== referenceCurrentTime) {
+      throw new Error(`Open-Meteo location ${location} has a mismatched current.time`);
     }
 
     const speed = numericSeries(hourly, 'wind_speed_10m', hours, location);
