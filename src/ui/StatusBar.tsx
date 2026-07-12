@@ -4,6 +4,7 @@ import { formatHa, formatSimTime } from './format';
 export function StatusBar() {
   const stats = useSimStore((s) => s.stats);
   const risk = useSimStore((s) => s.risk);
+  const weatherSampleLabel = useSimStore((s) => s.weatherSampleLabel);
   const running = useSimStore((s) => s.running);
 
   return (
@@ -37,7 +38,7 @@ export function StatusBar() {
       <div className="statusbar-spacer" />
 
       <div className="metric metric-risk" title="Heuristic composite of wind, dryness and heat — not an official fire danger rating">
-        <span className="metric-label">CONVERGENCE RISK</span>
+        <span className="metric-label">CONVERGENCE RISK · {weatherSampleLabel}</span>
         <span className={`risk-chip risk-${risk.band.toLowerCase()}`}>
           {risk.score} · {risk.band}
         </span>

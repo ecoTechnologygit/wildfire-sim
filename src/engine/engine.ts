@@ -13,7 +13,6 @@ import {
   FUEL_RESIDENCE_MIN,
   FUEL_ROS,
   REFERENCE_CELL_M,
-  ConstantEnvironmentField,
   type EnvironmentField,
   type EnvironmentState,
   type GridConfig,
@@ -117,10 +116,6 @@ export class SimulationEngine {
     this.ready = pending.length ? Promise.all(pending).then(() => undefined) : Promise.resolve();
   }
 
-  /** Replace MANUAL values with a new constant field. */
-  setEnv(patch: Partial<EnvironmentState>): void {
-    this.setEnvironmentField(new ConstantEnvironmentField({ ...this.env, ...patch }));
-  }
 
   /** Atomically activate a field and refresh its grid-center display sample. */
   setEnvironmentField(field: EnvironmentField): void {

@@ -3,8 +3,10 @@ import { SimulationEngine, type EngineOptions } from '../engine';
 import type { SpreadFactor } from '../factors';
 import { windFactor } from '../factors/wind';
 import { moistureFactor } from '../factors/moisture';
+import { defaultFactors } from '../factors/index';
 import { uniformElevation, uniformFuel, zeroMoisture } from '../data/synthetic';
 import {
+  CellState,
   ConstantEnvironmentField,
   FBFM,
   type EnvironmentField,
@@ -28,6 +30,15 @@ const MANUAL: EnvironmentState = {
 
 function providers(): EngineOptions['providers'] {
   return { elevation: uniformElevation(), fuel: uniformFuel(FBFM.GR2), moisture: zeroMoisture };
+}
+
+function stateHash(state: Uint8Array): string {
+  let hash = 0x811c9dc5;
+  for (const value of state) {
+    hash ^= value;
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0');
 }
 
 class DividedField implements EnvironmentField {
@@ -55,39 +66,26 @@ class DividedField implements EnvironmentField {
   }
 }
 
-const localGate: SpreadFactor = {
-  id: 'local-weather-gate',
-  label: 'Local weather gate',
-  description: 'Test-only source-local weather response.',
-  source: { name: 'test', mode: 'synthetic' },
-  defaultWeight: 1,
-  influence(ctx) {
-    return ctx.env.relHumidityPct < 50 ? 1_000_000 : 0;
-  },
-};
-
 describe('engine environment fields', () => {
-  it('keeps independent constant fields deterministic through the field-only constructor', () => {
-    const scalar = new SimulationEngine({
+  it('keeps MANUAL constant-field behavior fixed to a deterministic regression oracle', () => {
+    const engine = new SimulationEngine({
       grid: GRID,
       providers: providers(),
-      factors: [localGate],
+      factors: defaultFactors(),
       environmentField: new ConstantEnvironmentField(MANUAL),
     });
-    const field = new SimulationEngine({
-      grid: GRID,
-      providers: providers(),
-      factors: [localGate],
-      environmentField: new ConstantEnvironmentField(MANUAL),
+    expect(engine.ignite(16, 16)).toBe(true);
+    for (let tick = 0; tick < 12; tick++) engine.step();
+
+    expect(engine.stats()).toEqual({
+      tick: 12,
+      simMinutes: 11.52,
+      burningCount: 1,
+      burnedCount: 2,
+      ignitedThisTick: 1,
+      footprintHa: 1.08,
     });
-    expect(scalar.ignite(16, 16)).toBe(true);
-    expect(field.ignite(16, 16)).toBe(true);
-    for (let tick = 0; tick < 12; tick++) {
-      scalar.step();
-      field.step();
-    }
-    expect(Array.from(field.grid.state)).toEqual(Array.from(scalar.grid.state));
-    expect(field.stats()).toEqual(scalar.stats());
+    expect(stateHash(engine.grid.state)).toBe('99d05378');
   });
 
   it('samples and prepares weather once per source while production wind and RH influences diverge', () => {
@@ -115,7 +113,7 @@ describe('engine environment fields', () => {
       providers: providers(),
       factors: [observedProductionWeather],
       environmentField: weather,
-      tuning: { maxSpreadProb: 0.9, spreadScale: 1 },
+      tuning: { maxSpreadProb: 0.9, spreadScale: 10 },
     });
     expect(engine.ignite(16, 5)).toBe(true);
     expect(engine.ignite(16, 26)).toBe(true);
@@ -126,6 +124,24 @@ describe('engine environment fields', () => {
     const sin = vi.spyOn(Math, 'sin');
     const cos = vi.spyOn(Math, 'cos');
     engine.step();
+    const regionalIgnitions = (row: number, col: number) => {
+      const ignitions: string[] = [];
+      for (let dr = -1; dr <= 1; dr++) {
+        for (let dc = -1; dc <= 1; dc++) {
+          if (dr === 0 && dc === 0) continue;
+          const idx = engine.grid.idx(row + dr, col + dc);
+          if (engine.grid.state[idx] !== CellState.Fuel) ignitions.push(`${dr},${dc}`);
+        }
+      }
+      return ignitions;
+    };
+    expect({
+      humidWest: regionalIgnitions(16, 5),
+      dryWindyEast: regionalIgnitions(16, 26),
+    }).toEqual({
+      humidWest: [],
+      dryWindyEast: ['0,1'],
+    });
 
     expect(weather.resolveCalls).toBe(1);
     expect(weather.sampleCalls).toBe(2);
