@@ -1,6 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { SimulationEngine, type EngineOptions } from '../engine';
 import type { SpreadFactor } from '../factors';
+import { windFactor } from '../factors/wind';
+import { moistureFactor } from '../factors/moisture';
 import { uniformElevation, uniformFuel, zeroMoisture } from '../data/synthetic';
 import {
   ConstantEnvironmentField,
@@ -40,7 +42,7 @@ class DividedField implements EnvironmentField {
   sampleInto(_lat: number, lng: number, out: EnvironmentState): void {
     this.sampleCalls++;
     if (lng < -121.95) {
-      out.windSpeedMps = 0;
+      out.windSpeedMps = 5;
       out.windFromDeg = 0;
       out.relHumidityPct = 95;
       out.airTempC = 5;
@@ -65,8 +67,13 @@ const localGate: SpreadFactor = {
 };
 
 describe('engine environment fields', () => {
-  it('makes a constant field behavior-equivalent to the legacy manual constructor input', () => {
-    const scalar = new SimulationEngine({ grid: GRID, providers: providers(), factors: [localGate], env: MANUAL });
+  it('keeps independent constant fields deterministic through the field-only constructor', () => {
+    const scalar = new SimulationEngine({
+      grid: GRID,
+      providers: providers(),
+      factors: [localGate],
+      environmentField: new ConstantEnvironmentField(MANUAL),
+    });
     const field = new SimulationEngine({
       grid: GRID,
       providers: providers(),
@@ -83,34 +90,52 @@ describe('engine environment fields', () => {
     expect(field.stats()).toEqual(scalar.stats());
   });
 
-  it('resolves once per tick, samples once per burning source, and applies spatially divergent spread', () => {
+  it('samples and prepares weather once per source while production wind and RH influences diverge', () => {
     const weather = new DividedField();
+    const windInfluences = new Set<number>();
+    const moistureInfluences = new Set<number>();
+    let influenceCalls = 0;
+    const observedProductionWeather: SpreadFactor = {
+      id: 'observed-production-weather',
+      label: 'Observed production weather',
+      description: 'Runs the production wind and moisture factors while recording their outputs.',
+      source: { name: 'test', mode: 'synthetic' },
+      defaultWeight: 1,
+      influence(ctx, from, to, dir) {
+        influenceCalls++;
+        const wind = windFactor.influence(ctx, from, to, dir);
+        const moisture = moistureFactor.influence(ctx, from, to, dir);
+        windInfluences.add(Math.round(wind * 1_000_000));
+        moistureInfluences.add(Math.round(moisture * 1_000_000));
+        return wind * moisture;
+      },
+    };
     const engine = new SimulationEngine({
       grid: GRID,
       providers: providers(),
-      factors: [localGate],
+      factors: [observedProductionWeather],
       environmentField: weather,
       tuning: { maxSpreadProb: 0.9, spreadScale: 1 },
     });
     expect(engine.ignite(16, 5)).toBe(true);
     expect(engine.ignite(16, 26)).toBe(true);
     weather.resolveCalls = 0;
+    expect(engine.representativeSample).toBe('grid-center');
     weather.sampleCalls = 0;
 
+    const sin = vi.spyOn(Math, 'sin');
+    const cos = vi.spyOn(Math, 'cos');
     engine.step();
 
     expect(weather.resolveCalls).toBe(1);
     expect(weather.sampleCalls).toBe(2);
-    const westNew = engine.burningCells.filter((index) => {
-      const col = engine.grid.colOf(index);
-      return col < 12 && !(engine.grid.rowOf(index) === 16 && col === 5);
-    });
-    const eastNew = engine.burningCells.filter((index) => {
-      const col = engine.grid.colOf(index);
-      return col > 20 && !(engine.grid.rowOf(index) === 16 && col === 26);
-    });
-    expect(westNew).toHaveLength(0);
-    expect(eastNew.length).toBeGreaterThan(0);
+    expect(sin).toHaveBeenCalledTimes(2);
+    expect(cos).toHaveBeenCalledTimes(2);
+    sin.mockRestore();
+    cos.mockRestore();
+    expect(influenceCalls).toBeGreaterThan(2);
+    expect(windInfluences.size).toBeGreaterThan(1);
+    expect(moistureInfluences.size).toBeGreaterThan(1);
     expect(engine.env).toMatchObject({ windSpeedMps: 25, relHumidityPct: 5, airTempC: 40 });
   });
 

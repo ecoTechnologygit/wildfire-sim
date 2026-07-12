@@ -7,7 +7,7 @@ import { landfireFuel, type FuelDataStatus } from '../engine/data/landfire';
 import { syntheticElevation, zeroMoisture } from '../engine/data/synthetic';
 import { fetchOpenMeteoField } from '../engine/data/openMeteo';
 import type { SourceMode } from '../engine/data/providers';
-import { ConstantEnvironmentField, type BBox, type EnvironmentState, type GridConfig, type TickStats } from '../engine/types';
+import { ConstantEnvironmentField, DEFAULT_ENV, type BBox, type EnvironmentState, type GridConfig, type TickStats } from '../engine/types';
 import { simEvents } from './events';
 
 export interface GridInfo {
@@ -103,7 +103,7 @@ function buildEngine(config: GridConfig, prev?: SimulationEngine): SimulationEng
     grid: config,
     factors: defaultFactors(),
     providers: { elevation: syntheticElevation, fuel: landfireFuel(onFuelStatus), moisture: zeroMoisture },
-    env: prev ? { ...prev.env } : undefined,
+    environmentField: new ConstantEnvironmentField(prev ? { ...prev.env } : DEFAULT_ENV),
     // minutesPerTick is intentionally NOT carried over: it derives from the
     // new grid's cell size (resolution-invariant rate of spread).
     tuning: prev
@@ -118,13 +118,13 @@ export function getEngine(): SimulationEngine {
   return engine;
 }
 
-function factorViews(e: SimulationEngine): FactorView[] {
+function factorViews(e: SimulationEngine, environmentMode: EnvironmentMode): FactorView[] {
   return e.registry.list().map((s) => ({
     id: s.factor.id,
     label: s.factor.label,
     description: s.factor.description,
     sourceName: s.factor.source.name,
-    sourceMode: s.factor.source.mode,
+    sourceMode: s.factor.id === 'wind' || s.factor.id === 'moisture' ? environmentMode : s.factor.source.mode,
     enabled: s.enabled,
     weight: s.weight,
   }));
@@ -155,7 +155,7 @@ export const useSimStore = create<SimStore>()((set, get) => {
     set({
       stats: engine.stats(),
       gridInfo: gridInfoOf(engine),
-      factors: factorViews(engine),
+      factors: factorViews(engine, 'manual'),
       env,
       risk: computeRisk(env),
       environmentMode: 'manual',
@@ -179,7 +179,7 @@ export const useSimStore = create<SimStore>()((set, get) => {
     weatherStatus: 'idle',
     weatherError: null,
     weatherSampleLabel: 'GRID CENTER',
-    factors: factorViews(engine),
+    factors: factorViews(engine, 'manual'),
     gridInfo: gridInfoOf(engine),
     spreadScale: engine.tuning.spreadScale,
     fuelData: fuelStatus,
@@ -212,6 +212,7 @@ export const useSimStore = create<SimStore>()((set, get) => {
       if (get().running) startTimer();
     },
     setEnvField(patch) {
+      weatherToken++; // a user edit takes precedence over every older fetch
       const next = { ...get().env, ...patch };
       engine.setEnvironmentField(new ConstantEnvironmentField(next));
       set({
@@ -220,6 +221,8 @@ export const useSimStore = create<SimStore>()((set, get) => {
         environmentMode: 'manual',
         weatherStatus: 'idle',
         weatherError: null,
+        weatherSampleLabel: engine.representativeSample === 'active-front' ? 'ACTIVE-FRONT MAX' : 'GRID CENTER',
+        factors: factorViews(engine, 'manual'),
       });
     },
     async fetchLiveWeather() {
@@ -237,7 +240,8 @@ export const useSimStore = create<SimStore>()((set, get) => {
           environmentMode: 'live',
           weatherStatus: 'live',
           weatherError: null,
-          weatherSampleLabel: targetEngine.burningCells.length > 0 ? 'ACTIVE-FRONT MAX' : 'GRID CENTER',
+          weatherSampleLabel: targetEngine.representativeSample === 'active-front' ? 'ACTIVE-FRONT MAX' : 'GRID CENTER',
+          factors: factorViews(targetEngine, 'live'),
         });
       } catch (error) {
         if (requestToken !== weatherToken || targetEngine !== engine) return;
@@ -249,11 +253,11 @@ export const useSimStore = create<SimStore>()((set, get) => {
     },
     setFactorEnabled(id, enabled) {
       engine.registry.setEnabled(id, enabled);
-      set({ factors: factorViews(engine) });
+      set({ factors: factorViews(engine, get().environmentMode) });
     },
     setFactorWeight(id, weight) {
       engine.registry.setWeight(id, weight);
-      set({ factors: factorViews(engine) });
+      set({ factors: factorViews(engine, get().environmentMode) });
     },
     setSpreadScale(scale) {
       engine.tuning.spreadScale = scale;
@@ -291,7 +295,7 @@ function wireTick(): void {
       stats,
       env,
       risk: computeRisk(env),
-      weatherSampleLabel: stats.burningCount > 0 ? 'ACTIVE-FRONT MAX' : 'GRID CENTER',
+      weatherSampleLabel: engine.representativeSample === 'active-front' ? 'ACTIVE-FRONT MAX' : 'GRID CENTER',
     });
     simEvents.emit('paint');
     const st = useSimStore.getState();

@@ -13,6 +13,8 @@ import {
 } from '../data/synthetic';
 import {
   CellState,
+  ConstantEnvironmentField,
+  DEFAULT_ENV,
   FBFM,
   FUEL_BY_CODE,
   FUEL_MODELS,
@@ -21,6 +23,10 @@ import {
 } from '../types';
 
 const SIZE = 48;
+
+function manualField(patch: Partial<EnvironmentState> = {}): ConstantEnvironmentField {
+  return new ConstantEnvironmentField({ ...DEFAULT_ENV, ...patch });
+}
 
 function makeEngine(opts: {
   seed?: number;
@@ -34,7 +40,7 @@ function makeEngine(opts: {
   return new SimulationEngine({
     grid: config,
     factors: opts.factors ?? defaultFactors(),
-    env: { windSpeedMps: 0, relHumidityPct: 30, airTempC: 25, windFromDeg: 0, ...opts.env },
+    environmentField: manualField({ windSpeedMps: 0, relHumidityPct: 30, airTempC: 25, windFromDeg: 0, ...opts.env }),
     providers: opts.providers,
     factorOverrides: opts.factorOverrides,
   });
@@ -338,7 +344,7 @@ describe('ROS calibration', () => {
     const e = new SimulationEngine({
       grid: config,
       factors: defaultFactors(),
-      env: { windSpeedMps: 0, relHumidityPct: 0, airTempC: 25, windFromDeg: 0 },
+      environmentField: manualField({ windSpeedMps: 0, relHumidityPct: 0, airTempC: 25, windFromDeg: 0 }),
       providers: { elevation: uniformElevation(500), fuel: uniformFuel(fuelCode), moisture: zeroMoisture },
     });
     const igniteCol = 6;
@@ -377,7 +383,7 @@ describe('resolution invariance', () => {
   it('derives tick duration from cell size (62.5 m reference), override wins', () => {
     const bbox = bboxFromCenter(39.76, -121.6, 48 * 100);
     const config = gridConfigFromBBox(bbox, 42, 48); // 100 m cells
-    const derived = new SimulationEngine({ grid: config, factors: defaultFactors() });
+    const derived = new SimulationEngine({ grid: config, factors: defaultFactors(), environmentField: manualField() });
     expect(derived.grid.cellSizeM).toBeCloseTo(100, 6);
     expect(derived.tuning.minutesPerTick).toBeCloseTo(1.6, 6);
 
@@ -385,6 +391,7 @@ describe('resolution invariance', () => {
       grid: config,
       factors: defaultFactors(),
       tuning: { minutesPerTick: 1 },
+      environmentField: manualField(),
     });
     expect(pinned.tuning.minutesPerTick).toBe(1);
   });
@@ -394,6 +401,7 @@ describe('resolution invariance', () => {
       new SimulationEngine({
         grid: gridConfigFromBBox(bboxFromCenter(39.76, -121.6, 48 * cellM), 42, 48),
         factors: defaultFactors(),
+        environmentField: manualField(),
       });
     const coarse = mk(100); // τ = 1.6 min
     const fine = mk(50); //   τ = 0.8 min
@@ -418,7 +426,7 @@ describe('resolution invariance', () => {
       const e = new SimulationEngine({
         grid: config,
         factors: defaultFactors(),
-        env: { windSpeedMps: 10, windFromDeg: 270, relHumidityPct: 30, airTempC: 25 },
+        environmentField: manualField({ windSpeedMps: 10, windFromDeg: 270, relHumidityPct: 30, airTempC: 25 }),
         providers: { elevation: uniformElevation(500), fuel: uniformFuel(FBFM.GR2), moisture: zeroMoisture },
       });
       const igniteCol = Math.round(cols * 0.25);

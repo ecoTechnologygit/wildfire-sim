@@ -10,6 +10,9 @@ export interface InfluenceContext {
   grid: SimGrid;
   env: EnvironmentState;
   tick: number;
+  /** Source-constant wind vector, prepared once after field sampling. */
+  windTowardE: number;
+  windTowardN: number;
 }
 
 /**

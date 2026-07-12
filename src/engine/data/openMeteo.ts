@@ -4,6 +4,9 @@ const API_URL = 'https://api.open-meteo.com/v1/forecast';
 const SAMPLE_SPACING_M = 3_000;
 const MAX_LOCATIONS = 100;
 const M_PER_DEG_LAT = 111_320;
+const FORECAST_HOURS = 7 * 24;
+/** Open-Meteo echoes coordinates rounded to its documented 0.001° precision. */
+const LOCATION_TOLERANCE_DEG = 0.001;
 const REQUIRED_VARS = [
   'temperature_2m',
   'relative_humidity_2m',
@@ -126,9 +129,44 @@ function numericSeries(hourly: JsonObject, key: string, hours: number, location:
   if (!Array.isArray(values) || values.length !== hours) {
     throw new Error(`Open-Meteo location ${location} has invalid hourly.${key}`);
   }
-  for (let hour = 0; hour < values.length; hour++) finiteNumber(values[hour], `${key}[${hour}]`);
-  return values as number[];
+  return values.map((value, hour) => finiteNumber(value, `${key}[${hour}]`));
 }
+function parseHourlyTimeline(value: unknown, location: number): string[] {
+  if (!Array.isArray(value) || value.length !== FORECAST_HOURS) {
+    throw new Error(`Open-Meteo location ${location} must contain the complete 7-day hourly timeline`);
+  }
+  let previous = Number.NaN;
+  const times: string[] = [];
+  for (let hour = 0; hour < value.length; hour++) {
+    const time = value[hour];
+    // Open-Meteo returns local/UTC ISO minute timestamps without an offset.
+    if (typeof time !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:00$/.test(time)) {
+      throw new Error(`Open-Meteo location ${location} has invalid hourly timestamp ${hour}`);
+    }
+    const instant = Date.parse(`${time}Z`);
+    if (!Number.isFinite(instant) || new Date(instant).toISOString().slice(0, 16) !== time) {
+      throw new Error(`Open-Meteo location ${location} has invalid hourly timestamp ${hour}`);
+    }
+    if (hour > 0 && instant - previous !== 60 * 60 * 1_000) {
+      throw new Error(`Open-Meteo location ${location} has a non-hourly forecast cadence`);
+    }
+    previous = instant;
+    times.push(time);
+  }
+  return times;
+}
+
+function assertLocation(item: JsonObject, lattice: WeatherLattice, location: number): void {
+  const latitude = finiteNumber(item.latitude, `latitude at location ${location}`);
+  const longitude = finiteNumber(item.longitude, `longitude at location ${location}`);
+  if (
+    Math.abs(latitude - lattice.latitudes[location]) > LOCATION_TOLERANCE_DEG ||
+    Math.abs(longitude - lattice.longitudes[location]) > LOCATION_TOLERANCE_DEG
+  ) {
+    throw new Error(`Open-Meteo location ${location} does not match the requested lattice slot`);
+  }
+}
+
 
 /** Strictly validate and flatten a complete multi-location Open-Meteo response. */
 export function parseOpenMeteoResponse(payload: unknown, lattice: WeatherLattice): OpenMeteoForecastData {
@@ -148,8 +186,7 @@ export function parseOpenMeteoResponse(payload: unknown, lattice: WeatherLattice
   for (let location = 0; location < locations.length; location++) {
     const item = locations[location];
     if (!isObject(item)) throw new Error(`Open-Meteo location ${location} is malformed`);
-    finiteNumber(item.latitude, `latitude at location ${location}`);
-    finiteNumber(item.longitude, `longitude at location ${location}`);
+    assertLocation(item, lattice, location);
 
     const current = objectAt(item, 'current', location);
     const currentUnits = objectAt(item, 'current_units', location);
@@ -166,13 +203,10 @@ export function parseOpenMeteoResponse(payload: unknown, lattice: WeatherLattice
       throw new Error(`Open-Meteo location ${location} has out-of-range current weather`);
     }
 
-    const times = hourly.time;
-    if (!Array.isArray(times) || times.length < 2 || times.some((time) => typeof time !== 'string')) {
-      throw new Error(`Open-Meteo location ${location} has invalid hourly.time`);
-    }
+    const times = parseHourlyTimeline(hourly.time, location);
     if (location === 0) {
-      referenceTimes = times as string[];
-      hours = times.length;
+      referenceTimes = times;
+      hours = FORECAST_HOURS;
       const size = expectedLocations * hours;
       windSpeedMps = new Float32Array(size);
       windFromDeg = new Float32Array(size);

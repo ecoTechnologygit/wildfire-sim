@@ -34,6 +34,7 @@ describe('weather store transitions', () => {
   beforeEach(() => {
     mocks.fetchWeather.mockReset();
     const state = useSimStore.getState();
+    state.resetFires();
     state.setEnvField({ windSpeedMps: 6, windFromDeg: 240, relHumidityPct: 28, airTempC: 31 });
   });
 
@@ -45,11 +46,15 @@ describe('weather store transitions', () => {
     expect(state.environmentMode).toBe('live');
     expect(state.weatherStatus).toBe('live');
     expect(state.env).toEqual({ windSpeedMps: 12, windFromDeg: 350, relHumidityPct: 18, airTempC: 36 });
+    expect(state.factors.find((factor) => factor.id === 'wind')?.sourceMode).toBe('live');
+    expect(state.factors.find((factor) => factor.id === 'moisture')?.sourceMode).toBe('live');
 
     state.setEnvField({ airTempC: 41 });
     state = useSimStore.getState();
     expect(state.environmentMode).toBe('manual');
     expect(state.env).toEqual({ windSpeedMps: 12, windFromDeg: 350, relHumidityPct: 18, airTempC: 41 });
+    expect(state.factors.find((factor) => factor.id === 'wind')?.sourceMode).toBe('manual');
+    expect(state.factors.find((factor) => factor.id === 'moisture')?.sourceMode).toBe('manual');
 
     const second = new TrackingField();
     mocks.fetchWeather.mockResolvedValueOnce(second);
@@ -65,6 +70,43 @@ describe('weather store transitions', () => {
     expect(state.weatherError).toBe('offline');
     expect(state.env).toBe(preservedEnv);
     expect(getEngine().environmentField).toBe(preservedField);
+  });
+
+  it('lets a manual edit deterministically defeat an older deferred LIVE fetch', async () => {
+    let completeFetch: (field: EnvironmentField) => void = () => {
+      throw new Error('fetch resolver was not installed');
+    };
+    const deferred = new Promise<EnvironmentField>((resolve) => {
+      completeFetch = resolve;
+    });
+    mocks.fetchWeather.mockReturnValueOnce(deferred);
+    const request = useSimStore.getState().fetchLiveWeather();
+    useSimStore.getState().setEnvField({ airTempC: 44 });
+    completeFetch(new TrackingField());
+    await request;
+
+    const state = useSimStore.getState();
+    expect(state.environmentMode).toBe('manual');
+    expect(state.weatherStatus).toBe('idle');
+    expect(state.env.airTempC).toBe(44);
+    expect(getEngine().environmentField.mode).toBe('manual');
+  });
+
+  it('keeps grid-center provenance through fetch while burning and ignition before the first step', async () => {
+    const field = new TrackingField();
+    const engine = getEngine();
+    engine.grid.fuel.fill(FBFM.GR2);
+    expect(engine.ignite(10, 10)).toBe(true);
+    expect(useSimStore.getState().weatherSampleLabel).toBe('GRID CENTER');
+
+    mocks.fetchWeather.mockResolvedValueOnce(field);
+    await useSimStore.getState().fetchLiveWeather();
+    expect(useSimStore.getState().weatherSampleLabel).toBe('GRID CENTER');
+    expect(engine.representativeSample).toBe('grid-center');
+
+    engine.step();
+    expect(useSimStore.getState().weatherSampleLabel).toBe('ACTIVE-FRONT MAX');
+    expect(engine.representativeSample).toBe('active-front');
   });
 
   it('rewinds LIVE forecast on reset and invalidates it on a grid reroll', async () => {

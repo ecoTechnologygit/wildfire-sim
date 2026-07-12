@@ -12,11 +12,31 @@ import {
 import type { BBox, EnvironmentState } from '../types';
 
 const BBOX: BBox = { south: 39.7, north: 39.808, west: -121.68, east: -121.54 };
+interface TestResponseLocation {
+  latitude: number;
+  longitude: number;
+  current_units: Record<string, unknown>;
+  current: Record<string, unknown>;
+  hourly_units: Record<string, unknown>;
+  hourly: {
+    time: string[];
+    temperature_2m: number[];
+    relative_humidity_2m: number[];
+    wind_speed_10m: number[];
+    wind_direction_10m: number[];
+  };
+}
 
-function responseLocation(hours = 2, overrides: Record<string, unknown> = {}): Record<string, unknown> {
+
+function responseLocation(
+  latitude: number,
+  longitude: number,
+  hours = 168,
+  overrides: Partial<TestResponseLocation> = {},
+): TestResponseLocation {
   return {
-    latitude: 39.7,
-    longitude: -121.6,
+    latitude,
+    longitude,
     current_units: {
       time: 'iso8601', interval: 'seconds', temperature_2m: '°C', relative_humidity_2m: '%',
       wind_speed_10m: 'm/s', wind_direction_10m: '°',
@@ -30,9 +50,9 @@ function responseLocation(hours = 2, overrides: Record<string, unknown> = {}): R
       wind_speed_10m: 'm/s', wind_direction_10m: '°',
     },
     hourly: {
-      time: Array.from({ length: hours }, (_, hour) => `2026-07-11T${String(hour).padStart(2, '0')}:00`),
+      time: Array.from({ length: hours }, (_, hour) => new Date(Date.UTC(2026, 6, 11, hour)).toISOString().slice(0, 16)),
       temperature_2m: Array.from({ length: hours }, (_, hour) => 20 + hour * 10),
-      relative_humidity_2m: Array.from({ length: hours }, (_, hour) => 40 + hour * 20),
+      relative_humidity_2m: Array.from({ length: hours }, (_, hour) => hour === 0 ? 40 : 60),
       wind_speed_10m: Array.from({ length: hours }, (_, hour) => 4 + hour * 4),
       wind_direction_10m: Array.from({ length: hours }, (_, hour) => hour === 0 ? 350 : 10),
     },
@@ -40,8 +60,9 @@ function responseLocation(hours = 2, overrides: Record<string, unknown> = {}): R
   };
 }
 
-function completeResponse(lattice: WeatherLattice): Record<string, unknown>[] {
-  return Array.from({ length: lattice.rows * lattice.cols }, () => responseLocation());
+function completeResponse(lattice: WeatherLattice): TestResponseLocation[] {
+  return Array.from({ length: lattice.rows * lattice.cols }, (_, location) =>
+    responseLocation(lattice.latitudes[location], lattice.longitudes[location]));
 }
 
 function syntheticForecast(
@@ -124,32 +145,75 @@ describe('Open-Meteo validation', () => {
 
     const lattice = createWeatherLattice(BBOX);
     const parsed = parseOpenMeteoResponse(completeResponse(lattice), lattice);
-    expect(parsed.hours).toBe(2);
+    expect(parsed.hours).toBe(168);
     expect(Array.from(parsed.windSpeedMps.slice(0, 2))).toEqual([4, 8]);
     expect(Array.from(parsed.windFromDeg.slice(0, 2))).toEqual([350, 10]);
     expect(Array.from(parsed.relHumidityPct.slice(0, 2))).toEqual([40, 60]);
     expect(Array.from(parsed.airTempC.slice(0, 2))).toEqual([20, 30]);
   });
 
-  it('rejects partial multi-location, malformed series, mismatched timelines, and wrong units', () => {
+  it('rejects partial batches and malformed series', () => {
     const lattice = createWeatherLattice(BBOX);
     expect(() => parseOpenMeteoResponse(completeResponse(lattice).slice(1), lattice)).toThrow(/24 of 25/);
 
     const malformed = completeResponse(lattice);
-    malformed[4] = responseLocation(2, { hourly: { time: ['a', 'b'], temperature_2m: [20] } });
+    const original = malformed[4].hourly;
+    malformed[4] = responseLocation(lattice.latitudes[4], lattice.longitudes[4], 168, {
+      hourly: { ...original, temperature_2m: [20] },
+    });
     expect(() => parseOpenMeteoResponse(malformed, lattice)).toThrow(/hourly/);
+  });
+
+  it('rejects invalid timestamps, non-hourly cadence, truncated horizons, and mismatched timelines', () => {
+    const lattice = createWeatherLattice(BBOX);
+    const invalid = completeResponse(lattice);
+    invalid[0].hourly.time[5] = 'not-a-time';
+    expect(() => parseOpenMeteoResponse(invalid, lattice)).toThrow(/invalid hourly timestamp/);
+
+    const cadence = completeResponse(lattice);
+    cadence[0].hourly.time[5] = '2026-07-11T06:00';
+    expect(() => parseOpenMeteoResponse(cadence, lattice)).toThrow(/non-hourly forecast cadence/);
+
+    const truncated = completeResponse(lattice);
+    truncated[0] = responseLocation(lattice.latitudes[0], lattice.longitudes[0], 2);
+    expect(() => parseOpenMeteoResponse(truncated, lattice)).toThrow(/complete 7-day/);
 
     const timeline = completeResponse(lattice);
-    timeline[1] = responseLocation(2, {
-      hourly: { ...(responseLocation().hourly as object), time: ['2026-07-12T00:00', '2026-07-12T01:00'] },
-    });
+    timeline[1].hourly.time = Array.from(
+      { length: 168 },
+      (_, hour) => new Date(Date.UTC(2026, 6, 12, hour)).toISOString().slice(0, 16),
+    );
     expect(() => parseOpenMeteoResponse(timeline, lattice)).toThrow(/mismatched hourly timeline/);
+  });
 
-    const wrongUnits = completeResponse(lattice);
-    wrongUnits[0] = responseLocation(2, {
-      hourly_units: { ...(responseLocation().hourly_units as object), wind_speed_10m: 'km/h' },
+  it('rejects duplicate, wrong, and reordered lattice locations within API rounding tolerance', () => {
+    const lattice = createWeatherLattice(BBOX);
+    const duplicate = completeResponse(lattice);
+    duplicate[1] = duplicate[0];
+    expect(() => parseOpenMeteoResponse(duplicate, lattice)).toThrow(/requested lattice slot/);
+
+    const wrong = completeResponse(lattice);
+    wrong[7] = responseLocation(lattice.latitudes[7] + 0.01, lattice.longitudes[7]);
+    expect(() => parseOpenMeteoResponse(wrong, lattice)).toThrow(/requested lattice slot/);
+
+    const reordered = completeResponse(lattice);
+    [reordered[5], reordered[6]] = [reordered[6], reordered[5]];
+    expect(() => parseOpenMeteoResponse(reordered, lattice)).toThrow(/requested lattice slot/);
+  });
+
+  it('validates current units independently of hourly units', () => {
+    const lattice = createWeatherLattice(BBOX);
+    const wrongCurrentUnits = completeResponse(lattice);
+    wrongCurrentUnits[0] = responseLocation(lattice.latitudes[0], lattice.longitudes[0], 168, {
+      current_units: { ...wrongCurrentUnits[0].current_units, wind_speed_10m: 'km/h' },
     });
-    expect(() => parseOpenMeteoResponse(wrongUnits, lattice)).toThrow(/unit/);
+    expect(() => parseOpenMeteoResponse(wrongCurrentUnits, lattice)).toThrow(/current_units.*unit/);
+
+    const wrongHourlyUnits = completeResponse(lattice);
+    wrongHourlyUnits[0] = responseLocation(lattice.latitudes[0], lattice.longitudes[0], 168, {
+      hourly_units: { ...wrongHourlyUnits[0].hourly_units, relative_humidity_2m: 'fraction' },
+    });
+    expect(() => parseOpenMeteoResponse(wrongHourlyUnits, lattice)).toThrow(/hourly_units.*unit/);
   });
 });
 
@@ -184,6 +248,15 @@ describe('forecast interpolation', () => {
     field.sampleInto(center.lat, center.lng, out);
     expect(out.windSpeedMps).toBeCloseTo(24);
     expect(out.relHumidityPct).toBeCloseTo(24);
+
+    const wrapField = new OpenMeteoEnvironmentField(syntheticForecast(lattice, 2, (location) => ({
+      windSpeedMps: 5,
+      windFromDeg: location % lattice.cols < 2 ? 350 : 10,
+      relHumidityPct: 30,
+      airTempC: 20,
+    })));
+    wrapField.sampleInto(BBOX.south, BBOX.west + (BBOX.east - BBOX.west) * 0.375, out);
+    expect(Math.min(out.windFromDeg, 360 - out.windFromDeg)).toBeCloseTo(0);
 
     field.sampleInto(BBOX.north + 10, BBOX.west - 10, out);
     expect(out.relHumidityPct).toBe(40);

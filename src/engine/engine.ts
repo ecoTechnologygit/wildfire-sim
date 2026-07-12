@@ -24,8 +24,7 @@ import {
 export interface EngineOptions {
   grid: GridConfig;
   tuning?: Partial<SimTuning>;
-  env?: Partial<EnvironmentState>;
-  environmentField?: EnvironmentField;
+  environmentField: EnvironmentField;
   /** Data layers; defaults to the synthetic set. */
   providers?: ProviderSet;
   /** Spread factors; defaults come from factors/index.ts at the call site. */
@@ -58,6 +57,8 @@ export class SimulationEngine {
   /** Reusable representative sample exposed to UI/store consumers. */
   readonly env: EnvironmentState = { ...DEFAULT_ENV };
   environmentField: EnvironmentField;
+  /** Provenance of the values currently stored in `env`. */
+  representativeSample: 'active-front' | 'grid-center' = 'grid-center';
   tick = 0;
 
   private rng: Rng;
@@ -79,8 +80,7 @@ export class SimulationEngine {
       minutesPerTick: this.grid.cellSizeM / REFERENCE_CELL_M,
       ...opts.tuning,
     };
-    const initialEnv = { ...DEFAULT_ENV, ...opts.env };
-    this.environmentField = opts.environmentField ?? new ConstantEnvironmentField(initialEnv);
+    this.environmentField = opts.environmentField;
     this.environmentField.resolveTick(0);
     this.sampleGridCenter(this.env);
     this.rng = mulberry32(deriveSeed(opts.grid.seed, 0));
@@ -163,7 +163,13 @@ export class SimulationEngine {
     const dirs = grid.dirs;
     const field = this.environmentField;
     field.resolveTick(this.tick * tuning.minutesPerTick);
-    const ctx: InfluenceContext = { grid, env: this.localEnv, tick: this.tick };
+    const ctx: InfluenceContext = {
+      grid,
+      env: this.localEnv,
+      tick: this.tick,
+      windTowardE: 0,
+      windTowardN: 1,
+    };
 
     if (this.burning.length === 0) {
       this.sampleGridCenter(this.env);
@@ -179,10 +185,12 @@ export class SimulationEngine {
       const lat = grid.bbox.north - ((row + 0.5) / grid.rows) * (grid.bbox.north - grid.bbox.south);
       const lng = grid.bbox.west + ((col + 0.5) / grid.cols) * (grid.bbox.east - grid.bbox.west);
       field.sampleInto(lat, lng, this.localEnv);
+      this.prepareSourceWind(ctx);
       const sourceRisk = computeRiskScore(this.localEnv);
       if (sourceRisk > representativeRisk) {
         representativeRisk = sourceRisk;
         this.copyEnvironment(this.localEnv, this.env);
+        this.representativeSample = 'active-front';
       }
       for (let d = 0; d < 8; d++) {
         const dir = dirs[d];
@@ -277,6 +285,19 @@ export class SimulationEngine {
       (bbox.east + bbox.west) / 2,
       out,
     );
+    this.representativeSample = 'grid-center';
+  }
+
+  private prepareSourceWind(ctx: InfluenceContext): void {
+    if (ctx.env.windSpeedMps <= 0.01) {
+      ctx.windTowardE = 0;
+      ctx.windTowardN = 1;
+      return;
+    }
+    // Convert meteorological "blowing FROM" to a "blowing TOWARD" unit vector.
+    const towardRad = (((ctx.env.windFromDeg + 180) % 360) * Math.PI) / 180;
+    ctx.windTowardE = Math.sin(towardRad);
+    ctx.windTowardN = Math.cos(towardRad);
   }
 
   private copyEnvironment(from: EnvironmentState, to: EnvironmentState): void {

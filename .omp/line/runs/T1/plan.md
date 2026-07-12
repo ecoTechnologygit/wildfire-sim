@@ -1,23 +1,20 @@
-# T1 implementation plan
+# T1 implementation and rework plan
 
 ## Approach
-1. Map the existing engine environment flow, factor contracts, risk calculation, store transitions, data-provider status patterns, and Environment UI.
-2. Add a single `EnvironmentField` contract with constant and Open-Meteo forecast implementations. Build a dynamic edge-inclusive ~3 km lattice (maximum 100 points), one batched request, strict units/shape/location validation, timeout handling, per-tick coarse temporal resolution, and allocation-free bilinear source sampling with circular wind interpolation.
-3. Make `SimulationEngine.step()` own field resolution and source-local sampling, reuse one local sample for every neighbor attempt, and track the highest-risk active source during that pass with scalar scoring and reusable storage. Fall back to grid-center representative weather when no fire is active.
-4. Update Zustand orchestration so fetch success atomically activates LIVE, failures preserve active/display state, edits freeze the displayed values into MANUAL, reset rewinds forecast time, and rebuilds invalidate LIVE. Update panel controls, status, errors, labels, and provenance.
-5. Add focused provider/interpolation, engine behavior/determinism, and supported store-transition tests; run only those focused tests.
-6. After behavior is verified, update source wiring/provenance and write decision/handoff artifacts, then commit all task files.
+1. Keep one engine-owned `EnvironmentField`: MANUAL is `ConstantEnvironmentField`, LIVE is `OpenMeteoEnvironmentField`; remove the scalar constructor input and migrate every caller.
+2. Validate Open-Meteo as a complete ordered lattice batch: every slot must match its requested coordinate within 0.001°, units must match for current and hourly groups, and all locations must share 168 parseable timestamps at an exact one-hour cadence.
+3. Preserve deterministic action precedence by invalidating pending weather requests on manual edits, and preserve truthful representative provenance with an engine-owned grid-center/active-front marker updated only when the matching sample is copied.
+4. Make wind and moisture factor modes follow the active environment mode while retaining their LIVE-capable Open-Meteo source names.
+5. Prepare the meteorological toward-vector once after each source sample, reuse it for every neighbor influence, and continue using scalar risk scoring plus caller-owned environment storage.
+6. Strengthen observable regressions for parser timelines/coordinates/units, deferred fetches, non-tick labels, factor modes, production wind plus RH divergence, source work counts, constant-field determinism, and spatial circular interpolation.
 
-## Expected files
-- `src/engine/data/openMeteo.ts`, `src/engine/data/sources.ts`
-- `src/engine/types.ts`, `src/engine/engine.ts`, `src/engine/factors.ts`
-- `src/engine/factors/wind.ts`, `src/engine/factors/moisture.ts`, `src/engine/risk.ts`
-- `src/state/store.ts`, `src/ui/panels/EnvironmentPanel.tsx`
-- Focused tests in `src/engine/__tests__/` (and store tests only if the repository has an established convention)
+## Files touched
+- `src/engine/data/openMeteo.ts`
+- `src/engine/engine.ts`, `src/engine/factors.ts`, `src/engine/factors/wind.ts`
+- `src/state/store.ts`
+- `src/engine/__tests__/openMeteo.test.ts`, `environmentField.test.ts`, `storeWeather.test.ts`, `engine.test.ts`
+- `.omp/line/runs/T1/{plan,decision,handoff}.md`
 
-## Focused test plan
-- Dynamic lattice geometry/cap, one batched URL and required parameters/units.
-- Strict valid, malformed, unit-mismatched, and partial batch parsing; timeout/non-destructive fetch orchestration.
-- Linear temporal/spatial interpolation, circular direction wrap, coordinate and horizon clamping.
-- Manual constant-field deterministic equivalence and simultaneous source-local spatial divergence.
-- Representative active-front vs grid-center behavior, reset/edit/rebuild transitions, and hot-path behavior through observable call counts/object reuse where supported.
+## Focused evidence
+- `./node_modules/.bin/vitest run src/engine/__tests__/openMeteo.test.ts src/engine/__tests__/environmentField.test.ts src/engine/__tests__/storeWeather.test.ts src/engine/__tests__/engine.test.ts` — 4 files and 37 tests passed.
+- `./node_modules/.bin/tsc --noEmit` — passed with no diagnostics.

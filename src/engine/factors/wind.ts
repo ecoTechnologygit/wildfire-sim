@@ -9,9 +9,8 @@ import type { SpreadFactor } from '../factors';
  * V = wind speed (m/s), θ = angle between wind vector and spread direction.
  * Downwind spread is boosted (exp(c1·V)), upwind strongly suppressed.
  *
- * Input: a source-local MANUAL constant or Open-Meteo forecast sample.
- * Meteorological FROM degrees are converted directly for each call; factors
- * must not assume environment object identity is globally stable.
+ * Input: a source-local MANUAL constant or Open-Meteo forecast sample. The
+ * engine prepares its toward-vector once per burning source for reuse here.
  */
 const C1 = 0.045;
 const C2 = 0.131;
@@ -25,11 +24,7 @@ export const windFactor: SpreadFactor = {
   influence(ctx, _fromIdx, _toIdx, dir) {
     const v = ctx.env.windSpeedMps;
     if (v <= 0.01) return 1;
-    // Convert meteorological \"blowing FROM\" to a \"blowing TOWARD\" unit vector.
-    const towardRad = (((ctx.env.windFromDeg + 180) % 360) * Math.PI) / 180;
-    const windE = Math.sin(towardRad);
-    const windN = Math.cos(towardRad);
-    const cosTheta = windE * dir.ue + windN * dir.un;
+    const cosTheta = ctx.windTowardE * dir.ue + ctx.windTowardN * dir.un;
     return Math.exp(C1 * v + C2 * v * (cosTheta - 1));
   },
 };
