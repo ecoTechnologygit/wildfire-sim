@@ -11,6 +11,16 @@ vi.mock('../data/landfire', () => ({
     fill(grid: { fuel: Uint8Array }) { grid.fuel.fill(102); },
   }),
 }));
+vi.mock('../data/usgs3dep', () => ({
+  usgs3depElevation: (onStatus?: (status: { mode: 'ready'; detail: string }) => void) => ({
+    id: 'elevation-test',
+    source: { name: 'test elevation', mode: 'live' },
+    fill(grid: { elevation: Float32Array }) {
+      grid.elevation.fill(500);
+      onStatus?.({ mode: 'ready', detail: '100% test coverage' });
+    },
+  }),
+}));
 
 import { getEngine, useSimStore } from '../../state/store';
 

@@ -4,9 +4,7 @@ import type { SpreadFactor } from '../factors';
  * Terrain slope effect: fire runs uphill (flames preheat upslope fuel).
  * Classic exponential form m = exp(a·θs) with θs the slope angle (degrees)
  * along the spread direction; a = 0.078 (Alexandridis et al. 2008).
- *
- * Input today: synthetic terrain from the elevation provider.
- * Planned upgrade: USGS 3DEP digital elevation model.
+ * Input: validated, complete USGS 3DEP Bare Earth elevation in meters.
  */
 const A = 0.078;
 const RAD2DEG = 180 / Math.PI;
@@ -15,7 +13,7 @@ export const slopeFactor: SpreadFactor = {
   id: 'slope',
   label: 'Terrain slope',
   description: 'Uphill spread accelerates exponentially; downhill spread is damped.',
-  source: { name: 'Synthetic DEM · USGS 3DEP planned', mode: 'synthetic', url: 'https://www.usgs.gov/3d-elevation-program' },
+  source: { name: 'USGS 3DEP Bare Earth DEM Dynamic', mode: 'live', url: 'https://www.usgs.gov/3d-elevation-program' },
   defaultWeight: 1,
   influence(ctx, fromIdx, toIdx, dir) {
     const dz = ctx.grid.elevation[toIdx] - ctx.grid.elevation[fromIdx];

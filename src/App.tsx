@@ -10,6 +10,8 @@ import { useSimStore } from './state/store';
 
 export function App() {
   const untouched = useSimStore((s) => s.stats.burningCount + s.stats.burnedCount === 0);
+  const engineStatus = useSimStore((s) => s.engineStatus);
+  const engineDetail = useSimStore((s) => s.engineDetail);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -38,8 +40,8 @@ export function App() {
           <MapView />
           {untouched && (
             <div className="hint">
-              <span className="hint-key">CLICK MAP TO IGNITE</span>
-              <span className="hint-sub">SPACE RUN · S STEP · R RESET</span>
+              <span className="hint-key">{engineStatus === 'ready' ? 'CLICK MAP TO IGNITE' : `MODEL INPUTS ${engineStatus.toUpperCase()}`}</span>
+              <span className="hint-sub">{engineStatus === 'ready' ? 'SPACE RUN · S STEP · R RESET' : engineDetail}</span>
             </div>
           )}
           <PlaybackBar />

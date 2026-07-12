@@ -71,7 +71,8 @@ export function MapView() {
 
     const fireLayer = new FireRasterLayer(
       getEngine,
-      () => useSimStore.getState().fuelOverlay,
+      () => useSimStore.getState().displayMode,
+      () => useSimStore.getState().elevationScale,
     );
     if (import.meta.env.DEV) {
       (window as unknown as Record<string, unknown>).__fireLayer = fireLayer;

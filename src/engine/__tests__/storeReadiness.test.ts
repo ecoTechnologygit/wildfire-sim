@@ -1,0 +1,171 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+interface Deferred {
+  promise: Promise<void>;
+  resolve: () => void;
+  reject: (error: Error) => void;
+}
+
+function deferred(): Deferred {
+  let resolve = () => {};
+  let reject = (_error: Error) => {};
+  const promise = new Promise<void>((ok, fail) => {
+    resolve = ok;
+    reject = fail;
+  });
+  return { promise, resolve, reject };
+}
+
+const controls = vi.hoisted(() => ({ elevation: [] as Array<{ promise: Promise<void>; resolve: () => void; reject: (error: Error) => void }>, fuel: [] as Array<{ promise: Promise<void>; resolve: () => void }> }));
+
+vi.mock('../data/usgs3dep', () => ({
+  usgs3depElevation: (onStatus?: (status: { mode: 'loading' | 'ready' | 'error'; detail: string }) => void) => ({
+    id: 'elevation-test',
+    source: { name: 'USGS test', mode: 'live' },
+    fill(grid: { elevation: Float32Array }) {
+      const control = controls.elevation.shift();
+      onStatus?.({ mode: 'loading', detail: 'loading elevation' });
+      if (!control) {
+        grid.elevation.fill(500);
+        onStatus?.({ mode: 'ready', detail: '100% coverage' });
+        return;
+      }
+      return control.promise.then(
+        () => {
+          grid.elevation.fill(600);
+          onStatus?.({ mode: 'ready', detail: '100% coverage' });
+        },
+        (error) => {
+          onStatus?.({ mode: 'error', detail: error.message });
+          throw error;
+        },
+      );
+    },
+  }),
+}));
+
+vi.mock('../data/landfire', () => ({
+  landfireFuel: (onStatus?: (status: { mode: 'loading' | 'live'; detail: string }) => void) => ({
+    id: 'fuel-test',
+    source: { name: 'fuel test', mode: 'synthetic' },
+    fill(grid: { fuel: Uint8Array }) {
+      const control = controls.fuel.shift();
+      onStatus?.({ mode: 'loading', detail: 'loading fuel' });
+      const finish = () => {
+        grid.fuel.fill(102);
+        onStatus?.({ mode: 'live', detail: 'fuel settled' });
+      };
+      if (!control) {
+        finish();
+        return;
+      }
+      return control.promise.then(finish);
+    },
+  }),
+}));
+
+import { getEngine, useSimStore } from '../../state/store';
+
+async function settle(): Promise<void> {
+  await Promise.resolve();
+  await Promise.resolve();
+}
+
+beforeEach(async () => {
+  controls.elevation.length = 0;
+  controls.fuel.length = 0;
+  useSimStore.getState().pause();
+  await settle();
+});
+
+describe('generation-scoped all-provider readiness', () => {
+  it('replaces the grid immediately, preserves requested elevation, and guards every simulation action until all settle', async () => {
+    if (useSimStore.getState().engineStatus !== 'ready') {
+      useSimStore.getState().retryElevation();
+      await settle();
+    }
+    useSimStore.getState().setDisplayMode('elevation');
+    const oldGrid = getEngine().grid;
+    const elevation = deferred();
+    const fuel = deferred();
+    controls.elevation.push(elevation);
+    controls.fuel.push(fuel);
+    useSimStore.getState().setViewBbox({ west: -122, south: 39, east: -121.8, north: 39.2 });
+    useSimStore.getState().captureViewArea();
+
+    const replacement = getEngine();
+    expect(replacement.grid).not.toBe(oldGrid);
+    expect(useSimStore.getState()).toMatchObject({ engineStatus: 'loading', displayMode: 'elevation', elevationScale: null });
+    const initialStats = replacement.stats();
+    useSimStore.getState().play();
+    useSimStore.getState().toggleRun();
+    useSimStore.getState().stepOnce();
+    useSimStore.getState().igniteAtLngLat(-121.9, 39.1);
+    replacement.step();
+    replacement.ignite(1, 1);
+    expect(useSimStore.getState().running).toBe(false);
+    expect(replacement.stats()).toEqual(initialStats);
+
+    elevation.resolve();
+    await settle();
+    expect(useSimStore.getState().engineStatus).toBe('loading');
+    fuel.resolve();
+    await replacement.ready;
+    await settle();
+    expect(useSimStore.getState().engineStatus).toBe('ready');
+    expect(useSimStore.getState().displayMode).toBe('elevation');
+    expect(useSimStore.getState().elevationScale?.minM).toBe(600);
+    const modelElevation = replacement.grid.elevation.slice();
+    const modelState = replacement.grid.state.slice();
+    useSimStore.getState().setDisplayMode('base');
+    useSimStore.getState().setDisplayMode('fuel');
+    useSimStore.getState().setDisplayMode('elevation');
+    useSimStore.getState().resetFires();
+    expect(useSimStore.getState().displayMode).toBe('elevation');
+    expect(replacement.grid.elevation).toEqual(modelElevation);
+    expect(replacement.grid.state).toEqual(modelState);
+  });
+
+  it('fails closed with concrete retry and ignores stale generation callbacks', async () => {
+    const stale = deferred();
+    controls.elevation.push(stale);
+    useSimStore.getState().captureViewArea();
+    const staleEngine = getEngine();
+
+    useSimStore.getState().captureViewArea();
+    const current = getEngine();
+    expect(current).not.toBe(staleEngine);
+    await settle();
+    expect(useSimStore.getState().engineStatus).toBe('ready');
+    stale.reject(new Error('stale failure'));
+    await staleEngine.ready.catch(() => undefined);
+    await settle();
+    expect(useSimStore.getState().engineStatus).toBe('ready');
+    expect(useSimStore.getState().engineDetail).not.toContain('stale failure');
+
+    const failed = deferred();
+    controls.elevation.push(failed);
+    useSimStore.getState().captureViewArea();
+    failed.reject(new Error('3DEP unavailable for bbox'));
+    await getEngine().ready.catch(() => undefined);
+    await settle();
+    expect(useSimStore.getState()).toMatchObject({ engineStatus: 'error', running: false, elevationScale: null });
+    expect(useSimStore.getState().engineDetail).toContain('3DEP unavailable for bbox');
+    useSimStore.getState().retryElevation();
+    await settle();
+    expect(useSimStore.getState().engineStatus).toBe('ready');
+  });
+
+  it('does not allow elevation to be newly selected while blocked', async () => {
+    useSimStore.getState().setDisplayMode('base');
+    const loading = deferred();
+    controls.elevation.push(loading);
+    useSimStore.getState().captureViewArea();
+    useSimStore.getState().setDisplayMode('elevation');
+    expect(useSimStore.getState().displayMode).toBe('base');
+    loading.reject(new Error('no coverage'));
+    await getEngine().ready.catch(() => undefined);
+    useSimStore.getState().setDisplayMode('elevation');
+    expect(useSimStore.getState().displayMode).toBe('base');
+  });
+});

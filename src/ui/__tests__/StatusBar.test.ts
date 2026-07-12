@@ -8,6 +8,10 @@ const view = vi.hoisted(() => ({
     risk: { score: 51, band: 'HIGH' },
     running: false,
     weatherSampleLabel: 'GRID CENTER',
+    engineStatus: 'ready' as 'loading' | 'ready' | 'error',
+    engineDetail: 'All configured providers settled',
+    elevationData: { mode: 'ready' as 'loading' | 'ready' | 'error', detail: '100% coverage' },
+    retryElevation: vi.fn(),
   },
 }));
 
@@ -29,5 +33,16 @@ describe('StatusBar weather provenance', () => {
 
     expect(markup).toContain(`CONVERGENCE RISK · ${weatherSampleLabel}`);
     expect(markup).toContain(`${score} · ${band}`);
+  });
+
+  it('surfaces a concrete failed 3DEP state with retry', () => {
+    view.state.engineStatus = 'error';
+    view.state.engineDetail = 'Mandatory USGS 3DEP elevation failed: no coverage';
+    view.state.elevationData = { mode: 'error', detail: 'no coverage' };
+    const markup = renderToStaticMarkup(createElement(StatusBar));
+    expect(markup).toContain('MODEL INPUTS · ERROR');
+    expect(markup).toContain('3DEP ERROR');
+    expect(markup).toContain('RETRY 3DEP');
+    expect(markup).toContain('Mandatory USGS 3DEP elevation failed: no coverage');
   });
 });

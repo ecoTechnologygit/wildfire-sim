@@ -6,7 +6,7 @@ import { bboxFromCenter, gridConfigFromBBox, SimGrid } from '../grid';
 import { applyFbfmRaster } from '../data/landfire';
 import {
   rampElevation,
-  syntheticProviders,
+  syntheticFuel,
   uniformElevation,
   uniformFuel,
   zeroMoisture,
@@ -41,7 +41,7 @@ function makeEngine(opts: {
     grid: config,
     factors: opts.factors ?? defaultFactors(),
     environmentField: manualField({ windSpeedMps: 0, relHumidityPct: 30, airTempC: 25, windFromDeg: 0, ...opts.env }),
-    providers: opts.providers,
+    providers: opts.providers ?? flatGrass(),
     factorOverrides: opts.factorOverrides,
   });
 }
@@ -176,9 +176,10 @@ describe('determinism', () => {
     expect(arraysEqual(a.grid.state, b.grid.state)).toBe(true);
   });
 
-  it('different seeds → different terrain', () => {
-    const a = makeEngine({ seed: 1, providers: syntheticProviders() });
-    const b = makeEngine({ seed: 2, providers: syntheticProviders() });
+  it('different seeds → different synthetic fuel fallback', () => {
+    const providers = () => ({ elevation: uniformElevation(), fuel: syntheticFuel, moisture: zeroMoisture });
+    const a = makeEngine({ seed: 1, providers: providers() });
+    const b = makeEngine({ seed: 2, providers: providers() });
     expect(arraysEqual(a.grid.fuel, b.grid.fuel)).toBe(false);
   });
 });
@@ -383,7 +384,7 @@ describe('resolution invariance', () => {
   it('derives tick duration from cell size (62.5 m reference), override wins', () => {
     const bbox = bboxFromCenter(39.76, -121.6, 48 * 100);
     const config = gridConfigFromBBox(bbox, 42, 48); // 100 m cells
-    const derived = new SimulationEngine({ grid: config, factors: defaultFactors(), environmentField: manualField() });
+    const derived = new SimulationEngine({ grid: config, factors: defaultFactors(), environmentField: manualField(), providers: flatGrass() });
     expect(derived.grid.cellSizeM).toBeCloseTo(100, 6);
     expect(derived.tuning.minutesPerTick).toBeCloseTo(1.6, 6);
 
@@ -392,6 +393,7 @@ describe('resolution invariance', () => {
       factors: defaultFactors(),
       tuning: { minutesPerTick: 1 },
       environmentField: manualField(),
+      providers: flatGrass(),
     });
     expect(pinned.tuning.minutesPerTick).toBe(1);
   });
@@ -402,6 +404,7 @@ describe('resolution invariance', () => {
         grid: gridConfigFromBBox(bboxFromCenter(39.76, -121.6, 48 * cellM), 42, 48),
         factors: defaultFactors(),
         environmentField: manualField(),
+        providers: flatGrass(),
       });
     const coarse = mk(100); // τ = 1.6 min
     const fine = mk(50); //   τ = 0.8 min

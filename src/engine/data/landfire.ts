@@ -124,9 +124,9 @@ export async function fetchFbfm40(grid: SimGrid): Promise<FbfmRaster> {
 }
 
 /**
- * Synthetic-first live provider: the grid is usable immediately; real data
- * overwrites when the fetch lands. The engine's `ready` promise resolves
- * after the fetch settles either way.
+ * Synthetic-first live provider: fallback fuel is written immediately and
+ * real data overwrites it when available. The engine remains blocked until
+ * this fetch settles and every other mandatory provider is ready.
  */
 export function landfireFuel(onStatus?: (status: FuelDataStatus) => void): LayerProvider {
   return {

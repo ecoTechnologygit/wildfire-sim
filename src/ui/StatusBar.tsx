@@ -6,6 +6,10 @@ export function StatusBar() {
   const risk = useSimStore((s) => s.risk);
   const weatherSampleLabel = useSimStore((s) => s.weatherSampleLabel);
   const running = useSimStore((s) => s.running);
+  const engineStatus = useSimStore((s) => s.engineStatus);
+  const engineDetail = useSimStore((s) => s.engineDetail);
+  const elevationData = useSimStore((s) => s.elevationData);
+  const retryElevation = useSimStore((s) => s.retryElevation);
 
   return (
     <header className="statusbar">
@@ -35,6 +39,13 @@ export function StatusBar() {
         <span className="metric-value">{formatHa(stats.footprintHa)} HA</span>
       </div>
 
+      <div className="metric metric-inputs" title={`${engineDetail} · ${elevationData.detail}`}>
+        <span className="metric-label">MODEL INPUTS · {engineStatus.toUpperCase()}</span>
+        <span className={`metric-value input-${engineStatus}`}>3DEP {elevationData.mode.toUpperCase()}</span>
+        {engineStatus === 'error' && (
+          <button type="button" className="retry-inputs" onClick={retryElevation}>RETRY 3DEP</button>
+        )}
+      </div>
       <div className="statusbar-spacer" />
 
       <div className="metric metric-risk" title="Heuristic composite of wind, dryness and heat — not an official fire danger rating">

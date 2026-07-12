@@ -1,30 +1,11 @@
 import { fbm2 } from '../noise';
 import { deriveSeed } from '../rng';
 import { FBFM } from '../types';
-import type { LayerProvider, ProviderSet } from './providers';
+import type { LayerProvider } from './providers';
 import type { SimGrid } from '../grid';
 
-/**
- * Synthetic stand-ins for the public datasets (deterministic per seed+bbox).
- * They exist so the framework runs end-to-end today; each maps 1:1 to a
- * planned real provider (USGS 3DEP, LANDFIRE FBFM40, fuel-moisture rasters).
- */
+/** Synthetic fuel fallback plus controlled elevation providers for tests/calibration. */
 
-export const syntheticElevation: LayerProvider = {
-  id: 'elevation-synthetic',
-  source: { name: 'Synthetic fBm terrain', mode: 'synthetic', note: 'Replace with USGS 3DEP' },
-  fill(grid: SimGrid) {
-    const seed = deriveSeed(grid.seed, 1);
-    for (let r = 0; r < grid.rows; r++) {
-      for (let c = 0; c < grid.cols; c++) {
-        const n = fbm2(seed, c / 28, r / 28, 5);
-        // 350–1200 m foothills with a gentle rise to the north.
-        grid.elevation[r * grid.cols + c] =
-          350 + Math.pow(n, 1.3) * 750 + ((grid.rows - r) / grid.rows) * 120;
-      }
-    }
-  },
-};
 
 export const syntheticFuel: LayerProvider = {
   id: 'fuel-synthetic',
@@ -64,9 +45,6 @@ export const zeroMoisture: LayerProvider = {
   },
 };
 
-export function syntheticProviders(): ProviderSet {
-  return { elevation: syntheticElevation, fuel: syntheticFuel, moisture: zeroMoisture };
-}
 
 /* ── Controlled providers for tests and calibration ─────────────────────── */
 

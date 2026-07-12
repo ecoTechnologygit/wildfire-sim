@@ -5,6 +5,7 @@ export function SimulationPanel() {
   const gridInfo = useSimStore((s) => s.gridInfo);
   const spreadScale = useSimStore((s) => s.spreadScale);
   const fuelData = useSimStore((s) => s.fuelData);
+  const elevationData = useSimStore((s) => s.elevationData);
   const setSpreadScale = useSimStore((s) => s.setSpreadScale);
   const rerollSeed = useSimStore((s) => s.rerollSeed);
   const captureViewArea = useSimStore((s) => s.captureViewArea);
@@ -29,8 +30,8 @@ export function SimulationPanel() {
       <div className="ctl-row">
         <span className="ctl-label">SEED</span>
         <span className="ctl-value">{gridInfo.seed}</span>
-        <button type="button" className="mini-btn" onClick={rerollSeed} title="Regenerate synthetic terrain with a new seed">
-          REROLL
+        <button type="button" className="mini-btn" onClick={rerollSeed} title="Rebuild inputs with a new simulation seed">
+          NEW SEED
         </button>
       </div>
 
@@ -38,6 +39,12 @@ export function SimulationPanel() {
         <span className="ctl-label">FUELS</span>
         <span className="ctl-value ctl-detail">{fuelData.detail}</span>
         <span className={`badge badge-${fuelData.mode}`}>{fuelData.mode.toUpperCase()}</span>
+      </div>
+
+      <div className="ctl-row" title={elevationData.detail}>
+        <span className="ctl-label">ELEVATION</span>
+        <span className="ctl-value ctl-detail">{elevationData.detail}</span>
+        <span className={`badge badge-${elevationData.mode}`}>{elevationData.mode.toUpperCase()}</span>
       </div>
 
       <Slider

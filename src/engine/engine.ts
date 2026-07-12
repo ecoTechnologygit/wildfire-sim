@@ -1,7 +1,6 @@
 import { FactorRegistry, type InfluenceContext, type SpreadFactor } from './factors';
 import { SimGrid } from './grid';
 import { mulberry32, deriveSeed, type Rng } from './rng';
-import { syntheticProviders } from './data/synthetic';
 import type { ProviderSet } from './data/providers';
 import { computeRiskScore } from './risk';
 import {
@@ -24,8 +23,8 @@ export interface EngineOptions {
   grid: GridConfig;
   tuning?: Partial<SimTuning>;
   environmentField: EnvironmentField;
-  /** Data layers; defaults to the synthetic set. */
-  providers?: ProviderSet;
+  /** Complete provider set. Production elevation is mandatory and fail-closed. */
+  providers: ProviderSet;
   /** Spread factors; defaults come from factors/index.ts at the call site. */
   factors: SpreadFactor[];
   factorOverrides?: Record<string, { enabled?: boolean; weight?: number }>;
@@ -50,8 +49,10 @@ export class SimulationEngine {
   readonly grid: SimGrid;
   readonly registry = new FactorRegistry();
   readonly tuning: SimTuning;
-  /** Resolves when all providers/factor-prepares finished (sync for synthetic). */
+  /** Settles only after every provider/factor prepare for this engine settles. */
   readonly ready: Promise<void>;
+  readiness: 'loading' | 'ready' | 'error' = 'loading';
+  readinessError: Error | null = null;
 
   /** Reusable representative sample exposed to UI/store consumers. */
   readonly env: EnvironmentState = { ...DEFAULT_ENV };
@@ -103,17 +104,35 @@ export class SimulationEngine {
       this.registry.register(f, opts.factorOverrides?.[f.id]);
     }
 
-    const providers = opts.providers ?? syntheticProviders();
     const pending: Promise<void>[] = [];
-    for (const p of [providers.elevation, providers.fuel, providers.moisture]) {
-      const r = p.fill(this.grid);
-      if (r) pending.push(r);
+    const enqueue = (start: () => void | Promise<void>) => {
+      try {
+        const work = start();
+        if (work && typeof work.then === 'function') pending.push(work);
+      } catch (error) {
+        pending.push(Promise.reject(error));
+      }
+    };
+    for (const provider of [opts.providers.elevation, opts.providers.fuel, opts.providers.moisture]) {
+      enqueue(() => provider.fill(this.grid));
     }
     for (const slot of this.registry.list()) {
-      const r = slot.factor.prepare?.({ grid: this.grid, env: this.env });
-      if (r) pending.push(r);
+      enqueue(() => slot.factor.prepare?.({ grid: this.grid, env: this.env }));
     }
-    this.ready = pending.length ? Promise.all(pending).then(() => undefined) : Promise.resolve();
+    if (pending.length === 0) {
+      this.readiness = 'ready';
+      this.ready = Promise.resolve();
+    } else {
+      this.ready = Promise.allSettled(pending).then((results) => {
+        const failed = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
+        if (failed) {
+          this.readiness = 'error';
+          this.readinessError = failed.reason instanceof Error ? failed.reason : new Error(String(failed.reason));
+          throw this.readinessError;
+        }
+        this.readiness = 'ready';
+      });
+    }
   }
 
 
@@ -136,6 +155,7 @@ export class SimulationEngine {
 
   /** Ignite a cell. Returns false when out of bounds, unburnable, or already hit. */
   ignite(row: number, col: number): boolean {
+    if (this.readiness !== 'ready') return false;
     if (!this.grid.inBounds(row, col)) return false;
     const i = this.grid.idx(row, col);
     const { state, fuel, burnTimer, ignitionTick } = this.grid;
@@ -153,6 +173,7 @@ export class SimulationEngine {
    * then burns down by one. Newly ignited cells start spreading next tick.
    */
   step(): TickStats {
+    if (this.readiness !== 'ready') return this.stats();
     const { grid, tuning } = this;
     const { state, fuel, burnTimer, ignitionTick } = grid;
     const dirs = grid.dirs;

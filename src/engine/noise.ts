@@ -1,4 +1,4 @@
-/** Deterministic 2D value noise + fBm, used by the synthetic terrain providers. */
+/** Deterministic 2D value noise + fBm, used by the synthetic fuel fallback. */
 
 function hash2(seed: number, x: number, y: number): number {
   let h = seed ^ Math.imul(x, 374761393) ^ Math.imul(y, 668265263);

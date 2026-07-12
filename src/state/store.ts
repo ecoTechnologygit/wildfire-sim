@@ -4,10 +4,12 @@ import { defaultFactors } from '../engine/factors/index';
 import { bboxFromCenter, gridConfigFromBBox } from '../engine/grid';
 import { computeRisk, type RiskIndex } from '../engine/risk';
 import { landfireFuel, type FuelDataStatus } from '../engine/data/landfire';
-import { syntheticElevation, zeroMoisture } from '../engine/data/synthetic';
+import { usgs3depElevation, type ElevationDataStatus } from '../engine/data/usgs3dep';
+import { zeroMoisture } from '../engine/data/synthetic';
 import { fetchOpenMeteoField } from '../engine/data/openMeteo';
 import type { SourceMode } from '../engine/data/providers';
 import { ConstantEnvironmentField, DEFAULT_ENV, type BBox, type EnvironmentState, type GridConfig, type TickStats } from '../engine/types';
+import { buildElevationColorScale, type ElevationColorScale } from '../ui/elevationLayer';
 import { simEvents } from './events';
 
 export interface GridInfo {
@@ -23,13 +25,15 @@ export interface FactorView {
   label: string;
   description: string;
   sourceName: string;
-  sourceMode: SourceMode;
+  sourceMode: SourceMode | EngineStatus;
   enabled: boolean;
   weight: number;
 }
 
 export type EnvironmentMode = 'manual' | 'live';
 export type WeatherStatus = 'idle' | 'loading' | 'live' | 'error';
+export type EngineStatus = 'loading' | 'ready' | 'error';
+export type DisplayMode = 'base' | 'fuel' | 'elevation';
 
 export interface SimStore {
   running: boolean;
@@ -40,16 +44,17 @@ export interface SimStore {
   environmentMode: EnvironmentMode;
   weatherStatus: WeatherStatus;
   weatherError: string | null;
-  /** Meaning of the representative environment readout. */
   weatherSampleLabel: 'ACTIVE-FRONT MAX' | 'GRID CENTER';
   factors: FactorView[];
   gridInfo: GridInfo;
   spreadScale: number;
-  /** Provenance of the fuel layer: LANDFIRE live, loading, or synthetic fallback. */
   fuelData: FuelDataStatus;
-  /** Simulated minutes per tick (derived from cell size; display-only). */
+  elevationData: ElevationDataStatus;
+  engineStatus: EngineStatus;
+  engineDetail: string;
+  elevationScale: ElevationColorScale | null;
   minutesPerTick: number;
-  fuelOverlay: boolean;
+  displayMode: DisplayMode;
   viewBbox: BBox | null;
 
   play(): void;
@@ -63,93 +68,151 @@ export interface SimStore {
   setFactorEnabled(id: string, enabled: boolean): void;
   setFactorWeight(id: string, weight: number): void;
   setSpreadScale(scale: number): void;
-  setFuelOverlay(on: boolean): void;
+  setDisplayMode(mode: DisplayMode): void;
   setViewBbox(bbox: BBox): void;
   igniteAtLngLat(lng: number, lat: number): void;
   rerollSeed(): void;
   captureViewArea(): void;
+  retryElevation(): void;
 }
 
-/** Default demo area: Sierra Nevada foothills near Paradise, CA. */
 const DEFAULT_SEED = 1409;
 const DEFAULT_CONFIG = gridConfigFromBBox(bboxFromCenter(39.762, -121.605, 12_000), DEFAULT_SEED);
+const INITIAL_FUEL: FuelDataStatus = { mode: 'loading', detail: 'Fetching LANDFIRE FBFM40…' };
+const INITIAL_ELEVATION: ElevationDataStatus = { mode: 'loading', detail: 'Fetching mandatory USGS 3DEP Bare Earth elevation…' };
 
 let unsubTick: (() => void) | null = null;
 let timer: number | null = null;
-/** Increments per engine build; async fuel results for stale engines are dropped. */
 let engineToken = 0;
 let storeCreated = false;
-let fuelStatus: FuelDataStatus = { mode: 'loading', detail: 'Fetching LANDFIRE FBFM40…' };
+let fuelStatus: FuelDataStatus = INITIAL_FUEL;
+let elevationStatus: ElevationDataStatus = INITIAL_ELEVATION;
 let weatherToken = 0;
 
-let engine = buildEngine(DEFAULT_CONFIG);
-
-function buildEngine(config: GridConfig, prev?: SimulationEngine): SimulationEngine {
-  const overrides: Record<string, { enabled: boolean; weight: number }> = {};
-  if (prev) {
-    for (const s of prev.registry.list()) {
-      overrides[s.factor.id] = { enabled: s.enabled, weight: s.weight };
-    }
+function stopTimer(): void {
+  if (timer !== null) {
+    window.clearInterval(timer);
+    timer = null;
   }
-  const token = ++engineToken;
-  const onFuelStatus = (status: FuelDataStatus) => {
-    if (token !== engineToken) return; // a newer grid superseded this fetch
-    fuelStatus = status;
-    if (!storeCreated) return; // initial synchronous 'loading' callback
-    useSimStore.setState({ fuelData: status });
-    if (status.mode === 'live') simEvents.emit('invalidate'); // real fuels landed: full repaint
-  };
-  return new SimulationEngine({
-    grid: config,
-    factors: defaultFactors(),
-    providers: { elevation: syntheticElevation, fuel: landfireFuel(onFuelStatus), moisture: zeroMoisture },
-    environmentField: new ConstantEnvironmentField(prev ? { ...prev.env } : DEFAULT_ENV),
-    // minutesPerTick is intentionally NOT carried over: it derives from the
-    // new grid's cell size (resolution-invariant rate of spread).
-    tuning: prev
-      ? { spreadScale: prev.tuning.spreadScale, maxSpreadProb: prev.tuning.maxSpreadProb }
-      : undefined,
-    factorOverrides: prev ? overrides : undefined,
-  });
-}
-
-/** The renderer reads grid layers directly; never hold stale references. */
-export function getEngine(): SimulationEngine {
-  return engine;
 }
 
 function factorViews(e: SimulationEngine, environmentMode: EnvironmentMode): FactorView[] {
-  return e.registry.list().map((s) => ({
-    id: s.factor.id,
-    label: s.factor.label,
-    description: s.factor.description,
-    sourceName: s.factor.source.name,
-    sourceMode: s.factor.id === 'wind' || s.factor.id === 'moisture' ? environmentMode : s.factor.source.mode,
-    enabled: s.enabled,
-    weight: s.weight,
+  return e.registry.list().map((slot) => ({
+    id: slot.factor.id,
+    label: slot.factor.label,
+    description: slot.factor.description,
+    sourceName: slot.factor.source.name,
+    sourceMode:
+      slot.factor.id === 'wind' || slot.factor.id === 'moisture'
+        ? environmentMode
+        : slot.factor.id === 'slope' && e.readiness !== 'ready'
+          ? e.readiness
+          : slot.factor.source.mode,
+    enabled: slot.enabled,
+    weight: slot.weight,
   }));
 }
 
 function gridInfoOf(e: SimulationEngine): GridInfo {
-  const g = e.grid;
-  return { rows: g.rows, cols: g.cols, cellSizeM: g.cellSizeM, seed: g.seed, bbox: g.bbox };
+  const grid = e.grid;
+  return { rows: grid.rows, cols: grid.cols, cellSizeM: grid.cellSizeM, seed: grid.seed, bbox: grid.bbox };
+}
+
+function buildEngine(config: GridConfig, previous?: SimulationEngine): SimulationEngine {
+  const overrides: Record<string, { enabled: boolean; weight: number }> = {};
+  if (previous) {
+    for (const slot of previous.registry.list()) {
+      overrides[slot.factor.id] = { enabled: slot.enabled, weight: slot.weight };
+    }
+  }
+  const token = ++engineToken;
+  fuelStatus = INITIAL_FUEL;
+  elevationStatus = INITIAL_ELEVATION;
+  const onFuelStatus = (status: FuelDataStatus) => {
+    if (token !== engineToken) return;
+    fuelStatus = status;
+    if (!storeCreated) return;
+    useSimStore.setState({ fuelData: status });
+  };
+  const onElevationStatus = (status: ElevationDataStatus) => {
+    if (token !== engineToken) return;
+    elevationStatus = status;
+    if (!storeCreated) return;
+    useSimStore.setState({ elevationData: status });
+  };
+  return new SimulationEngine({
+    grid: config,
+    factors: defaultFactors(),
+    providers: {
+      elevation: usgs3depElevation(onElevationStatus),
+      fuel: landfireFuel(onFuelStatus),
+      moisture: zeroMoisture,
+    },
+    environmentField: new ConstantEnvironmentField(previous ? { ...previous.env } : DEFAULT_ENV),
+    tuning: previous
+      ? { spreadScale: previous.tuning.spreadScale, maxSpreadProb: previous.tuning.maxSpreadProb }
+      : undefined,
+    factorOverrides: previous ? overrides : undefined,
+  });
+}
+
+let engine = buildEngine(DEFAULT_CONFIG);
+
+export function getEngine(): SimulationEngine {
+  return engine;
+}
+
+function wireReady(target: SimulationEngine, token: number): void {
+  target.ready.then(
+    () => {
+      if (token !== engineToken || target !== engine) return;
+      const elevationScale = buildElevationColorScale(target.grid.elevation);
+      useSimStore.setState({
+        engineStatus: 'ready',
+        engineDetail: 'All configured providers settled · simulation ready',
+        elevationData: elevationStatus,
+        fuelData: fuelStatus,
+        elevationScale,
+        factors: factorViews(target, useSimStore.getState().environmentMode),
+      });
+      simEvents.emit('invalidate');
+    },
+    (error) => {
+      if (token !== engineToken || target !== engine) return;
+      stopTimer();
+      useSimStore.setState({
+        running: false,
+        engineStatus: 'error',
+        engineDetail: error instanceof Error ? error.message : String(error),
+        elevationData: elevationStatus.mode === 'error'
+          ? elevationStatus
+          : { mode: 'error', detail: error instanceof Error ? error.message : String(error) },
+        elevationScale: null,
+      });
+      simEvents.emit('invalidate');
+    },
+  );
 }
 
 export const useSimStore = create<SimStore>()((set, get) => {
-  const stopTimer = () => {
-    if (timer !== null) {
-      window.clearInterval(timer);
-      timer = null;
-    }
-  };
   const startTimer = () => {
     stopTimer();
-    timer = window.setInterval(() => engine.step(), Math.max(25, 1000 / get().speedTps));
+    const target = engine;
+    timer = window.setInterval(() => {
+      if (target !== engine || get().engineStatus !== 'ready') {
+        stopTimer();
+        if (get().running) set({ running: false });
+        return;
+      }
+      target.step();
+    }, Math.max(25, 1000 / get().speedTps));
   };
   const rebuild = (config: GridConfig) => {
     get().pause();
-    weatherToken++; // invalidates any in-flight weather response
-    engine = buildEngine(config, engine);
+    weatherToken++;
+    const previous = engine;
+    engine = buildEngine(config, previous);
+    const token = engineToken;
     wireTick();
     const env = { ...engine.env };
     set({
@@ -164,9 +227,14 @@ export const useSimStore = create<SimStore>()((set, get) => {
       weatherSampleLabel: 'GRID CENTER',
       spreadScale: engine.tuning.spreadScale,
       fuelData: fuelStatus,
+      elevationData: elevationStatus,
+      engineStatus: 'loading',
+      engineDetail: 'Waiting for elevation, fuel, moisture, and factor preparation…',
+      elevationScale: null,
       minutesPerTick: engine.tuning.minutesPerTick,
     });
     simEvents.emit('grid');
+    wireReady(engine, token);
   };
 
   return {
@@ -183,12 +251,16 @@ export const useSimStore = create<SimStore>()((set, get) => {
     gridInfo: gridInfoOf(engine),
     spreadScale: engine.tuning.spreadScale,
     fuelData: fuelStatus,
+    elevationData: elevationStatus,
+    engineStatus: 'loading',
+    engineDetail: 'Waiting for elevation, fuel, moisture, and factor preparation…',
+    elevationScale: null,
     minutesPerTick: engine.tuning.minutesPerTick,
-    fuelOverlay: true,
+    displayMode: 'fuel',
     viewBbox: engine.grid.bbox,
 
     play() {
-      if (get().running) return;
+      if (get().engineStatus !== 'ready' || get().running) return;
       set({ running: true });
       startTimer();
     },
@@ -197,22 +269,24 @@ export const useSimStore = create<SimStore>()((set, get) => {
       if (get().running) set({ running: false });
     },
     toggleRun() {
+      if (get().engineStatus !== 'ready') return;
       get().running ? get().pause() : get().play();
     },
     stepOnce() {
+      if (get().engineStatus !== 'ready') return;
       engine.step();
     },
     resetFires() {
       get().pause();
       engine.resetFires();
-      simEvents.emit('invalidate'); // burned scars cleared → full repaint
+      simEvents.emit('invalidate');
     },
     setSpeed(tps) {
       set({ speedTps: tps });
-      if (get().running) startTimer();
+      if (get().running && get().engineStatus === 'ready') startTimer();
     },
     setEnvField(patch) {
-      weatherToken++; // a user edit takes precedence over every older fetch
+      weatherToken++;
       const next = { ...get().env, ...patch };
       engine.setEnvironmentField(new ConstantEnvironmentField(next));
       set({
@@ -245,10 +319,7 @@ export const useSimStore = create<SimStore>()((set, get) => {
         });
       } catch (error) {
         if (requestToken !== weatherToken || targetEngine !== engine) return;
-        set({
-          weatherStatus: 'error',
-          weatherError: error instanceof Error ? error.message : 'Open-Meteo request failed',
-        });
+        set({ weatherStatus: 'error', weatherError: error instanceof Error ? error.message : 'Open-Meteo request failed' });
       }
     },
     setFactorEnabled(id, enabled) {
@@ -263,17 +334,19 @@ export const useSimStore = create<SimStore>()((set, get) => {
       engine.tuning.spreadScale = scale;
       set({ spreadScale: scale });
     },
-    setFuelOverlay(on) {
-      set({ fuelOverlay: on });
+    setDisplayMode(mode) {
+      if (mode === 'elevation' && get().engineStatus !== 'ready' && get().displayMode !== 'elevation') return;
+      if (mode === get().displayMode) return;
+      set({ displayMode: mode });
       simEvents.emit('invalidate');
     },
     setViewBbox(bbox) {
       set({ viewBbox: bbox });
     },
     igniteAtLngLat(lng, lat) {
+      if (get().engineStatus !== 'ready') return;
       const cell = engine.grid.lngLatToCell(lng, lat);
-      if (!cell) return;
-      engine.ignite(cell.row, cell.col);
+      if (cell) engine.ignite(cell.row, cell.col);
     },
     rerollSeed() {
       const seed = (Math.random() * 0x7fffffff) | 0;
@@ -281,27 +354,32 @@ export const useSimStore = create<SimStore>()((set, get) => {
     },
     captureViewArea() {
       const bbox = get().viewBbox;
-      if (!bbox) return;
-      rebuild(gridConfigFromBBox(bbox, engine.grid.seed));
+      if (bbox) rebuild(gridConfigFromBBox(bbox, engine.grid.seed));
+    },
+    retryElevation() {
+      rebuild(gridConfigFromBBox(engine.grid.bbox, engine.grid.seed, engine.grid.cols));
     },
   };
 });
 
 function wireTick(): void {
   unsubTick?.();
-  unsubTick = engine.onTick((stats) => {
-    const env = { ...engine.env };
+  const target = engine;
+  unsubTick = target.onTick((stats) => {
+    if (target !== engine || target.readiness !== 'ready') return;
+    const env = { ...target.env };
     useSimStore.setState({
       stats,
       env,
       risk: computeRisk(env),
-      weatherSampleLabel: engine.representativeSample === 'active-front' ? 'ACTIVE-FRONT MAX' : 'GRID CENTER',
+      weatherSampleLabel: target.representativeSample === 'active-front' ? 'ACTIVE-FRONT MAX' : 'GRID CENTER',
     });
     simEvents.emit('paint');
-    const st = useSimStore.getState();
-    if (st.running && stats.burningCount === 0 && stats.tick > 0) st.pause();
+    const state = useSimStore.getState();
+    if (state.running && stats.burningCount === 0 && stats.tick > 0) state.pause();
   });
 }
 
 storeCreated = true;
 wireTick();
+wireReady(engine, engineToken);

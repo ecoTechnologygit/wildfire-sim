@@ -2,6 +2,8 @@ import maplibregl from 'maplibre-gl';
 import { CellState, FUEL_GROUPS, FUEL_MODELS } from '../engine/types';
 import type { SimulationEngine } from '../engine/engine';
 import type { SimGrid } from '../engine/grid';
+import type { DisplayMode } from '../state/store';
+import type { ElevationColorScale } from './elevationLayer';
 
 /**
  * Custom WebGL layer rendering the fire/fuel raster.
@@ -48,6 +50,53 @@ const FUEL_TINT = (() => {
   }
   return { r, g, b, a };
 })();
+
+/** Allocation-free CPU composition contract: fire/burn always wins over data tint. */
+export function writeRasterCell(
+  engine: SimulationEngine,
+  index: number,
+  mode: DisplayMode,
+  elevation: ElevationColorScale | null,
+  output: Uint8Array,
+): void {
+  const grid = engine.grid;
+  const offset = index * 4;
+  const state = grid.state[index];
+  if (state === CellState.Burning) {
+    const age = engine.tick - grid.ignitionTick[index];
+    let bucket = 5;
+    for (let i = 0; i < AGE_BUCKETS.length; i++) {
+      if (age <= AGE_BUCKETS[i]) {
+        bucket = i;
+        break;
+      }
+    }
+    const jitter = (((index * 2654435761) >>> 29) & 7) - 3;
+    const color = EMBER_RAMP[bucket];
+    output[offset] = Math.min(255, color[0] + jitter * 4);
+    output[offset + 1] = Math.max(0, color[1] + jitter * 3);
+    output[offset + 2] = color[2];
+    output[offset + 3] = 255;
+  } else if (state === CellState.Burned) {
+    output[offset] = 24;
+    output[offset + 1] = 19;
+    output[offset + 2] = 15;
+    output[offset + 3] = 214;
+  } else if (mode === 'fuel') {
+    const code = grid.fuel[index];
+    output[offset] = FUEL_TINT.r[code];
+    output[offset + 1] = FUEL_TINT.g[code];
+    output[offset + 2] = FUEL_TINT.b[code];
+    output[offset + 3] = FUEL_TINT.a[code];
+  } else if (mode === 'elevation' && elevation?.rgba.length === grid.size * 4) {
+    output[offset] = elevation.rgba[offset];
+    output[offset + 1] = elevation.rgba[offset + 1];
+    output[offset + 2] = elevation.rgba[offset + 2];
+    output[offset + 3] = elevation.rgba[offset + 3];
+  } else {
+    output[offset + 3] = 0;
+  }
+}
 
 const OPACITY = 0.92;
 const HIDDEN_FLUSH_MS = 150;
@@ -133,7 +182,8 @@ export class FireRasterLayer implements maplibregl.CustomLayerInterface {
 
   constructor(
     private readonly engineRef: () => SimulationEngine,
-    private readonly overlayRef: () => boolean,
+    private readonly displayModeRef: () => DisplayMode,
+    private readonly elevationScaleRef: () => ElevationColorScale | null,
   ) {}
 
   private readonly onVisibility = () => {
@@ -260,40 +310,7 @@ export class FireRasterLayer implements maplibregl.CustomLayerInterface {
   /* ── Internals ────────────────────────────────────────────────────────── */
 
   private paintCell(engine: SimulationEngine, i: number): void {
-    const grid = engine.grid;
-    const o = i * 4;
-    const data = this.pixels;
-    const s = grid.state[i];
-    if (s === CellState.Burning) {
-      const age = engine.tick - grid.ignitionTick[i];
-      let bucket = 5;
-      for (let b = 0; b < AGE_BUCKETS.length; b++) {
-        if (age <= AGE_BUCKETS[b]) {
-          bucket = b;
-          break;
-        }
-      }
-      // Deterministic per-cell flicker keeps the front alive visually.
-      const jitter = (((i * 2654435761) >>> 29) & 7) - 3;
-      const c = EMBER_RAMP[bucket];
-      data[o] = Math.min(255, c[0] + jitter * 4);
-      data[o + 1] = Math.max(0, c[1] + jitter * 3);
-      data[o + 2] = c[2];
-      data[o + 3] = 255;
-    } else if (s === CellState.Burned) {
-      data[o] = 24;
-      data[o + 1] = 19;
-      data[o + 2] = 15;
-      data[o + 3] = 214;
-    } else if (this.overlayRef()) {
-      const code = grid.fuel[i];
-      data[o] = FUEL_TINT.r[code];
-      data[o + 1] = FUEL_TINT.g[code];
-      data[o + 2] = FUEL_TINT.b[code];
-      data[o + 3] = FUEL_TINT.a[code];
-    } else {
-      data[o + 3] = 0;
-    }
+    writeRasterCell(engine, i, this.displayModeRef(), this.elevationScaleRef(), this.pixels);
     const row = (i / this.cols) | 0;
     if (row < this.dirtyMinRow) this.dirtyMinRow = row;
     if (row > this.dirtyMaxRow) this.dirtyMaxRow = row;

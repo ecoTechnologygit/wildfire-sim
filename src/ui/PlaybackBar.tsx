@@ -49,20 +49,24 @@ export function PlaybackBar() {
   const resetFires = useSimStore((s) => s.resetFires);
   const setSpeed = useSimStore((s) => s.setSpeed);
   const minutesPerTick = useSimStore((s) => s.minutesPerTick);
+  const engineStatus = useSimStore((s) => s.engineStatus);
+  const blockedReason = engineStatus === 'loading' ? 'Simulation inputs are loading' : 'Simulation inputs failed; retry elevation';
+  const blocked = engineStatus !== 'ready';
 
   return (
     <div className="playbar">
       <button type="button" className="pb-btn" aria-label="Reset fires (R)" title="Reset fires (R)" onClick={resetFires}>
         <IconReset />
       </button>
-      <button type="button" className="pb-btn" aria-label="Step one tick (S)" title="Step one tick (S)" onClick={stepOnce}>
+      <button type="button" className="pb-btn" aria-label="Step one tick (S)" title={blocked ? blockedReason : 'Step one tick (S)'} disabled={blocked} onClick={stepOnce}>
         <IconStep />
       </button>
       <button
         type="button"
         className={`pb-btn pb-primary${running ? ' is-running' : ''}`}
-        aria-label={running ? 'Pause (Space)' : 'Run (Space)'}
-        title={running ? 'Pause (Space)' : 'Run (Space)'}
+        aria-label={blocked ? blockedReason : running ? 'Pause (Space)' : 'Run (Space)'}
+        title={blocked ? blockedReason : running ? 'Pause (Space)' : 'Run (Space)'}
+        disabled={blocked}
         onClick={toggleRun}
       >
         {running ? <IconPause /> : <IconPlay />}

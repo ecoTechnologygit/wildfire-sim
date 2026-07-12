@@ -25,9 +25,9 @@ export const PUBLIC_SOURCES: readonly PublicSource[] = [
     key: 'usgs-3dep',
     name: 'USGS 3DEP Elevation',
     url: 'https://www.usgs.gov/3d-elevation-program',
-    provides: 'Digital elevation model (1/3 arc-second)',
-    consumer: 'elevation provider → slope factor',
-    status: 'planned',
+    provides: 'Best-available multi-resolution Bare Earth DEM · documented meters · strict 100% target coverage',
+    consumer: 'mandatory elevation provider → slope factor',
+    status: 'wired',
   },
   {
     key: 'landfire',

@@ -1,0 +1,26 @@
+{
+  "observedAt": "2026-07-12",
+  "http": {
+    "status": 200,
+    "contentType": "image/tiff",
+    "endpoint": "https://elevation.nationalmap.gov/arcgis/rest/services/3DEPElevation/ImageServer/exportImage"
+  },
+  "requestSize": [402, 402],
+  "outputSize": [402, 402],
+  "requestedExtent": {
+    "west": -121.6754665119957,
+    "south": 39.70783183614804,
+    "east": -121.53453348800431,
+    "north": 39.81616816385196
+  },
+  "returnedExtent": {
+    "west": -121.6754665119957,
+    "south": 39.70783183614804,
+    "east": -121.53453348800431,
+    "north": 39.81616816385196
+  },
+  "coverage": "160000/160000",
+  "minM": 122.64098358158091,
+  "maxM": 1010.1551513671405,
+  "centerElevationM": 566.5980834960938
+}
