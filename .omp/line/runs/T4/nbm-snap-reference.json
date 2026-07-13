@@ -1,0 +1,16 @@
+{
+  "model": "Open-Meteo ncep_nbm_conus",
+  "resolutionEvidence": "https://open-meteo.com/en/docs/gfs-api#data_sources",
+  "publishedResolutionKm": 2.5,
+  "sourceDomainMaximumLatitudeDegrees": 49.4,
+  "coordinateSerializationAllowanceDegrees": 0.0001,
+  "latitudeToleranceDegrees": 0.011328889687387711,
+  "longitudeToleranceDegrees": 0.017354662814646427,
+  "rationale": "A request may snap by at most half of one 2.5 km native NBM cell. Longitude uses the worst degrees-per-kilometre conversion at the northern 49.4-degree edge of the source domain. The additional 0.0001 degree covers serialized API-coordinate rounding. A full native-cell displacement is rejected.",
+  "coverageContract": "After ordered one-to-one snap validation, the returned south-first/west-first regular lattice must contain every simulation target cell center, including edge-nearest centers.",
+  "behavioralChecks": [
+    "latitude equality, one nanodegree inside, and one nanodegree outside",
+    "longitude equality, one nanodegree inside, and one nanodegree outside",
+    "regular within-tolerance lattice shifted inward past a target center is rejected"
+  ]
+}

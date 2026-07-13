@@ -82,6 +82,8 @@ vi.mock('../data/liveDeadFuelMoisture', () => ({
 }));
 
 import { getEngine, useSimStore } from '../../state/store';
+import { simEvents } from '../../state/events';
+import { FireRasterLayer } from '../../ui/fireLayer';
 
 async function settle(): Promise<void> {
   await Promise.resolve();
@@ -242,6 +244,64 @@ describe('generation-scoped all-provider readiness', () => {
     expect(useSimStore.getState()).toMatchObject({ engineStatus: 'error', running: false });
     queued.callback?.();
     expect(step).not.toHaveBeenCalled();
+  });
+
+  it('replays through one store-to-render full repaint and GPU upload', async () => {
+    const scheduled: FrameRequestCallback[] = [];
+    vi.stubGlobal('document', {
+      hidden: false,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    });
+    vi.stubGlobal('requestAnimationFrame', vi.fn((callback: FrameRequestCallback) => {
+      scheduled.push(callback);
+      return scheduled.length;
+    }));
+    const texImage2D = vi.fn();
+    const texSubImage2D = vi.fn();
+    const gl = {
+      TEXTURE_2D: 1,
+      UNPACK_ALIGNMENT: 2,
+      UNPACK_ROW_LENGTH: 3,
+      UNPACK_SKIP_ROWS: 4,
+      TEXTURE_MIN_FILTER: 5,
+      TEXTURE_MAG_FILTER: 6,
+      TEXTURE_WRAP_S: 7,
+      TEXTURE_WRAP_T: 8,
+      NEAREST: 9,
+      CLAMP_TO_EDGE: 10,
+      RGBA: 11,
+      UNSIGNED_BYTE: 12,
+      createTexture: () => ({}),
+      createBuffer: () => ({}),
+      bindTexture: vi.fn(),
+      texParameteri: vi.fn(),
+      texImage2D,
+      texSubImage2D,
+      pixelStorei: vi.fn(),
+    };
+    const layer = new FireRasterLayer(() => getEngine(), () => 'moisture', () => null, () => '1h');
+    layer.onAdd({ triggerRepaint: vi.fn() } as never, gl as never);
+    layer.setGrid(getEngine().grid);
+    scheduled.shift()!(0);
+    expect(layer.stats.fullUploads).toBe(1);
+    const invalidate = vi.spyOn(layer, 'invalidate');
+    const offGrid = simEvents.on('grid', () => layer.setGrid(getEngine().grid));
+    const offInvalidate = simEvents.on('invalidate', () => layer.invalidate());
+    try {
+      useSimStore.getState().replayMoistureSnapshot('m2-test-replay');
+      await getEngine().ready;
+      await settle();
+      expect(invalidate).toHaveBeenCalledOnce();
+      expect(scheduled).toHaveLength(1);
+      scheduled[0](16);
+      expect(layer.stats.fullUploads).toBe(2);
+      expect(texImage2D).toHaveBeenCalledOnce();
+      expect(texSubImage2D).toHaveBeenCalledOnce();
+    } finally {
+      offGrid();
+      offInvalidate();
+    }
   });
 
   it('does not allow elevation to be newly selected while blocked', async () => {

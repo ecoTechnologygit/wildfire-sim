@@ -1,0 +1,44 @@
+{
+  "capturedAtUtc": "2026-07-13T04:19:35.694Z",
+  "request": "https://thredds.northwestknowledge.net/thredds/ncss/agg_met_fm100_1979_CurrentYear_CONUS.nc?var=dead_fuel_moisture_100hr&north=39.82&south=39.68&east=-104.98&west=-105.12&time_start=2026-07-09T00%3A00%3A00.000Z&time_end=2026-07-11T00%3A00%3A00.000Z&accept=netcdf",
+  "httpStatus": 200,
+  "contentType": "application/x-netcdf",
+  "fixture": "src/engine/__tests__/fixtures/gridmet-ncss-denver-2026-07-09_11.cdf",
+  "sha256": "f4352543a8895f9f4c8eaf6bc18ba5295472786a0b1bc644cf64eba540e06779",
+  "byteLength": 3596,
+  "cdf": {
+    "magic": "CDF\\u0001",
+    "numrecs": 0,
+    "headerEnd": 3316,
+    "layoutContract": "All variables are fixed-size. The exact NCSS response has no unlimited dimension and numrecs is zero; production rejects any nonzero numrecs before parsing arrays.",
+    "dimensions": [
+      { "name": "day", "length": 3 },
+      { "name": "lat", "length": 4 },
+      { "name": "lon", "length": 4 }
+    ],
+    "variables": [
+      {
+        "name": "dead_fuel_moisture_100hr",
+        "dimensions": [0, 1, 2],
+        "cdfType": 5,
+        "cdfTypeName": "NC_FLOAT",
+        "size": 192,
+        "offset": 3316,
+        "packing": {
+          "_FillValue": { "cdfType": 3, "cdfTypeName": "NC_SHORT", "cardinality": 1, "value": 32767 },
+          "missing_value": { "cdfType": 3, "cdfTypeName": "NC_SHORT", "cardinality": 1, "value": 32767 },
+          "scale_factor": { "cdfType": 6, "cdfTypeName": "NC_DOUBLE", "cardinality": 1, "value": 0.1 },
+          "add_offset": { "cdfType": 6, "cdfTypeName": "NC_DOUBLE", "cardinality": 1, "value": 0 },
+          "_Unsigned": "true"
+        },
+        "units": "Percent",
+        "coordinates": "day lat lon ",
+        "coordinate_system": "WGS84,EPSG:4326"
+      },
+      { "name": "day", "dimensions": [0], "cdfType": 6, "size": 24, "offset": 3508, "units": "days since 1900-01-01 00:00:00", "values": [46210, 46211, 46212] },
+      { "name": "lat", "dimensions": [1], "cdfType": 6, "size": 32, "offset": 3532, "values": [39.81666666666667, 39.775000000000006, 39.73333333333334, 39.69166666666667] },
+      { "name": "lon", "dimensions": [2], "cdfType": 6, "size": 32, "offset": 3564, "values": [-105.09999996666667, -105.05833330000002, -105.01666663333334, -104.97499996666667] }
+    ]
+  },
+  "verification": "The checked-in exact bytes drive decodeGridMet and liveDeadFuelMoisture. The deterministic writer reproduces this fixed day/lat/lon layout and packing attribute types/cardinalities for mutation tests."
+}

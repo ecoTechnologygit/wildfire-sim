@@ -1,10 +1,10 @@
 # T4 handoff
-1. Nelson is pinned to FireLab NFDRS4 commit `c6368b0f317fff33ab5358b95078919fa25d5550`; do not replace it with an equilibrium/time-lag approximation.
-2. Independent expected values and the clang++ generation method are in `reference-vectors.json`; tolerance is `1e-9` percent dry mass.
-3. gridMET accepts only the validated CDF-1/CF/WGS84/int16/0.1/32767/daily contract and strict 0–40% values.
-4. Both sources require the authoritative lower-48 perimeter plus gridMET’s one-cell collar; four-corner sampling never extrapolates or renormalizes nodata.
-5. Manifest schema 2 is a runtime-validated reconstruction identity covering target/source geometry, requests, time rules, conditioning, hashes, and lengths.
-6. Live installs only after complete burnable coverage, freshness, and one successful IndexedDB manifest+blob transaction; every failure leaves arrays unchanged.
-7. Replay is explicit, current-age exempt, zero-fetch, and reconstructs byte-identical arrays from retained bytes after a fresh IndexedDB adapter.
-8. Status preserves known failure metadata and shows both times/ages/coverage; legend renders prepared provenance; synthetic moisture is test/calibration-only.
-9. Class/grid changes cause one full raster upload; ticks remain dirty-band/front-only, all nonburnables mask, and fire/burned state wins.
+1. The exact 2026-07-09..11 gridMET NCSS CDF-1 capture, SHA/request/layout, and `numrecs=0` proof are in `fixtures/gridmet-ncss-denver-2026-07-09_11.cdf` and `gridmet-ncss-layout.json`.
+2. NCSS output is fixed `day,lat,lon`: target `NC_FLOAT` packed codes; fill/missing are scalar `NC_SHORT`; scale/add-offset scalar `NC_DOUBLE`; changing a type/cardinality must fail.
+3. CONUS uses Census CB2024 nation 5m mainland at 0.005° maximum simplification error; the retained source/archive proof is `conus-domain-reference.json`; test the full collar rectangle, not only corners.
+4. NBM tolerance is half its documented 2.5 km cell plus 0.0001° serialization (`0.011328889687387711°` lat, `0.017354662814646427°` lon at 49.4°N); see `nbm-snap-reference.json`.
+5. `GridMetFreshnessError` carries the latest grid/day/age so staged coverage/provenance survives natural newest-day stale failure; it must still throw before persistence/install.
+6. Burnable holes must name `1-hour ... Nelson`, `10-hour ... Nelson`, or `100-hour gridMET`; never restore the generic three-class error.
+7. Snapshot IDs are canonical time plus grid/NBM hash prefixes; all three components are runtime checked before replay.
+8. Actual IndexedDB deletion tests inspect keys: a shared delete retains both blobs and the final delete leaves zero payload keys; quota abort remains atomic.
+9. Replay preserves geometry and emits no eager `grid`; `wireReady` supplies its sole full raster invalidate/upload, while ordinary ticks remain band-only.

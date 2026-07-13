@@ -31,17 +31,100 @@ function exact(value: unknown, expected: unknown, label: string): void { if (val
 function bbox(value: unknown, label: string): BBox { const item = record(value, label); const west = finite(item.west, `${label}.west`); const east = finite(item.east, `${label}.east`); const south = finite(item.south, `${label}.south`); const north = finite(item.north, `${label}.north`); if (west >= east || south >= north || west < -180 || east > 180 || south < -90 || north > 90) throw new SnapshotUnavailableError(`${label} bounds are invalid`); return { west, east, south, north }; }
 function lattice(value: unknown, label: string): SourceLatticeIdentity { const item = record(value, label); const rows = finite(item.rows, `${label}.rows`); const cols = finite(item.cols, `${label}.cols`); if (!Number.isSafeInteger(rows) || rows < 2 || !Number.isSafeInteger(cols) || cols < 2) throw new SnapshotUnavailableError(`${label} dimensions are invalid`); exact(item.rowOrientation, 'south-to-north', `${label}.rowOrientation`); exact(item.regular, true, `${label}.regular`); return { rows, cols, bbox: bbox(item.bbox, `${label}.bbox`), rowOrientation: 'south-to-north', regular: true }; }
 function payload(value: unknown, label: string): PayloadIdentity { const item = record(value, label); if (typeof item.requestUrl !== 'string' || !/^https:\/\//.test(item.requestUrl)) throw new SnapshotUnavailableError(`${label}.requestUrl is malformed`); if (typeof item.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(item.sha256)) throw new SnapshotUnavailableError(`${label}.sha256 is malformed`); const byteLength = finite(item.byteLength, `${label}.byteLength`); if (!Number.isSafeInteger(byteLength) || byteLength <= 0) throw new SnapshotUnavailableError(`${label}.byteLength is malformed`); return { requestUrl: item.requestUrl, sha256: item.sha256, byteLength }; }
+export function canonicalMoistureSnapshotId(requestedTimeMs: number, gridMetSha256: string, openMeteoSha256: string): string {
+  if (!Number.isSafeInteger(requestedTimeMs) || requestedTimeMs % 3_600_000 !== 0 || !/^[a-f0-9]{64}$/.test(gridMetSha256) || !/^[a-f0-9]{64}$/.test(openMeteoSha256)) throw new SnapshotUnavailableError('canonical snapshot identity inputs are malformed');
+  return `m2-${new Date(requestedTimeMs).toISOString()}-${gridMetSha256.slice(0, 12)}-${openMeteoSha256.slice(0, 12)}`;
+}
 
 /** Runtime validation for untrusted IndexedDB values; no TypeScript cast is trusted. */
 export function parseMoistureManifest(value: unknown): MoistureManifest {
-  const item = record(value, 'manifest'); exact(item.schemaVersion, MOISTURE_SCHEMA_VERSION, 'schemaVersion'); if (typeof item.id !== 'string' || !/^m2-[A-Za-z0-9:.+-]+-[a-f0-9]{12}-[a-f0-9]{12}$/.test(item.id)) throw new SnapshotUnavailableError('manifest id is malformed');
-  const requestedTimeMs = finite(item.requestedTimeMs, 'requestedTimeMs'); const nbmValidHourMs = finite(item.nbmValidHourMs, 'nbmValidHourMs'); const gridMetValidDayMs = finite(item.gridMetValidDayMs, 'gridMetValidDayMs'); const createdMs = finite(item.createdMs, 'createdMs');
-  if (![requestedTimeMs, nbmValidHourMs].every((time) => Number.isSafeInteger(time) && time % 3600000 === 0) || requestedTimeMs !== nbmValidHourMs || !Number.isSafeInteger(gridMetValidDayMs) || gridMetValidDayMs % 86400000 !== 0 || !Number.isSafeInteger(createdMs)) throw new SnapshotUnavailableError('manifest source times are incompatible');
-  if (typeof item.nelsonVersion !== 'string' || !item.nelsonVersion) throw new SnapshotUnavailableError('nelsonVersion is malformed'); const geometryValue = record(item.geometry, 'geometry'); const rows = finite(geometryValue.rows, 'geometry.rows'); const cols = finite(geometryValue.cols, 'geometry.cols'); const cellSizeM = finite(geometryValue.cellSizeM, 'geometry.cellSizeM'); if (!Number.isSafeInteger(rows) || rows < 1 || !Number.isSafeInteger(cols) || cols < 1 || cellSizeM <= 0) throw new SnapshotUnavailableError('geometry dimensions are invalid'); exact(geometryValue.crs, 'EPSG:4326', 'geometry.crs'); exact(geometryValue.rowOrientation, 'north-to-south', 'geometry.rowOrientation'); exact(geometryValue.cellRegistration, 'simulation-cell-center', 'geometry.cellRegistration'); exact(geometryValue.sampling, 'bilinear-four-source-centers/all-corners/no-extrapolation', 'geometry.sampling');
-  const geometry: MoistureGeometry = { rows, cols, cellSizeM, bbox: bbox(geometryValue.bbox, 'geometry.bbox'), crs: 'EPSG:4326', rowOrientation: 'north-to-south', cellRegistration: 'simulation-cell-center', sampling: 'bilinear-four-source-centers/all-corners/no-extrapolation' };
-  const source = record(item.reconstruction, 'reconstruction'); exact(source.gridMetVariable, 'dead_fuel_moisture_100hr', 'reconstruction.gridMetVariable'); exact(source.gridMetFormat, 'CDF-1', 'reconstruction.gridMetFormat'); exact(source.gridMetScaleFactor, 0.1, 'reconstruction.gridMetScaleFactor'); exact(source.gridMetFillValue, 32767, 'reconstruction.gridMetFillValue'); exact(source.collarCells, 1, 'reconstruction.collarCells'); exact(source.gridMetCadenceMs, 86400000, 'reconstruction.gridMetCadenceMs'); exact(source.gridMetMaximumHoldMs, 172800000, 'reconstruction.gridMetMaximumHoldMs'); exact(source.gridMetTemporal, 'exact-or-linear-utc-bracket-newest-hold', 'reconstruction.gridMetTemporal'); exact(source.nbmModel, 'ncep_nbm_conus', 'reconstruction.nbmModel'); exact(source.nbmTimelineHours, 73, 'reconstruction.nbmTimelineHours'); exact(source.conditioningLookbackHours, 72, 'reconstruction.conditioningLookbackHours'); exact(source.conditioningStepMs, 3600000, 'reconstruction.conditioningStepMs'); exact(source.initialization, 'first-hour-nfdrs4-equilibrium', 'reconstruction.initialization');
-  const gridMetCellDegrees = finite(source.gridMetCellDegrees, 'reconstruction.gridMetCellDegrees'); if (gridMetCellDegrees !== 1 / 24) throw new SnapshotUnavailableError('reconstruction.gridMetCellDegrees is incompatible'); const variables = source.nbmVariables; if (!Array.isArray(variables) || variables.length !== 4 || variables.join(',') !== 'temperature_2m,relative_humidity_2m,precipitation,shortwave_radiation') throw new SnapshotUnavailableError('reconstruction.nbmVariables is incompatible');
-  return { schemaVersion: 2, id: item.id, requestedTimeMs, nbmValidHourMs, gridMetValidDayMs, gridMet: payload(item.gridMet, 'gridMet'), openMeteo: payload(item.openMeteo, 'openMeteo'), nelsonVersion: item.nelsonVersion, geometry, createdMs, reconstruction: { gridMetVariable: 'dead_fuel_moisture_100hr', gridMetFormat: 'CDF-1', gridMetScaleFactor: 0.1, gridMetFillValue: 32767, gridMetCellDegrees, collarCells: 1, gridMetCadenceMs: 86400000, gridMetMaximumHoldMs: 172800000, gridMetTemporal: 'exact-or-linear-utc-bracket-newest-hold', nbmModel: 'ncep_nbm_conus', nbmVariables: ['temperature_2m', 'relative_humidity_2m', 'precipitation', 'shortwave_radiation'], nbmTimelineHours: 73, conditioningLookbackHours: 72, conditioningStepMs: 3600000, initialization: 'first-hour-nfdrs4-equilibrium', nbmRequestedLattice: lattice(source.nbmRequestedLattice, 'reconstruction.nbmRequestedLattice'), nbmReturnedLattice: lattice(source.nbmReturnedLattice, 'reconstruction.nbmReturnedLattice'), gridMetDecodedLattice: lattice(source.gridMetDecodedLattice, 'reconstruction.gridMetDecodedLattice') } };
+  const item = record(value, 'manifest');
+  exact(item.schemaVersion, MOISTURE_SCHEMA_VERSION, 'schemaVersion');
+  if (typeof item.id !== 'string' || !/^m2-[A-Za-z0-9:.+-]+-[a-f0-9]{12}-[a-f0-9]{12}$/.test(item.id)) throw new SnapshotUnavailableError('manifest id is malformed');
+  const requestedTimeMs = finite(item.requestedTimeMs, 'requestedTimeMs');
+  const nbmValidHourMs = finite(item.nbmValidHourMs, 'nbmValidHourMs');
+  const gridMetValidDayMs = finite(item.gridMetValidDayMs, 'gridMetValidDayMs');
+  const createdMs = finite(item.createdMs, 'createdMs');
+  if (![requestedTimeMs, nbmValidHourMs].every((time) => Number.isSafeInteger(time) && time % 3_600_000 === 0)
+    || requestedTimeMs !== nbmValidHourMs
+    || !Number.isSafeInteger(gridMetValidDayMs)
+    || gridMetValidDayMs % 86_400_000 !== 0
+    || !Number.isSafeInteger(createdMs)) throw new SnapshotUnavailableError('manifest source times are incompatible');
+  const gridMet = payload(item.gridMet, 'gridMet');
+  const openMeteo = payload(item.openMeteo, 'openMeteo');
+  if (item.id !== canonicalMoistureSnapshotId(requestedTimeMs, gridMet.sha256, openMeteo.sha256)) throw new SnapshotUnavailableError('manifest id is not the canonical time/payload identity');
+  if (typeof item.nelsonVersion !== 'string' || !item.nelsonVersion) throw new SnapshotUnavailableError('nelsonVersion is malformed');
+
+  const geometryValue = record(item.geometry, 'geometry');
+  const rows = finite(geometryValue.rows, 'geometry.rows');
+  const cols = finite(geometryValue.cols, 'geometry.cols');
+  const cellSizeM = finite(geometryValue.cellSizeM, 'geometry.cellSizeM');
+  if (!Number.isSafeInteger(rows) || rows < 1 || !Number.isSafeInteger(cols) || cols < 1 || cellSizeM <= 0) throw new SnapshotUnavailableError('geometry dimensions are invalid');
+  exact(geometryValue.crs, 'EPSG:4326', 'geometry.crs');
+  exact(geometryValue.rowOrientation, 'north-to-south', 'geometry.rowOrientation');
+  exact(geometryValue.cellRegistration, 'simulation-cell-center', 'geometry.cellRegistration');
+  exact(geometryValue.sampling, 'bilinear-four-source-centers/all-corners/no-extrapolation', 'geometry.sampling');
+  const geometry: MoistureGeometry = {
+    rows,
+    cols,
+    cellSizeM,
+    bbox: bbox(geometryValue.bbox, 'geometry.bbox'),
+    crs: 'EPSG:4326',
+    rowOrientation: 'north-to-south',
+    cellRegistration: 'simulation-cell-center',
+    sampling: 'bilinear-four-source-centers/all-corners/no-extrapolation',
+  };
+
+  const source = record(item.reconstruction, 'reconstruction');
+  exact(source.gridMetVariable, 'dead_fuel_moisture_100hr', 'reconstruction.gridMetVariable');
+  exact(source.gridMetFormat, 'CDF-1', 'reconstruction.gridMetFormat');
+  exact(source.gridMetScaleFactor, 0.1, 'reconstruction.gridMetScaleFactor');
+  exact(source.gridMetFillValue, 32767, 'reconstruction.gridMetFillValue');
+  exact(source.collarCells, 1, 'reconstruction.collarCells');
+  exact(source.gridMetCadenceMs, 86_400_000, 'reconstruction.gridMetCadenceMs');
+  exact(source.gridMetMaximumHoldMs, 172_800_000, 'reconstruction.gridMetMaximumHoldMs');
+  exact(source.gridMetTemporal, 'exact-or-linear-utc-bracket-newest-hold', 'reconstruction.gridMetTemporal');
+  exact(source.nbmModel, 'ncep_nbm_conus', 'reconstruction.nbmModel');
+  exact(source.nbmTimelineHours, 73, 'reconstruction.nbmTimelineHours');
+  exact(source.conditioningLookbackHours, 72, 'reconstruction.conditioningLookbackHours');
+  exact(source.conditioningStepMs, 3_600_000, 'reconstruction.conditioningStepMs');
+  exact(source.initialization, 'first-hour-nfdrs4-equilibrium', 'reconstruction.initialization');
+  const gridMetCellDegrees = finite(source.gridMetCellDegrees, 'reconstruction.gridMetCellDegrees');
+  if (gridMetCellDegrees !== 1 / 24) throw new SnapshotUnavailableError('reconstruction.gridMetCellDegrees is incompatible');
+  const variables = source.nbmVariables;
+  if (!Array.isArray(variables) || variables.length !== 4 || variables.join(',') !== 'temperature_2m,relative_humidity_2m,precipitation,shortwave_radiation') throw new SnapshotUnavailableError('reconstruction.nbmVariables is incompatible');
+  return {
+    schemaVersion: 2,
+    id: item.id,
+    requestedTimeMs,
+    nbmValidHourMs,
+    gridMetValidDayMs,
+    gridMet,
+    openMeteo,
+    nelsonVersion: item.nelsonVersion,
+    geometry,
+    createdMs,
+    reconstruction: {
+      gridMetVariable: 'dead_fuel_moisture_100hr',
+      gridMetFormat: 'CDF-1',
+      gridMetScaleFactor: 0.1,
+      gridMetFillValue: 32767,
+      gridMetCellDegrees,
+      collarCells: 1,
+      gridMetCadenceMs: 86_400_000,
+      gridMetMaximumHoldMs: 172_800_000,
+      gridMetTemporal: 'exact-or-linear-utc-bracket-newest-hold',
+      nbmModel: 'ncep_nbm_conus',
+      nbmVariables: ['temperature_2m', 'relative_humidity_2m', 'precipitation', 'shortwave_radiation'],
+      nbmTimelineHours: 73,
+      conditioningLookbackHours: 72,
+      conditioningStepMs: 3_600_000,
+      initialization: 'first-hour-nfdrs4-equilibrium',
+      nbmRequestedLattice: lattice(source.nbmRequestedLattice, 'reconstruction.nbmRequestedLattice'),
+      nbmReturnedLattice: lattice(source.nbmReturnedLattice, 'reconstruction.nbmReturnedLattice'),
+      gridMetDecodedLattice: lattice(source.gridMetDecodedLattice, 'reconstruction.gridMetDecodedLattice'),
+    },
+  };
 }
 
 export async function sha256(bytes: ArrayBuffer): Promise<string> { const digest = await crypto.subtle.digest('SHA-256', bytes); return Array.from(new Uint8Array(digest), (value) => value.toString(16).padStart(2, '0')).join(''); }

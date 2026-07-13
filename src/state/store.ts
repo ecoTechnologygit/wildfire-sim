@@ -258,7 +258,10 @@ export const useSimStore = create<SimStore>()((set, get) => {
       elevationScale: null,
       minutesPerTick: engine.tuning.minutesPerTick,
     });
-    simEvents.emit('grid');
+    // Replay preserves target geometry, so defer its sole full repaint until
+    // retained moisture has been reconstructed. Emitting grid here would upload
+    // an intermediate empty raster and wireReady would upload it again.
+    if (!replayId) simEvents.emit('grid');
     wireReady(engine, token);
   };
 

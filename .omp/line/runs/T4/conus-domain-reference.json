@@ -1,0 +1,22 @@
+{
+  "sourceAgency": "United States Census Bureau",
+  "product": "2024 Cartographic Boundary national 1:5,000,000 shapefile",
+  "sourceUrl": "https://www2.census.gov/geo/tiger/GENZ2024/shp/cb_2024_us_nation_5m.zip",
+  "retainedSourceArchive": ".omp/line/runs/T4/cb_2024_us_nation_5m.zip",
+  "sourceArchiveSha256": "c10b5b688467089a6a5bd048e7fcade1e63e314de1bb4d54a8827758d663a62d",
+  "sourceRingPoints": 18194,
+  "selectedComponent": "mainland ring containing -105,39; Alaska, Hawaii, islands, Canada, Mexico, and ocean excluded",
+  "generalization": {
+    "algorithm": "Douglas-Peucker",
+    "maximumPerpendicularToleranceDegrees": 0.005,
+    "maximumLatitudeErrorKm": 0.5566,
+    "encodedPrecisionDegrees": 0.00001,
+    "retainedPoints": 6033
+  },
+  "resolutionRationale": "The maximum simplification error is under 0.56 km, over eight times finer than a 1/24-degree gridMET source cell (about 4 km). The one-cell collar is evaluated against this same boundary, so a bbox cannot pass on a coarse straight coastal or international segment.",
+  "implementation": "src/engine/data/conusSourceDomain.ts",
+  "behavioralChecks": [
+    "immediate inside/outside pairs at Pacific, Gulf, Atlantic, Canadian, and Mexican boundaries",
+    "coastal and Canadian bboxes whose four simulation corners are inside but whose one-cell collar crosses the boundary"
+  ]
+}

@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { sampleBilinear } from '../data/bilinear';
-import { assertConus, buildGridMetUrl, decodeGridMet, GRIDMET_FRESH_MS, selectGridMetAt, type GridMetDecoded } from '../data/gridmet';
+import { assertConus, buildGridMetUrl, decodeGridMet, GRIDMET_FRESH_MS, insideConusSourceDomain, selectGridMetAt, type GridMetDecoded } from '../data/gridmet';
 import { conditionNelson72, equilibriumMoisturePct, NELSON_IMPLEMENTATION, type NelsonWeatherHour } from '../data/nelson';
-import { buildNbmRequest, decodeNbmBytes, latestCompleteUtcHour } from '../data/openMeteoMoisture';
-import { geometryMatches, MemoryMoistureSnapshotStore, MOISTURE_SCHEMA_VERSION, parseMoistureManifest, sha256, type MoistureManifest, type SourceLatticeIdentity } from '../data/moistureStorage';
-import { gridMetFixture, nbmFixture } from './moistureFixtures';
+import { buildNbmRequest, decodeNbmBytes, latestCompleteUtcHour, NBM_LAT_SNAP_TOLERANCE_DEGREES, NBM_LON_SNAP_TOLERANCE_DEGREES } from '../data/openMeteoMoisture';
+import { canonicalMoistureSnapshotId, geometryMatches, MemoryMoistureSnapshotStore, MOISTURE_SCHEMA_VERSION, parseMoistureManifest, sha256, type MoistureManifest, type SourceLatticeIdentity } from '../data/moistureStorage';
+import { capturedGridMetNcssFixture, gridMetFixture, nbmFixture } from './moistureFixtures';
 const HOUR = 3_600_000; const DAY = 24 * HOUR; const BASE = Date.UTC(2026, 5, 1);
 
 describe('gridMET CDF-1, temporal, spatial, and geography contracts', () => {
@@ -14,12 +14,39 @@ describe('gridMET CDF-1, temporal, spatial, and geography contracts', () => {
     for (const [longitude, latitude] of [[-2.000001, 11], [0.000001, 11], [-1, 9.999999], [-1, 12.000001]]) expect(() => sampleBilinear(spatial, longitude, latitude)).toThrow(/extrapolation/);
     for (let missing = 0; missing < 4; missing++) { const values = new Float32Array(spatial.values); values[missing] = NaN; expect(() => sampleBilinear({ ...spatial, values }, -1, 11)).toThrow(/four valid/); }
   });
-  it('validates complete CDF structure, metadata, axes, cadence, orientation, packing, and strict values', () => {
-    const decoded = decodeGridMet(gridMetFixture()); expect(decoded.days).toEqual([BASE, BASE + DAY]); expect([...decoded.grids[0].values]).toEqual([30, 40, 10, 20]);
-    const bounded = decodeGridMet(gridMetFixture({ packed: [-1, 0, 400, 401, 0, 0, 0, 0] })); expect(bounded.grids[0].values[0]).toBe(40); expect(bounded.grids[0].values[1]).toBeNaN(); expect(bounded.grids[0].values[2]).toBeNaN(); expect(bounded.grids[0].values[3]).toBe(0);
+  it('decodes the captured fixed-layout NCSS response and rejects malformed extents, axes, records, and packing before raster reads', () => {
+    const captured = decodeGridMet(capturedGridMetNcssFixture());
+    expect(captured.days).toEqual([Date.UTC(2026, 6, 9), Date.UTC(2026, 6, 10), Date.UTC(2026, 6, 11)]);
+    expect(captured.grids[0]).toMatchObject({ rows: 4, cols: 4, west: -105.09999996666667, east: -104.97499996666667, south: 39.69166666666667, north: 39.81666666666667 });
+    expect([...captured.grids[0].values].map((value) => Math.round(value * 10) / 10)).toEqual([5.2, 5, 4.8, 4.6, 5.2, 5.4, 5.2, 4.9, 5, 5.2, 5.1, 4.9, 5.1, 5.1, 5.1, 5.3]);
+
+    const decoded = decodeGridMet(gridMetFixture());
+    expect(decoded.days).toEqual([BASE, BASE + DAY]);
+    expect([...decoded.grids[0].values]).toEqual([30, 40, 10, 20]);
+    const bounded = decodeGridMet(gridMetFixture({ packed: [-1, 0, 400, 401, 0, 0, 0, 0] }));
+    expect(bounded.grids[0].values[0]).toBe(40);
+    expect(bounded.grids[0].values[1]).toBeNaN();
+    expect(bounded.grids[0].values[2]).toBeNaN();
+    expect(bounded.grids[0].values[3]).toBe(0);
+
+    expect(() => decodeGridMet(gridMetFixture({ overlapTargetWith: 'lat' }))).toThrow(/extents overlap/);
+    expect(() => decodeGridMet(gridMetFixture({ numRecords: 1 }))).toThrow(/numrecs=0/);
+    for (const bytes of [
+      gridMetFixture({ lat: [91, 90.97] }),
+      gridMetFixture({ lon: [181, 181.03] }),
+    ]) expect(() => decodeGridMet(bytes)).toThrow(/WGS84 geographic bounds/);
+    for (const bytes of [
+      gridMetFixture({ fillValueType: 5 }),
+      gridMetFixture({ missingValueType: 4 }),
+      gridMetFixture({ scaleFactorType: 5 }),
+      gridMetFixture({ fillValueCardinality: 2 }),
+      gridMetFixture({ missingValueCardinality: 2 }),
+      gridMetFixture({ scaleFactorCardinality: 2 }),
+    ]) expect(() => decodeGridMet(bytes)).toThrow(/type\/cardinality|packing/);
+
     const invalidFixtures = [
       gridMetFixture({ omitAttribute: 'scale_factor' }), gridMetFixture({ omitAttribute: '_FillValue' }), gridMetFixture({ omitAttribute: 'missing_value' }), gridMetFixture({ omitAttribute: 'coordinates' }), gridMetFixture({ omitAttribute: 'grid_mapping' }), gridMetFixture({ omitAttribute: 'standard_name' }), gridMetFixture({ omitAttribute: 'axis' }),
-      gridMetFixture({ overrideText: { 'fuel.units': 'fraction' } }), gridMetFixture({ overrideText: { 'lat.units': 'degrees_east' } }), gridMetFixture({ overrideText: { 'crs.epsg_code': 'EPSG:3857' } }), gridMetFixture({ targetType: 5 }), gridMetFixture({ lat: [39, 39] }), gridMetFixture({ lon: [-121.02, -121, -120.95], dimensions: [2, 2, 3], packed: Array(12).fill(100) }), gridMetFixture({ hours: [0, 48] }), gridMetFixture({ hours: [24, 0] }), gridMetFixture({ truncate: 300 }),
+      gridMetFixture({ overrideText: { 'fuel.units': 'fraction' } }), gridMetFixture({ overrideText: { 'lat.units': 'degrees_east' } }), gridMetFixture({ overrideText: { 'global.coordinate_system': 'EPSG:3857' } }), gridMetFixture({ targetType: 3 }), gridMetFixture({ lat: [39, 39] }), gridMetFixture({ lon: [-121.02, -121, -120.95], dimensions: [2, 2, 3], packed: Array(12).fill(100) }), gridMetFixture({ days: [0, 2] }), gridMetFixture({ days: [1, 0] }), gridMetFixture({ truncate: 300 }),
       gridMetFixture({ scaleFactor: 0.2 }), gridMetFixture({ fillValue: 123 }), gridMetFixture({ missingValue: 123 }), gridMetFixture({ targetDimensions: [0, 1, 9] }), gridMetFixture({ targetDimensions: [0, 2, 1] }), gridMetFixture({ targetSizeDelta: 4 }), gridMetFixture({ targetOffsetDelta: 1 }), gridMetFixture({ lat: [NaN, 39] }), gridMetFixture({ lat: [39.03, 39.01, 38.98], dimensions: [2, 3, 2], packed: Array(12).fill(100) }),
     ];
     invalidFixtures.forEach((bytes) => expect(() => decodeGridMet(bytes)).toThrow());
@@ -31,28 +58,75 @@ describe('gridMET CDF-1, temporal, spatial, and geography contracts', () => {
     expect(selectGridMetAt(decoded, BASE + 2 * DAY + GRIDMET_FRESH_MS, BASE + 4 * DAY).validDayMs).toBe(BASE + 2 * DAY); expect(() => selectGridMetAt(decoded, BASE + 2 * DAY + GRIDMET_FRESH_MS + 1)).toThrow(/48 hours/); expect(() => selectGridMetAt(decoded, BASE - 1)).toThrow(/precedes/);
     expect(() => selectGridMetAt({ days: [BASE, BASE + 2 * DAY], grids: grids.slice(0, 2) }, BASE + DAY)).toThrow(/gapped/);
   });
-  it('uses the exact NCSS identity/collar and rejects ocean, Canada, Mexico, and invalid collar geography clearly', () => {
-    const url = new URL(buildGridMetUrl({ west: -105.1, east: -105, south: 39.7, north: 39.8 }, BASE, BASE + DAY)); expect(url.searchParams.get('var')).toBe('dead_fuel_moisture_100hr'); expect(url.searchParams.get('accept')).toBe('netcdf'); expect(Number(url.searchParams.get('west'))).toBeCloseTo(-105.1 - 1 / 24);
+  it('uses the exact NCSS identity and authoritative Census boundary with a one-cell collar', () => {
+    const url = new URL(buildGridMetUrl({ west: -105.1, east: -105, south: 39.7, north: 39.8 }, BASE, BASE + DAY));
+    expect(url.searchParams.get('var')).toBe('dead_fuel_moisture_100hr');
+    expect(url.searchParams.get('accept')).toBe('netcdf');
+    expect(Number(url.searchParams.get('west'))).toBeCloseTo(-105.1 - 1 / 24);
     expect(() => assertConus({ west: -105.1, east: -105, south: 39.7, north: 39.8 })).not.toThrow();
-    for (const unsupported of [{ west: -130, east: -129, south: 39, north: 40 }, { west: -123.1, east: -123, south: 49, north: 49.1 }, { west: -106, east: -105.9, south: 30, north: 30.1 }, { west: -80, east: -79.9, south: 23.9, north: 24 }]) expect(() => assertConus(unsupported)).toThrow(/UNSUPPORTED GEOGRAPHY/);
+
+    const immediateBoundaries = [
+      { name: 'Pacific', inside: [-123.2084, 38.5], outside: [-123.2284, 38.5] },
+      { name: 'Gulf', inside: [-95.2333, 29], outside: [-95.2133, 29] },
+      { name: 'Atlantic', inside: [-75.0609, 38.5], outside: [-75.0409, 38.5] },
+      { name: 'Canada', inside: [-110, 48.99], outside: [-110, 49.01] },
+      { name: 'Mexico', inside: [-109, 31.34], outside: [-109, 31.32] },
+    ] as const;
+    for (const boundary of immediateBoundaries) {
+      expect(insideConusSourceDomain(boundary.inside[0], boundary.inside[1]), `${boundary.name} immediate inside`).toBe(true);
+      expect(insideConusSourceDomain(boundary.outside[0], boundary.outside[1]), `${boundary.name} immediate outside`).toBe(false);
+    }
+    const collarCrossings = [
+      { west: -123.198, east: -123.19, south: 38.497, north: 38.503 },
+      { west: -110.01, east: -109.99, south: 48.97, north: 48.98 },
+      { west: -95.245, east: -95.235, south: 28.997, north: 29.003 },
+    ];
+    for (const bbox of collarCrossings) {
+      expect([[bbox.west, bbox.south], [bbox.west, bbox.north], [bbox.east, bbox.south], [bbox.east, bbox.north]].every(([longitude, latitude]) => insideConusSourceDomain(longitude, latitude))).toBe(true);
+      expect(() => assertConus(bbox)).toThrow(/UNSUPPORTED GEOGRAPHY/);
+    }
   });
 });
 
 describe('Open-Meteo NCEP NBM exact-byte contract', () => {
   const bbox = { west: -105.01, east: -105, south: 39.7, north: 39.71 }; const valid = Date.UTC(2026, 5, 4, 12);
   it('requires a finite aligned hour and named live-only model/variables/UTC timeline', () => { const request = buildNbmRequest(bbox, valid); const url = new URL(request.url); expect(url.searchParams.get('models')).toBe('ncep_nbm_conus'); expect(url.searchParams.get('timezone')).toBe('UTC'); expect(url.searchParams.get('hourly')).toBe('temperature_2m,relative_humidity_2m,precipitation,shortwave_radiation'); expect(request.startHourMs).toBe(valid - 72 * HOUR); expect(latestCompleteUtcHour(valid + HOUR - 1)).toBe(valid - HOUR); for (const time of [NaN, Infinity, valid + 1]) expect(() => buildNbmRequest(bbox, time)).toThrow(/complete UTC hour/); expect(() => buildNbmRequest({ west: -140, east: -139, south: 40, north: 41 }, valid)).toThrow(/UNSUPPORTED/); });
-  it('validates exact first/last hours, one-to-one ordered returned lattice, units, values, and every boundary', () => {
-    const request = buildNbmRequest(bbox, valid); const decoded = decodeNbmBytes(nbmFixture(request), request); expect(decoded.timesMs[0]).toBe(valid - 72 * HOUR); expect(decoded.timesMs[72]).toBe(valid); expect(decoded.lattice.bbox).toEqual(request.lattice.bbox);
+  it('validates the half-NBM-cell snap boundary, target coverage, timeline, units, and physical ranges', () => {
+    const request = buildNbmRequest(bbox, valid);
+    const decoded = decodeNbmBytes(nbmFixture(request), request);
+    expect(decoded.timesMs[0]).toBe(valid - 72 * HOUR);
+    expect(decoded.timesMs[72]).toBe(valid);
+    expect(decoded.lattice.bbox).toEqual(request.lattice.bbox);
+    const shifted = (latitude: number, longitude: number) => nbmFixture(request, { mutate: (members) => {
+      for (const member of members) {
+        member.latitude += latitude;
+        member.longitude += longitude;
+      }
+    } });
+    for (const [latitude, longitude] of [
+      [NBM_LAT_SNAP_TOLERANCE_DEGREES, 0],
+      [NBM_LAT_SNAP_TOLERANCE_DEGREES - 1e-9, 0],
+      [0, NBM_LON_SNAP_TOLERANCE_DEGREES],
+      [0, NBM_LON_SNAP_TOLERANCE_DEGREES - 1e-9],
+    ]) expect(() => decodeNbmBytes(shifted(latitude, longitude), request)).not.toThrow();
+    expect(() => decodeNbmBytes(shifted(NBM_LAT_SNAP_TOLERANCE_DEGREES + 1e-9, 0), request)).toThrow(/snapping envelope/);
+    expect(() => decodeNbmBytes(shifted(0, NBM_LON_SNAP_TOLERANCE_DEGREES + 1e-9), request)).toThrow(/snapping envelope/);
+
+    const targetRequest = buildNbmRequest(bbox, valid, { rows: 2, cols: 2 });
+    const inward = nbmFixture(targetRequest, { mutate: (members) => { for (const member of members) member.latitude += 0.003; } });
+    expect(() => decodeNbmBytes(inward, targetRequest)).toThrow(/cover target cell center/);
+    expect(() => decodeNbmBytes(nbmFixture(targetRequest), targetRequest)).not.toThrow();
+
     const malformed = [
       nbmFixture(request, { mutate: (members) => { members[0].latitude = members.at(-1)!.latitude; members[0].longitude = members.at(-1)!.longitude; } }),
       nbmFixture(request, { mutate: (members) => { [members[0].longitude, members[1].longitude] = [members[1].longitude, members[0].longitude]; } }),
-      nbmFixture(request, { mutate: (members) => { members[0].latitude += 1; } }),
       nbmFixture(request, { mutate: (members) => { members[0].hourly.time[0] = 'invalid'; } }),
       nbmFixture(request, { mutate: (members) => { members[0].hourly.time[1] = members[0].hourly.time[0]; } }),
       nbmFixture(request, { mutate: (members) => { members[0].hourly.time.pop(); } }),
       ...(['temperature_2m', 'relative_humidity_2m', 'precipitation', 'shortwave_radiation'] as const).map((variable) => nbmFixture(request, { mutate: (members) => { members[0].hourly_units[variable] = 'bad'; } })),
       nbmFixture(request, { mutate: (members) => { members[0].hourly.temperature_2m[0] = null; } }),
-    ]; malformed.forEach((bytes, index) => expect(() => decodeNbmBytes(bytes, request), `malformed NBM case ${index}`).toThrow());
+    ];
+    malformed.forEach((bytes, index) => expect(() => decodeNbmBytes(bytes, request), `malformed NBM case ${index}`).toThrow());
     for (const weather of [{ temperature: -60, humidity: 0.1, precipitation: 0, radiation: 0 }, { temperature: 60, humidity: 100, precipitation: 300, radiation: 1400 }]) expect(() => decodeNbmBytes(nbmFixture(request, { weather }), request)).not.toThrow();
     for (const weather of [{ temperature: -60.001, humidity: 50, precipitation: 0, radiation: 0 }, { temperature: 60.001, humidity: 50, precipitation: 0, radiation: 0 }, { temperature: 20, humidity: 0, precipitation: 0, radiation: 0 }, { temperature: 20, humidity: 50, precipitation: -0.001, radiation: 0 }, { temperature: 20, humidity: 50, precipitation: 0, radiation: 1400.001 }]) expect(() => decodeNbmBytes(nbmFixture(request, { weather }), request)).toThrow(/outside accepted ranges/);
   });
@@ -77,7 +151,46 @@ const lattice: SourceLatticeIdentity = { rows: 3, cols: 3, bbox: { west: -105.01
 async function manifest(id: string, gridBytes: ArrayBuffer, nbmBytes: ArrayBuffer): Promise<MoistureManifest> { return { schemaVersion: MOISTURE_SCHEMA_VERSION, id, requestedTimeMs: BASE, nbmValidHourMs: BASE, gridMetValidDayMs: BASE, gridMet: { requestUrl: 'https://grid.test/request', sha256: await sha256(gridBytes), byteLength: gridBytes.byteLength }, openMeteo: { requestUrl: 'https://nbm.test/request', sha256: await sha256(nbmBytes), byteLength: nbmBytes.byteLength }, nelsonVersion: NELSON_IMPLEMENTATION, geometry: { rows: 2, cols: 2, cellSizeM: 30, bbox: { west: -105.01, east: -105, south: 39.7, north: 39.71 }, crs: 'EPSG:4326', rowOrientation: 'north-to-south', cellRegistration: 'simulation-cell-center', sampling: 'bilinear-four-source-centers/all-corners/no-extrapolation' }, createdMs: BASE, reconstruction: { gridMetVariable: 'dead_fuel_moisture_100hr', gridMetFormat: 'CDF-1', gridMetScaleFactor: 0.1, gridMetFillValue: 32767, gridMetCellDegrees: 1 / 24, collarCells: 1, gridMetCadenceMs: DAY, gridMetMaximumHoldMs: 2 * DAY, gridMetTemporal: 'exact-or-linear-utc-bracket-newest-hold', nbmModel: 'ncep_nbm_conus', nbmVariables: ['temperature_2m', 'relative_humidity_2m', 'precipitation', 'shortwave_radiation'], nbmTimelineHours: 73, conditioningLookbackHours: 72, conditioningStepMs: HOUR, initialization: 'first-hour-nfdrs4-equilibrium', nbmRequestedLattice: lattice, nbmReturnedLattice: lattice, gridMetDecodedLattice: lattice } }; }
 
 describe('runtime-validated content-addressed storage identity', () => {
-  it('round-trips exact bytes, rejects every identity family, and reference-counts payloads', async () => { const store = new MemoryMoistureSnapshotStore(); const grid = new Uint8Array([0, 1, 2, 255]).buffer; const nbm = new TextEncoder().encode('{"exact":true}').buffer; const first = await manifest(`m2-2026-06-01T00:00:00.000Z-${'a'.repeat(12)}-${'b'.repeat(12)}`, grid, nbm); const second = { ...first, id: `m2-2026-06-01T00:00:00.000Z-${'c'.repeat(12)}-${'d'.repeat(12)}` }; await store.save(first, grid, nbm); await store.save(second, grid, nbm); const loaded = await store.load(first.id); expect(new Uint8Array(loaded.gridMetBytes)).toEqual(new Uint8Array(grid)); expect(geometryMatches(first.geometry, structuredClone(first.geometry))).toBe(true); await store.delete(first.id); expect(store.state.blobs.size).toBe(2); await store.delete(second.id); expect(store.state.blobs.size).toBe(0);
-    const mutations: unknown[] = [{ ...first, schemaVersion: 1 }, { ...first, requestedTimeMs: BASE + 1 }, { ...first, nbmValidHourMs: BASE + HOUR }, { ...first, gridMetValidDayMs: BASE + 1 }, { ...first, nelsonVersion: '' }, { ...first, geometry: { ...first.geometry, rowOrientation: 'south-to-north' } }, { ...first, reconstruction: { ...first.reconstruction, collarCells: 2 } }, { ...first, reconstruction: { ...first.reconstruction, nbmModel: 'other' } }, { ...first, reconstruction: { ...first.reconstruction, nbmReturnedLattice: { ...lattice, rows: 1 } } }, { ...first, gridMet: { ...first.gridMet, sha256: 'bad' } }, { ...first, openMeteo: { ...first.openMeteo, byteLength: 0 } }]; mutations.forEach((value) => expect(() => parseMoistureManifest(value)).toThrow(/SNAPSHOT UNAVAILABLE/));
+  it('round-trips exact bytes, canonicalizes time/hash prefixes, rejects mutations, and reference-counts payloads', async () => {
+    const store = new MemoryMoistureSnapshotStore();
+    const grid = new Uint8Array([0, 1, 2, 255]).buffer;
+    const nbm = new TextEncoder().encode('{"exact":true}').buffer;
+    const otherNbm = new TextEncoder().encode('{"exact":"second"}').buffer;
+    const gridHash = await sha256(grid);
+    const nbmHash = await sha256(nbm);
+    const otherNbmHash = await sha256(otherNbm);
+    const first = await manifest(canonicalMoistureSnapshotId(BASE, gridHash, nbmHash), grid, nbm);
+    const second = await manifest(canonicalMoistureSnapshotId(BASE, gridHash, otherNbmHash), grid, otherNbm);
+    await store.save(first, grid, nbm);
+    await store.save(second, grid, otherNbm);
+    const loaded = await store.load(first.id);
+    expect(new Uint8Array(loaded.gridMetBytes)).toEqual(new Uint8Array(grid));
+    expect(geometryMatches(first.geometry, structuredClone(first.geometry))).toBe(true);
+    await store.delete(first.id);
+    expect(store.state.blobs.size).toBe(2);
+    await store.delete(second.id);
+    expect(store.state.blobs.size).toBe(0);
+
+    const [prefix, timestamp, gridPrefix, nbmPrefix] = /^m2-(.+Z)-([a-f0-9]{12})-([a-f0-9]{12})$/.exec(first.id)!;
+    expect(prefix).toBe(first.id);
+    const falseTimeId = `m2-${new Date(BASE + HOUR).toISOString()}-${gridPrefix}-${nbmPrefix}`;
+    const falseGridId = `m2-${timestamp}-${gridPrefix[0] === '0' ? '1' : '0'}${gridPrefix.slice(1)}-${nbmPrefix}`;
+    const falseNbmId = `m2-${timestamp}-${gridPrefix}-${nbmPrefix[0] === '0' ? '1' : '0'}${nbmPrefix.slice(1)}`;
+    for (const id of [falseTimeId, falseGridId, falseNbmId]) expect(() => parseMoistureManifest({ ...first, id })).toThrow(/canonical time\/payload identity/);
+
+    const mutations: unknown[] = [
+      { ...first, schemaVersion: 1 },
+      { ...first, requestedTimeMs: BASE + 1 },
+      { ...first, nbmValidHourMs: BASE + HOUR },
+      { ...first, gridMetValidDayMs: BASE + 1 },
+      { ...first, nelsonVersion: '' },
+      { ...first, geometry: { ...first.geometry, rowOrientation: 'south-to-north' } },
+      { ...first, reconstruction: { ...first.reconstruction, collarCells: 2 } },
+      { ...first, reconstruction: { ...first.reconstruction, nbmModel: 'other' } },
+      { ...first, reconstruction: { ...first.reconstruction, nbmReturnedLattice: { ...lattice, rows: 1 } } },
+      { ...first, gridMet: { ...first.gridMet, sha256: 'bad' } },
+      { ...first, openMeteo: { ...first.openMeteo, byteLength: 0 } },
+    ];
+    mutations.forEach((value) => expect(() => parseMoistureManifest(value)).toThrow(/SNAPSHOT UNAVAILABLE/));
   });
 });
