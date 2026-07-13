@@ -37,11 +37,14 @@ export const syntheticFuel: LayerProvider = {
   },
 };
 
-export const zeroMoisture: LayerProvider = {
-  id: 'moisture-zero',
-  source: { name: 'None (env humidity only)', mode: 'manual', note: 'Replace with fuel-moisture raster' },
+/** Deterministic Scott & Burgan benchmark dead-fuel moisture (percent dry mass). */
+export const defaultDeadFuelMoisture: LayerProvider = {
+  id: 'dead-fuel-moisture-default',
+  source: { name: 'Synthetic 6% / 7% / 8% dead-fuel moisture', mode: 'synthetic', note: 'Typed fixture pending T4 live conditioning' },
   fill(grid: SimGrid) {
-    grid.moisture.fill(0);
+    grid.deadFuelMoisture1hPct.fill(6);
+    grid.deadFuelMoisture10hPct.fill(7);
+    grid.deadFuelMoisture100hPct.fill(8);
   },
 };
 
@@ -80,6 +83,22 @@ export function uniformFuel(fuelId: number): LayerProvider {
     source: { name: 'Uniform fuel', mode: 'synthetic' },
     fill(grid) {
       grid.fuel.fill(fuelId);
+    },
+  };
+}
+
+export function uniformDeadFuelMoisture(
+  oneHourPct: number,
+  tenHourPct: number,
+  hundredHourPct: number,
+): LayerProvider {
+  return {
+    id: 'dead-fuel-moisture-uniform',
+    source: { name: 'Uniform dead-fuel moisture', mode: 'synthetic' },
+    fill(grid) {
+      grid.deadFuelMoisture1hPct.fill(oneHourPct);
+      grid.deadFuelMoisture10hPct.fill(tenHourPct);
+      grid.deadFuelMoisture100hPct.fill(hundredHourPct);
     },
   };
 }

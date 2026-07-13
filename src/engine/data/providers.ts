@@ -29,5 +29,5 @@ export interface LayerProvider {
 export interface ProviderSet {
   elevation: LayerProvider;
   fuel: LayerProvider;
-  moisture: LayerProvider;
+  deadFuelMoisture: LayerProvider;
 }

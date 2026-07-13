@@ -16,21 +16,22 @@ export interface InfluenceContext {
 }
 
 /**
- * A SpreadFactor is the primary extension point of the framework.
+ * A SpreadFactor is the extension point for non-physical ignition gates such
+ * as roads or suppression. Fuel, dead-fuel moisture, wind, and slope are not
+ * factors: the engine combines them only through Rothermel.
  *
- * Every tick, for each (burning → neighbor) pair, the engine computes
+ * Every tick, after computing Rothermel ROS for a burning → neighbor pair:
  *
- *   p = baseSpreadProb * Π_i  influence_i(ctx, from, to, dir) ^ weight_i
+ *   p = rothermelIgnitionProbability * Π influence_i ^ weight_i
  *
- * so a factor returns a MULTIPLIER on spread probability:
- *   1.0  → neutral,  > 1 → accelerates spread,  < 1 → dampens,  0 → blocks.
+ * A factor returns a multiplier on ignition probability:
+ *   1.0 → neutral, > 1 → accelerates, < 1 → dampens, 0 → blocks.
  *
  * Weights are exponents (geometric blending): weight 0 fully neutralizes a
- * factor (m^0 = 1), weight 1 applies it at full strength, fractional weights
- * attenuate smoothly.
+ * factor, weight 1 applies it at full strength.
  *
  * ── HOW TO ADD A FACTOR ────────────────────────────────────────────────────
- * 1. Implement the interface (see factors/wind.ts for a template):
+ * 1. Implement the interface:
  *
  *      export const roadFirebreakFactor: SpreadFactor = {
  *        id: 'roads',

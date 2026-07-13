@@ -46,8 +46,10 @@ export class SimGrid {
   readonly fuel: Uint8Array;
   /** Elevation in meters. */
   readonly elevation: Float32Array;
-  /** Extra fuel moisture 0..1 (raster-driven in the future; 0 = env-only). */
-  readonly moisture: Float32Array;
+  /** Dead-fuel moisture, percent of oven-dry mass, by time-lag class. */
+  readonly deadFuelMoisture1hPct: Float32Array;
+  readonly deadFuelMoisture10hPct: Float32Array;
+  readonly deadFuelMoisture100hPct: Float32Array;
   /** Remaining burn ticks while burning. */
   readonly burnTimer: Uint16Array;
   /** Tick at which the cell ignited (-1 = never). Used for rendering fire age. */
@@ -67,7 +69,9 @@ export class SimGrid {
     this.state = new Uint8Array(this.size);
     this.fuel = new Uint8Array(this.size);
     this.elevation = new Float32Array(this.size);
-    this.moisture = new Float32Array(this.size);
+    this.deadFuelMoisture1hPct = new Float32Array(this.size);
+    this.deadFuelMoisture10hPct = new Float32Array(this.size);
+    this.deadFuelMoisture100hPct = new Float32Array(this.size);
     this.burnTimer = new Uint16Array(this.size);
     this.ignitionTick = new Int32Array(this.size).fill(-1);
 

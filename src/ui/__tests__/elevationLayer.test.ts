@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { SimulationEngine } from '../../engine/engine';
-import { uniformElevation, uniformFuel, zeroMoisture } from '../../engine/data/synthetic';
+import { defaultDeadFuelMoisture, uniformElevation, uniformFuel } from '../../engine/data/synthetic';
 import { ConstantEnvironmentField, DEFAULT_ENV, FBFM, CellState } from '../../engine/types';
 import {
   VIRIDIS_LUT,
@@ -13,7 +13,7 @@ import { writeRasterCell } from '../fireLayer';
 function engine(): SimulationEngine {
   return new SimulationEngine({
     grid: { rows: 2, cols: 2, cellSizeM: 30, seed: 1, bbox: { west: 0, south: 0, east: 1, north: 1 } },
-    providers: { elevation: uniformElevation(), fuel: uniformFuel(FBFM.GR2), moisture: zeroMoisture },
+    providers: { elevation: uniformElevation(), fuel: uniformFuel(FBFM.GR2), deadFuelMoisture: defaultDeadFuelMoisture },
     factors: [],
     environmentField: new ConstantEnvironmentField(DEFAULT_ENV),
   });

@@ -4,3 +4,4 @@ Append-only, one line each: `T<id> — <decision> — <why>`.
 T1 — model weather as constant/live `EnvironmentField`s sampled once per burning source — preserves spatial accuracy, deterministic engine ownership, and allocation-free factor hot paths.
 T2 — map ordered Open-Meteo batch members to requested lattice slots and treat returned coordinates as range-validated model-grid metadata — forecast snapping and duplicate grid cells are valid provider behavior.
 T3 — require all-provider readiness and 100%-covered USGS 3DEP before simulation; derive elevation geography only from validated raw north-up GeoTIFF affine tags — prevents partial, synthetic, stale, or misregistered terrain from becoming runnable.
+T5 — compute fuel/moisture/wind/slope through one Rothermel path with typed 1h/10h/100h percent-dry-mass arrays — removes factorized reference ROS and gives T4 a validated, allocation-free dead-fuel contract.

@@ -42,14 +42,11 @@ export type CellState = (typeof CellState)[keyof typeof CellState];
  * ── Fuel classification: Scott & Burgan FBFM40 ─────────────────────────────
  *
  * Cells carry the LANDFIRE FBFM40 raster code directly (91–204, fits Uint8):
- * NB 91–99, GR 101–109, GS 121–124, SH 141–149, TU 161–165, TL 181–189,
- * SB 201–204. The per-model reference rate of spread is the midpoint of the
- * spread-rate class assigned by Scott & Burgan 2005 (RMRS-GTR-153), converted
- * from chains/hour to m/min. Those classes describe behavior under the S&B
- * benchmark conditions (low dead fuel moisture, 5 mi/h midflame wind), so the
- * catalog value is treated as the factor-neutral baseline; wind/slope/moisture
- * factors modulate around it. Exact per-condition ROS needs full Rothermel —
- * out of scope for now.
+ * NB 91–93/98–99, GR 101–109, GS 121–124, SH 141–149, TU 161–165,
+ * TL 181–189, SB 201–204. Display labels and residence heuristics live here.
+ * Physical spread uses Scott & Burgan fuel-bed parameters in `rothermel.ts`;
+ * the coarse ROS classes are retained only as UI/catalog metadata and
+ * calibration, never as a production spread-rate path.
  */
 export type FuelGroup =
   | 'grass'
@@ -72,7 +69,7 @@ export interface FuelModel {
   group: FuelGroup;
   /** Hard gate: unburnable cells never ignite, regardless of factor weights. */
   burnable: boolean;
-  /** Reference-condition rate of spread, m/min (S&B class midpoint). */
+  /** Coarse benchmark ROS metadata, m/min; not used to calculate spread. */
   rosMPerMin: number;
   /** Flaming residence time in minutes (heuristic per carrier type). */
   residenceMin: number;
@@ -87,9 +84,6 @@ export const ROS_CLASS_M_PER_MIN = {
   VH: 33.53, // 50–150
   EX: 58.67, // 150+
 } as const;
-
-/** Factor-neutral baseline rate; the fuel factor returns ros/BASE. */
-export const BASE_ROS_M_PER_MIN = ROS_CLASS_M_PER_MIN.M;
 
 const R = ROS_CLASS_M_PER_MIN;
 
@@ -171,11 +165,6 @@ export const FUEL_BY_CODE: readonly (FuelModel | undefined)[] = (() => {
   for (const m of FUEL_MODELS) arr[m.code] = m;
   return arr;
 })();
-export const FUEL_ROS: Float32Array = (() => {
-  const arr = new Float32Array(256);
-  for (const m of FUEL_MODELS) arr[m.code] = m.rosMPerMin;
-  return arr;
-})();
 export const FUEL_BURNABLE: Uint8Array = (() => {
   const arr = new Uint8Array(256);
   for (const m of FUEL_MODELS) arr[m.code] = m.burnable ? 1 : 0;
@@ -207,6 +196,7 @@ export const FUEL_GROUPS: Record<FuelGroup, { label: string; color: [number, num
  * meteorological convention used by Open-Meteo and the WindDial.
  */
 export interface EnvironmentState {
+  /** Wind speed at 10 m above ground, converted to midflame speed by fuel bed. */
   windSpeedMps: number;
   /** Direction the wind blows FROM, degrees clockwise from north. */
   windFromDeg: number;

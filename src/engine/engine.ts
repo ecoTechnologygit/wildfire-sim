@@ -4,13 +4,11 @@ import { mulberry32, deriveSeed, type Rng } from './rng';
 import type { ProviderSet } from './data/providers';
 import { computeRiskScore } from './risk';
 import {
-  BASE_ROS_M_PER_MIN,
   CellState,
   DEFAULT_ENV,
   DEFAULT_TUNING,
   FUEL_BURNABLE,
   FUEL_RESIDENCE_MIN,
-  FUEL_ROS,
   REFERENCE_CELL_M,
   type EnvironmentField,
   type EnvironmentState,
@@ -18,6 +16,7 @@ import {
   type SimTuning,
   type TickStats,
 } from './types';
+import { hasRothermelFuelModel, midflameWindSpeedMps, rothermelSpreadRateMPerMin, type DeadFuelMoisturePct } from './rothermel';
 
 export interface EngineOptions {
   grid: GridConfig;
@@ -70,6 +69,10 @@ export class SimulationEngine {
   private readonly burnTicksByCode: Uint16Array;
   /** One caller-owned source-local sample, reused for every burning cell. */
   private readonly localEnv: EnvironmentState = { ...DEFAULT_ENV };
+  /** Terrain gradient prepared once after elevation loads; indexed per source cell. */
+  private readonly slopeGrade: Float32Array;
+  private readonly slopeTowardE: Float32Array;
+  private readonly slopeTowardN: Float32Array;
 
   constructor(opts: EngineOptions) {
     this.grid = new SimGrid(opts.grid);
@@ -85,20 +88,22 @@ export class SimulationEngine {
     this.sampleGridCenter(this.env);
     this.rng = mulberry32(deriveSeed(opts.grid.seed, 0));
 
-    // Attack window per fuel: a cell keeps igniting neighbors while the front
-    // physically occupies it. Occupation = traversal time (cellSize / ROS_ref)
-    // + flaming residence. The traversal term keeps the front self-sustaining
-    // at every resolution (branching ≈ 1 + residence·ROS/cellSize ≥ 1); the
-    // residence term is the physical flaming duration on top.
+    // Attack window per fuel: traversal at the documented 6/7/8% benchmark
+    // no-wind/no-slope Rothermel ROS, plus the catalog flaming residence.
+    // This is duration calibration only; every spread attempt uses its actual
+    // cell moisture, wind, and slope through the same Rothermel path below.
     this.burnTicksByCode = new Uint16Array(256);
     for (let code = 0; code < 256; code++) {
       const res = FUEL_RESIDENCE_MIN[code];
-      const ros = FUEL_ROS[code];
+      const ros = rothermelSpreadRateMPerMin(code, 6, 7, 8, 0, 0, 1, 0, 0, 1, 0, 1);
       if (res > 0 && ros > 0) {
         const attackMin = this.grid.cellSizeM / ros + res;
         this.burnTicksByCode[code] = Math.max(1, Math.round(attackMin / this.tuning.minutesPerTick));
       }
     }
+    this.slopeGrade = new Float32Array(this.grid.size);
+    this.slopeTowardE = new Float32Array(this.grid.size);
+    this.slopeTowardN = new Float32Array(this.grid.size);
 
     for (const f of opts.factors) {
       this.registry.register(f, opts.factorOverrides?.[f.id]);
@@ -113,24 +118,32 @@ export class SimulationEngine {
         pending.push(Promise.reject(error));
       }
     };
-    for (const provider of [opts.providers.elevation, opts.providers.fuel, opts.providers.moisture]) {
+    for (const provider of [opts.providers.elevation, opts.providers.fuel, opts.providers.deadFuelMoisture]) {
       enqueue(() => provider.fill(this.grid));
     }
     for (const slot of this.registry.list()) {
       enqueue(() => slot.factor.prepare?.({ grid: this.grid, env: this.env }));
     }
     if (pending.length === 0) {
-      this.readiness = 'ready';
-      this.ready = Promise.resolve();
+      try {
+        this.finishPreparation();
+        this.readiness = 'ready';
+        this.ready = Promise.resolve();
+      } catch (error) {
+        this.readiness = 'error';
+        this.readinessError = error instanceof Error ? error : new Error(String(error));
+        this.ready = Promise.reject(this.readinessError);
+      }
     } else {
       this.ready = Promise.allSettled(pending).then((results) => {
         const failed = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
-        if (failed) {
-          this.readiness = 'error';
-          this.readinessError = failed.reason instanceof Error ? failed.reason : new Error(String(failed.reason));
-          throw this.readinessError;
-        }
+        if (failed) throw failed.reason;
+        this.finishPreparation();
         this.readiness = 'ready';
+      }).catch((error: unknown) => {
+        this.readiness = 'error';
+        this.readinessError = error instanceof Error ? error : new Error(String(error));
+        throw this.readinessError;
       });
     }
   }
@@ -217,17 +230,26 @@ export class SimulationEngine {
         if (state[to] !== CellState.Fuel) continue;
         if (FUEL_BURNABLE[fuel[to]] === 0) continue;
 
-        // ROS-calibrated ignition probability. A frontier cell is attacked
-        // along its cardinal axis AND both forward diagonals (each 1/√2 as
-        // likely per meter), so the union of independent per-pair rolls would
-        // advance the front (1 + √2)× faster than the pair rate — the
-        // CA_GEOMETRY_FACTOR normalizes that out. After normalization the
-        // realized front speed matches ROS_eff (verified in the calibration
-        // tests). Distance sits in the denominator: diagonals are √2 slower.
-        const rosEff = BASE_ROS_M_PER_MIN * this.registry.combined(ctx, from, to, dir);
+        // Rothermel ROS is evaluated exactly once for this receiving fuel bed.
+        // Custom extension factors may still gate probability (for example a
+        // road firebreak), but fuel, moisture, wind, and slope have one path.
+        const rosEff = rothermelSpreadRateMPerMin(
+          fuel[to],
+          grid.deadFuelMoisture1hPct[to] as DeadFuelMoisturePct,
+          grid.deadFuelMoisture10hPct[to] as DeadFuelMoisturePct,
+          grid.deadFuelMoisture100hPct[to] as DeadFuelMoisturePct,
+          midflameWindSpeedMps(fuel[to], this.localEnv.windSpeedMps),
+          ctx.windTowardE,
+          ctx.windTowardN,
+          this.slopeGrade[from],
+          this.slopeTowardE[from],
+          this.slopeTowardN[from],
+          dir.ue,
+          dir.un,
+        );
         if (rosEff <= 0) continue;
         let p =
-          (tuning.spreadScale * tuning.minutesPerTick * rosEff) /
+          (tuning.spreadScale * tuning.minutesPerTick * rosEff * this.registry.combined(ctx, from, to, dir)) /
           (dir.distM * CA_GEOMETRY_FACTOR);
         if (p > tuning.maxSpreadProb) p = tuning.maxSpreadProb;
 
@@ -292,6 +314,46 @@ export class SimulationEngine {
   onTick(cb: (stats: TickStats) => void): () => void {
     this.listeners.add(cb);
     return () => this.listeners.delete(cb);
+  }
+
+  private finishPreparation(): void {
+    const { grid } = this;
+    for (let i = 0; i < grid.size; i++) {
+      const fuelCode = grid.fuel[i];
+      if (!hasRothermelFuelModel(fuelCode)) {
+        throw new Error(`Unsupported FBFM40 fuel code ${fuelCode} at cell ${i}`);
+      }
+      this.validateMoisture('1-hour', grid.deadFuelMoisture1hPct[i], i);
+      this.validateMoisture('10-hour', grid.deadFuelMoisture10hPct[i], i);
+      this.validateMoisture('100-hour', grid.deadFuelMoisture100hPct[i], i);
+    }
+    for (let row = 0; row < grid.rows; row++) {
+      const northRow = Math.max(0, row - 1);
+      const southRow = Math.min(grid.rows - 1, row + 1);
+      for (let col = 0; col < grid.cols; col++) {
+        const westCol = Math.max(0, col - 1);
+        const eastCol = Math.min(grid.cols - 1, col + 1);
+        const i = row * grid.cols + col;
+        const eastRise = grid.elevation[row * grid.cols + eastCol] - grid.elevation[row * grid.cols + westCol];
+        const northRise = grid.elevation[northRow * grid.cols + col] - grid.elevation[southRow * grid.cols + col];
+        const eastRun = Math.max(1, eastCol - westCol) * grid.cellSizeM;
+        const northRun = Math.max(1, southRow - northRow) * grid.cellSizeM;
+        const eastGrade = eastRise / eastRun;
+        const northGrade = northRise / northRun;
+        const grade = Math.hypot(eastGrade, northGrade);
+        this.slopeGrade[i] = grade;
+        if (grade > 0) {
+          this.slopeTowardE[i] = eastGrade / grade;
+          this.slopeTowardN[i] = northGrade / grade;
+        }
+      }
+    }
+  }
+
+  private validateMoisture(timeLag: string, value: number, cell: number): void {
+    if (!Number.isFinite(value) || value < 0 || value > 300) {
+      throw new Error(`${timeLag} dead-fuel moisture at cell ${cell} must be finite and within 0–300% dry mass; received ${value}`);
+    }
   }
 
   private sampleGridCenter(out: EnvironmentState): void {

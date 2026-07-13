@@ -1,11 +1,10 @@
 import { create } from 'zustand';
 import { SimulationEngine } from '../engine/engine';
-import { defaultFactors } from '../engine/factors/index';
 import { bboxFromCenter, gridConfigFromBBox } from '../engine/grid';
 import { computeRisk, type RiskIndex } from '../engine/risk';
 import { landfireFuel, type FuelDataStatus } from '../engine/data/landfire';
 import { usgs3depElevation, type ElevationDataStatus } from '../engine/data/usgs3dep';
-import { zeroMoisture } from '../engine/data/synthetic';
+import { defaultDeadFuelMoisture } from '../engine/data/synthetic';
 import { fetchOpenMeteoField } from '../engine/data/openMeteo';
 import type { SourceMode } from '../engine/data/providers';
 import { ConstantEnvironmentField, DEFAULT_ENV, type BBox, type EnvironmentState, type GridConfig, type TickStats } from '../engine/types';
@@ -142,11 +141,11 @@ function buildEngine(config: GridConfig, previous?: SimulationEngine): Simulatio
   };
   return new SimulationEngine({
     grid: config,
-    factors: defaultFactors(),
+    factors: [],
     providers: {
       elevation: usgs3depElevation(onElevationStatus),
       fuel: landfireFuel(onFuelStatus),
-      moisture: zeroMoisture,
+      deadFuelMoisture: defaultDeadFuelMoisture,
     },
     environmentField: new ConstantEnvironmentField(previous ? { ...previous.env } : DEFAULT_ENV),
     tuning: previous

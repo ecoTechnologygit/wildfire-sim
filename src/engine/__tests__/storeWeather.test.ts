@@ -56,15 +56,13 @@ describe('weather store transitions', () => {
     expect(state.environmentMode).toBe('live');
     expect(state.weatherStatus).toBe('live');
     expect(state.env).toEqual({ windSpeedMps: 12, windFromDeg: 350, relHumidityPct: 18, airTempC: 36 });
-    expect(state.factors.find((factor) => factor.id === 'wind')?.sourceMode).toBe('live');
-    expect(state.factors.find((factor) => factor.id === 'moisture')?.sourceMode).toBe('live');
+    expect(state.factors).toEqual([]);
 
     state.setEnvField({ airTempC: 41 });
     state = useSimStore.getState();
     expect(state.environmentMode).toBe('manual');
     expect(state.env).toEqual({ windSpeedMps: 12, windFromDeg: 350, relHumidityPct: 18, airTempC: 41 });
-    expect(state.factors.find((factor) => factor.id === 'wind')?.sourceMode).toBe('manual');
-    expect(state.factors.find((factor) => factor.id === 'moisture')?.sourceMode).toBe('manual');
+    expect(state.factors).toEqual([]);
 
     const second = new TrackingField();
     mocks.fetchWeather.mockResolvedValueOnce(second);
