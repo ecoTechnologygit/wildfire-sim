@@ -10,7 +10,14 @@ import {
   uniformElevation,
   uniformFuel,
 } from '../data/synthetic';
-import { CellState, ConstantEnvironmentField, DEFAULT_ENV, FBFM, type EnvironmentState } from '../types';
+import {
+  CellState,
+  ConstantEnvironmentField,
+  DEFAULT_ENV,
+  FBFM,
+  type EnvironmentState,
+  type SimTuning,
+} from '../types';
 
 const SIZE = 48;
 
@@ -31,12 +38,14 @@ function makeEngine(opts: {
   env?: Partial<EnvironmentState>;
   providers?: EngineOptions['providers'];
   factors?: SpreadFactor[];
+  tuning?: Partial<SimTuning>;
 } = {}): SimulationEngine {
   const bbox = bboxFromCenter(39.76, -121.6, SIZE * 60);
   return new SimulationEngine({
     grid: gridConfigFromBBox(bbox, opts.seed ?? 42, SIZE),
     factors: opts.factors ?? [],
     environmentField: manualField({ windSpeedMps: 0, windFromDeg: 0, ...opts.env }),
+    tuning: opts.tuning,
     providers: opts.providers ?? flatFuel(),
   });
 }
@@ -46,6 +55,51 @@ function igniteBlock(engine: SimulationEngine, row: number, col: number): void {
   engine.ignite(row, col + 1);
   engine.ignite(row + 1, col);
   engine.ignite(row + 1, col + 1);
+}
+
+type MoistureClass = 'deadFuelMoisture1hPct' | 'deadFuelMoisture10hPct' | 'deadFuelMoisture100hPct';
+
+const BENCHMARK_MOISTURE: Record<MoistureClass, number> = {
+  deadFuelMoisture1hPct: 6,
+  deadFuelMoisture10hPct: 7,
+  deadFuelMoisture100hPct: 8,
+};
+
+function forEachSparseSource(visit: (row: number, col: number) => void): void {
+  for (let row = 1; row < SIZE - 1; row += 3) {
+    for (let col = 1; col < SIZE - 1; col += 3) visit(row, col);
+  }
+}
+
+function targetMoisture(changedClass?: MoistureClass): EngineOptions['providers']['deadFuelMoisture'] {
+  return {
+    id: `target-${changedClass ?? 'benchmark'}-moisture`,
+    source: { name: 'engine integration fixture', mode: 'synthetic' },
+    fill(grid) {
+      grid.deadFuelMoisture1hPct.fill(BENCHMARK_MOISTURE.deadFuelMoisture1hPct);
+      grid.deadFuelMoisture10hPct.fill(BENCHMARK_MOISTURE.deadFuelMoisture10hPct);
+      grid.deadFuelMoisture100hPct.fill(BENCHMARK_MOISTURE.deadFuelMoisture100hPct);
+      if (!changedClass) return;
+
+      const changed = grid[changedClass];
+      changed.fill(15);
+      forEachSparseSource((row, col) => {
+        changed[grid.idx(row, col)] = BENCHMARK_MOISTURE[changedClass];
+      });
+    },
+  };
+}
+
+function firstStepIgnitions(changedClass?: MoistureClass): number {
+  const sim = makeEngine({
+    seed: 73,
+    providers: flatFuel(FBFM.TL3, targetMoisture(changedClass)),
+    tuning: { spreadScale: 1000, maxSpreadProb: 1 },
+  });
+  forEachSparseSource((row, col) => {
+    expect(sim.ignite(row, col)).toBe(true);
+  });
+  return sim.step().ignitedThisTick;
 }
 
 function footprint(engine: SimulationEngine): number[] {
@@ -110,13 +164,25 @@ describe('Rothermel input preparation', () => {
   });
 
   it.each([
-    ['NaN', Number.NaN],
-    ['infinite', Number.POSITIVE_INFINITY],
-    ['negative', -1],
-    ['above the percent-dry-mass contract', 301],
-  ])('rejects %s moisture during preparation', async (_label, bad) => {
-    const sim = makeEngine({ providers: flatFuel(FBFM.TL8, uniformDeadFuelMoisture(bad, 7, 8)) });
-    await expect(sim.ready).rejects.toThrow(/1-hour dead-fuel moisture/);
+    ['1-hour', 'NaN', Number.NaN, Number.NaN, 7, 8],
+    ['1-hour', 'infinite', Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY, 7, 8],
+    ['1-hour', 'negative', -1, -1, 7, 8],
+    ['1-hour', 'above the percent-dry-mass contract', 301, 301, 7, 8],
+    ['10-hour', 'NaN', Number.NaN, 6, Number.NaN, 8],
+    ['10-hour', 'infinite', Number.POSITIVE_INFINITY, 6, Number.POSITIVE_INFINITY, 8],
+    ['10-hour', 'negative', -1, 6, -1, 8],
+    ['10-hour', 'above the percent-dry-mass contract', 301, 6, 301, 8],
+    ['100-hour', 'NaN', Number.NaN, 6, 7, Number.NaN],
+    ['100-hour', 'infinite', Number.POSITIVE_INFINITY, 6, 7, Number.POSITIVE_INFINITY],
+    ['100-hour', 'negative', -1, 6, 7, -1],
+    ['100-hour', 'above the percent-dry-mass contract', 301, 6, 7, 301],
+  ])('rejects %s %s moisture during preparation', async (timeLag, _label, bad, oneHour, tenHour, hundredHour) => {
+    const sim = makeEngine({
+      providers: flatFuel(FBFM.TL8, uniformDeadFuelMoisture(oneHour, tenHour, hundredHour)),
+    });
+    await expect(sim.ready).rejects.toThrow(
+      `${timeLag} dead-fuel moisture at cell 0 must be finite and within 0–300% dry mass; received ${bad}`,
+    );
     expect(sim.readiness).toBe('error');
     expect(sim.ignite(10, 10)).toBe(false);
   });
@@ -139,6 +205,20 @@ describe('Rothermel input preparation', () => {
 });
 
 describe('Rothermel engine integration', () => {
+  it('routes each target-cell dead-moisture class through SimulationEngine.step', () => {
+    const benchmark = firstStepIgnitions();
+    const wetter1h = firstStepIgnitions('deadFuelMoisture1hPct');
+    const wetter10h = firstStepIgnitions('deadFuelMoisture10hPct');
+    const wetter100h = firstStepIgnitions('deadFuelMoisture100hPct');
+
+    // TL3 has nonzero loading in every dead class. Its surface-area weighting
+    // makes the same receiving-cell moisture increase strongest at 1h, then
+    // 10h, then 100h. Source cells stay at 6/7/8%, so reading source moisture,
+    // dropping an array, or swapping positional arguments breaks this order.
+    expect(wetter1h).toBeLessThan(wetter10h);
+    expect(wetter10h).toBeLessThan(wetter100h);
+    expect(wetter100h).toBeLessThan(benchmark);
+  });
   it('is deterministic for a seed and action sequence', () => {
     const a = makeEngine({ seed: 7, env: { windSpeedMps: 8, windFromDeg: 250 } });
     const b = makeEngine({ seed: 7, env: { windSpeedMps: 8, windFromDeg: 250 } });

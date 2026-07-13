@@ -14,3 +14,8 @@ T4 establishes dead-fuel moisture only, so live herbaceous and live woody moistu
 
 ## Hot-path tradeoff
 Fuel-bed weights, loading factors, heat-sink coefficients, wind coefficients, wind adjustment, and terrain gradients are prepared once. Spread attempts perform numeric scalar arithmetic and typed-array reads only. A positional numerical function was preferred over allocating an options object for every neighbor attempt.
+
+## Rework #1 integration boundary
+The production integration contract uses a one-tick TL3 lattice with benchmark-moisture ignition sources and receiving cells whose 1h, 10h, or 100h array alone is raised to 15%. TL3 has nonzero loading in all three classes, and its known surface-area weighting produces strictly ordered ignition counts. This observes `SimulationEngine.step` rather than the numerical helper: target/source index mistakes, dropped arrays, and positional misordering all break the contract. A fixed seed and first-tick comparison avoid later stochastic-front divergence; elevated test-only spread scale gives all three class effects enough deterministic signal without changing production defaults.
+
+Preparation cases now exercise NaN, positive infinity, negative, and above-300% values independently in every array and require the complete named-class diagnostic. The focused engine suite passed without production changes, so rework found no production defect.

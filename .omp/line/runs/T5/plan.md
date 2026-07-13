@@ -18,3 +18,8 @@
 - Boundary/contract tests: zero wind/slope, projection symmetry, extinction edge, nonburnable fuel, invalid fuel and NaN/infinite/negative/class-invalid moisture rejection.
 - Integration tests: each moisture time-lag array independently changes ROS where its fuel load is nonzero; ambient RH and removed generic factors cannot affect ROS; ignition/tick/render-related engine contracts remain intact.
 - Run only the focused engine/type/provider Vitest files touched by this task.
+
+## Rework #1
+- Add a one-tick `SimulationEngine.step` contract using TL3, whose 1h, 10h, and 100h dead-fuel loadings are all nonzero. Keep ignited source cells at the benchmark moisture while changing exactly one receiving-cell moisture array per case, so dropped arrays, class misordering, and source-versus-target indexing alter the observable ignition outcome.
+- Expand preparation rejection cases across every named time-lag array and both non-finite and out-of-contract values, asserting the full class-specific diagnostic.
+- Run only `src/engine/__tests__/engine.test.ts`; production changes are permitted only if this coverage exposes a defect.
