@@ -10,6 +10,7 @@ export function StatusBar() {
   const engineDetail = useSimStore((s) => s.engineDetail);
   const elevationData = useSimStore((s) => s.elevationData);
   const retryElevation = useSimStore((s) => s.retryElevation);
+  const moistureData = useSimStore((s) => s.moistureData);
 
   return (
     <header className="statusbar">
@@ -46,6 +47,18 @@ export function StatusBar() {
           <button type="button" className="retry-inputs" onClick={retryElevation}>RETRY 3DEP</button>
         )}
       </div>
+      {moistureData && (
+        <div className="metric metric-inputs" title={moistureData.detail}>
+          <span className="metric-label">DEAD-FUEL MOISTURE · {moistureData.mode.toUpperCase()}</span>
+          <span className={`metric-value input-${moistureData.mode}`}>
+            {moistureData.replay ? 'REPLAY · ' : ''}
+            {moistureData.coveragePct == null ? 'COVERAGE —' : `${moistureData.coveragePct.toFixed(1)}% COVERAGE`}
+            {moistureData.nbmAgeMs == null ? '' : ` · 1H/10H AGE ${(moistureData.nbmAgeMs / 3600000).toFixed(1)}H`}
+            {moistureData.gridMetAgeMs == null ? '' : ` · 100H AGE ${(moistureData.gridMetAgeMs / 3600000).toFixed(1)}H`}
+          </span>
+          {moistureData.snapshotId && <span className="metric-label">SNAPSHOT {moistureData.snapshotId}</span>}
+        </div>
+      )}
       <div className="statusbar-spacer" />
 
       <div className="metric metric-risk" title="Heuristic composite of wind, dryness and heat — not an official fire danger rating">

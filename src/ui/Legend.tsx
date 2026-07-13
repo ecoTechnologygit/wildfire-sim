@@ -1,6 +1,7 @@
 import { useSimStore, type DisplayMode } from '../state/store';
 import { FUEL_GROUPS } from '../engine/types';
 import { elevationLegendTicks } from './elevationLayer';
+import { MOISTURE_SCALES, type MoistureClass } from './moistureLayer';
 
 const GROUP_ORDER = [
   'grass', 'grass_shrub', 'shrub', 'timber_understory', 'timber_litter', 'slash', 'water', 'developed', 'barren',
@@ -10,6 +11,7 @@ const MODES: readonly { value: DisplayMode; label: string }[] = [
   { value: 'base', label: 'BASE MAP' },
   { value: 'fuel', label: 'FUELS' },
   { value: 'elevation', label: 'ELEVATION' },
+  { value: 'moisture', label: 'DEAD-FUEL MOISTURE' },
 ];
 
 export function Legend() {
@@ -17,8 +19,12 @@ export function Legend() {
   const setDisplayMode = useSimStore((state) => state.setDisplayMode);
   const engineStatus = useSimStore((state) => state.engineStatus);
   const elevationScale = useSimStore((state) => state.elevationScale);
+  const moistureClass = useSimStore((state) => state.moistureClass);
+  const setMoistureClass = useSimStore((state) => state.setMoistureClass);
+  const moistureData = useSimStore((state) => state.moistureData);
   const elevationSelectedButBlocked = displayMode === 'elevation' && engineStatus !== 'ready';
   const showElevation = displayMode === 'elevation' && engineStatus === 'ready' && elevationScale;
+  const showMoisture = displayMode === 'moisture' && engineStatus === 'ready' && moistureData?.mode === 'ready';
 
   return (
     <div className="legend">
@@ -26,7 +32,7 @@ export function Legend() {
         <span className="legend-title">LEGEND</span>
         <div className="display-modes" role="radiogroup" aria-label="Base data display">
           {MODES.map((mode) => {
-            const disabled = mode.value === 'elevation' && engineStatus !== 'ready' && displayMode !== 'elevation';
+            const disabled = (mode.value === 'elevation' || mode.value === 'moisture') && engineStatus !== 'ready' && displayMode !== mode.value;
             return (
               <button
                 key={mode.value}
@@ -73,6 +79,26 @@ export function Legend() {
               </span>
             ))}
           </div>
+        </div>
+      )}
+      {showMoisture && (
+        <div className="moisture-legend" aria-label="Dead-fuel moisture percent dry mass scale">
+          <div className="moisture-classes" role="radiogroup" aria-label="Dead-fuel moisture class">
+            {(['1h', '10h', '100h'] as const).map((value: MoistureClass) => (
+              <button type="button" role="radio" aria-checked={moistureClass === value} key={value} onClick={() => setMoistureClass(value)}>{value.toUpperCase()}</button>
+            ))}
+          </div>
+          <span className="elevation-legend-title">{moistureClass.toUpperCase()} DEAD-FUEL MOISTURE · % DRY MASS</span>
+          <div className="elevation-ticks">
+            <span className="lg-chip">{MOISTURE_SCALES[moistureClass].min}%</span>
+            <span className="lg-chip">{MOISTURE_SCALES[moistureClass].max}%</span>
+          </div>
+          <div>
+            {moistureClass === '100h' ? 'DIRECT · GRIDMET 100-HOUR' : 'DERIVED · OPEN-METEO NCEP NBM CONUS + NFDRS 2016 NELSON'}
+            {' · VALID '}
+            {new Date(moistureClass === '100h' ? moistureData.gridMetValidDayMs! : moistureData.nbmValidHourMs!).toISOString()}
+          </div>
+          {moistureData.replay && <strong>REPLAY · {moistureData.snapshotId}</strong>}
         </div>
       )}
       {elevationSelectedButBlocked && (

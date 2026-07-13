@@ -4,10 +4,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const view = vi.hoisted(() => ({
   state: {
-    displayMode: 'base' as 'base' | 'fuel' | 'elevation',
+    displayMode: 'base' as 'base' | 'fuel' | 'elevation' | 'moisture',
     engineStatus: 'loading' as 'loading' | 'ready' | 'error',
     elevationScale: null as null | { minM: number; maxM: number },
+    moistureClass: '1h' as '1h' | '10h' | '100h',
+    moistureData: { mode: 'ready', replay: false, snapshotId: 'snapshot-a', nbmValidHourMs: Date.UTC(2026, 5, 1, 12), gridMetValidDayMs: Date.UTC(2026, 5, 1) },
     setDisplayMode: vi.fn(),
+    setMoistureClass: vi.fn(),
   },
 }));
 
@@ -17,7 +20,12 @@ vi.mock('../../state/store', () => ({
 
 import { Legend } from '../Legend';
 
-beforeEach(() => view.state.setDisplayMode.mockReset());
+beforeEach(() => {
+  view.state.setDisplayMode.mockReset();
+  view.state.setMoistureClass.mockReset();
+  view.state.moistureClass = '1h';
+  view.state.moistureData.replay = false;
+});
 
 describe('exclusive base data legend', () => {
   it('renders an accessible three-option selector and disables new elevation while loading', () => {
@@ -62,5 +70,17 @@ describe('exclusive base data legend', () => {
     const markup = renderToStaticMarkup(createElement(Legend));
     expect(markup).toContain('GRASS-SHRUB');
     expect(markup).not.toContain('ELEVATION · LOCAL SCALE');
+  });
+  it('shows fixed units, class controls, valid time, derived/direct provenance, and replay identity', () => {
+    view.state.displayMode = 'moisture';
+    view.state.engineStatus = 'ready';
+    let markup = renderToStaticMarkup(createElement(Legend));
+    expect(markup).toContain('1H DEAD-FUEL MOISTURE · % DRY MASS');
+    expect(markup).toContain('0%'); expect(markup).toContain('85%');
+    expect(markup).toContain('DERIVED · OPEN-METEO NCEP NBM CONUS + NFDRS 2016 NELSON');
+    view.state.moistureClass = '100h'; view.state.moistureData.replay = true;
+    markup = renderToStaticMarkup(createElement(Legend));
+    expect(markup).toContain('40%'); expect(markup).toContain('DIRECT · GRIDMET 100-HOUR');
+    expect(markup).toContain('REPLAY · snapshot-a');
   });
 });

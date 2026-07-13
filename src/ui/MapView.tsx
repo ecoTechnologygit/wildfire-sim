@@ -73,6 +73,7 @@ export function MapView() {
       getEngine,
       () => useSimStore.getState().displayMode,
       () => useSimStore.getState().elevationScale,
+      () => useSimStore.getState().moistureClass,
     );
     if (import.meta.env.DEV) {
       (window as unknown as Record<string, unknown>).__fireLayer = fireLayer;

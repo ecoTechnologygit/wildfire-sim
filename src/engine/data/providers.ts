@@ -1,7 +1,7 @@
 import type { SimGrid } from '../grid';
 
 /** Provenance of an input: how the data currently reaches the simulation. */
-export type SourceMode = 'manual' | 'synthetic' | 'live' | 'planned';
+export type SourceMode = 'manual' | 'synthetic' | 'live' | 'replay' | 'planned';
 
 export interface DataSourceRef {
   name: string;

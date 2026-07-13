@@ -69,6 +69,19 @@ vi.mock('../data/landfire', () => ({
   }),
 }));
 
+vi.mock('../data/liveDeadFuelMoisture', () => ({
+  liveDeadFuelMoisture: (options?: { onStatus?: (status: unknown) => void }) => ({
+    id: 'moisture-test',
+    source: { name: 'moisture test', mode: 'synthetic' },
+    fill(grid: { deadFuelMoisture1hPct: Float32Array; deadFuelMoisture10hPct: Float32Array; deadFuelMoisture100hPct: Float32Array }) {
+      grid.deadFuelMoisture1hPct.fill(6);
+      grid.deadFuelMoisture10hPct.fill(7);
+      grid.deadFuelMoisture100hPct.fill(8);
+      options?.onStatus?.({ mode: 'ready', detail: '100% coverage', replay: false, snapshotId: 'test', coveragePct: 100 });
+    },
+  }),
+}));
+
 import { getEngine, useSimStore } from '../../state/store';
 
 async function settle(): Promise<void> {

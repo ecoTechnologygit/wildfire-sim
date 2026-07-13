@@ -4,6 +4,7 @@ import type { SimulationEngine } from '../engine/engine';
 import type { SimGrid } from '../engine/grid';
 import type { DisplayMode } from '../state/store';
 import type { ElevationColorScale } from './elevationLayer';
+import { writeMoistureColor, type MoistureClass } from './moistureLayer';
 
 /**
  * Custom WebGL layer rendering the fire/fuel raster.
@@ -58,6 +59,7 @@ export function writeRasterCell(
   mode: DisplayMode,
   elevation: ElevationColorScale | null,
   output: Uint8Array,
+  moistureClass: MoistureClass = '1h',
 ): void {
   const grid = engine.grid;
   const offset = index * 4;
@@ -93,6 +95,8 @@ export function writeRasterCell(
     output[offset + 1] = elevation.rgba[offset + 1];
     output[offset + 2] = elevation.rgba[offset + 2];
     output[offset + 3] = elevation.rgba[offset + 3];
+  } else if (mode === 'moisture') {
+    writeMoistureColor(grid, index, moistureClass, output);
   } else {
     output[offset + 3] = 0;
   }
@@ -185,6 +189,7 @@ export class FireRasterLayer implements maplibregl.CustomLayerInterface {
     private readonly engineRef: () => SimulationEngine,
     private readonly displayModeRef: () => DisplayMode,
     private readonly elevationScaleRef: () => ElevationColorScale | null,
+    private readonly moistureClassRef: () => MoistureClass = () => '1h',
   ) {}
 
   private readonly onVisibility = () => {
@@ -324,7 +329,7 @@ export class FireRasterLayer implements maplibregl.CustomLayerInterface {
   /* ── Internals ────────────────────────────────────────────────────────── */
 
   private paintCell(engine: SimulationEngine, i: number): void {
-    writeRasterCell(engine, i, this.displayModeRef(), this.elevationScaleRef(), this.pixels);
+    writeRasterCell(engine, i, this.displayModeRef(), this.elevationScaleRef(), this.pixels, this.moistureClassRef());
     const row = (i / this.cols) | 0;
     if (row < this.dirtyMinRow) this.dirtyMinRow = row;
     if (row > this.dirtyMaxRow) this.dirtyMaxRow = row;

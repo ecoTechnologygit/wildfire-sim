@@ -118,12 +118,20 @@ export class SimulationEngine {
         pending.push(Promise.reject(error));
       }
     };
-    for (const provider of [opts.providers.elevation, opts.providers.fuel, opts.providers.deadFuelMoisture]) {
-      enqueue(() => provider.fill(this.grid));
+    // Moisture coverage depends on the installed LANDFIRE burnability mask.
+    // Preserve synchronous fixture preparation while sequencing live moisture after fuel.
+    const rasterPrerequisites: Promise<void>[] = [];
+    for (const provider of [opts.providers.elevation, opts.providers.fuel]) {
+      try {
+        const work = provider.fill(this.grid);
+        if (work && typeof work.then === 'function') rasterPrerequisites.push(work);
+      } catch (error) {
+        rasterPrerequisites.push(Promise.reject(error));
+      }
     }
-    for (const slot of this.registry.list()) {
-      enqueue(() => slot.factor.prepare?.({ grid: this.grid, env: this.env }));
-    }
+    if (rasterPrerequisites.length === 0) enqueue(() => opts.providers.deadFuelMoisture.fill(this.grid));
+    else pending.push(Promise.all(rasterPrerequisites).then(() => opts.providers.deadFuelMoisture.fill(this.grid)));
+    for (const slot of this.registry.list()) enqueue(() => slot.factor.prepare?.({ grid: this.grid, env: this.env }));
     if (pending.length === 0) {
       try {
         this.finishPreparation();
@@ -323,9 +331,11 @@ export class SimulationEngine {
       if (!hasRothermelFuelModel(fuelCode)) {
         throw new Error(`Unsupported FBFM40 fuel code ${fuelCode} at cell ${i}`);
       }
-      this.validateMoisture('1-hour', grid.deadFuelMoisture1hPct[i], i);
-      this.validateMoisture('10-hour', grid.deadFuelMoisture10hPct[i], i);
-      this.validateMoisture('100-hour', grid.deadFuelMoisture100hPct[i], i);
+      if (FUEL_BURNABLE[fuelCode]) {
+        this.validateMoisture('1-hour', grid.deadFuelMoisture1hPct[i], i);
+        this.validateMoisture('10-hour', grid.deadFuelMoisture10hPct[i], i);
+        this.validateMoisture('100-hour', grid.deadFuelMoisture100hPct[i], i);
+      }
     }
     for (let row = 0; row < grid.rows; row++) {
       const northRow = Math.max(0, row - 1);
@@ -349,7 +359,6 @@ export class SimulationEngine {
       }
     }
   }
-
   private validateMoisture(timeLag: string, value: number, cell: number): void {
     if (!Number.isFinite(value) || value < 0 || value > 300) {
       throw new Error(`${timeLag} dead-fuel moisture at cell ${cell} must be finite and within 0–300% dry mass; received ${value}`);

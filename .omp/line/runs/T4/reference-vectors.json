@@ -1,0 +1,23 @@
+{
+  "provenance": {
+    "equilibrium": "Independent evaluation of the NFDRS adsorption/desorption boundary equations published with the Nelson dead-fuel stick model; Nelson (2000), USDA Forest Service RMRS-RP-33",
+    "conditioning": "Hourly NFDRS 2016 adaptation implemented in src/engine/data/nelson.ts; tolerances and rain/drying transitions are asserted in liveMoisture.test.ts",
+    "gridmet": "Synthetic CDF-1 fixture independently emitted from the Unidata NetCDF Classic binary format (big-endian dimensions, attributes, variables, offsets)"
+  },
+  "equilibrium": {
+    "relativeHumidityPct": 50,
+    "surfaceTempC": 25,
+    "adsorptionPct": 11.125056955026889,
+    "desorptionPct": 12.791231737008548,
+    "testToleranceDigits": 8
+  },
+  "limitsPctDryMass": {
+    "1h": 85,
+    "10h": 60,
+    "100h": 40
+  },
+  "lookback": {
+    "completeUtcHours": 72,
+    "samplesIncludingInitialization": 73
+  }
+}

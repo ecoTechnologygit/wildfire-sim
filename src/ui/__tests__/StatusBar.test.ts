@@ -12,6 +12,7 @@ const view = vi.hoisted(() => ({
     engineDetail: 'All configured providers settled',
     elevationData: { mode: 'ready' as 'loading' | 'ready' | 'error', detail: '100% coverage' },
     retryElevation: vi.fn(),
+    moistureData: { mode: 'ready', detail: 'retained composite', replay: true, snapshotId: 'm1-abc', coveragePct: 100, nbmAgeMs: 3_600_000, gridMetAgeMs: 86_400_000 },
   },
 }));
 
@@ -44,5 +45,12 @@ describe('StatusBar weather provenance', () => {
     expect(markup).toContain('3DEP ERROR');
     expect(markup).toContain('RETRY 3DEP');
     expect(markup).toContain('Mandatory USGS 3DEP elevation failed: no coverage');
+  });
+  it('discloses moisture coverage, class ages, replay mode, and local identity', () => {
+    view.state.engineStatus = 'ready';
+    const markup = renderToStaticMarkup(createElement(StatusBar));
+    expect(markup).toContain('DEAD-FUEL MOISTURE · READY');
+    expect(markup).toContain('REPLAY · 100.0% COVERAGE · 1H/10H AGE 1.0H · 100H AGE 24.0H');
+    expect(markup).toContain('SNAPSHOT m1-abc');
   });
 });

@@ -22,6 +22,18 @@ vi.mock('../data/usgs3dep', () => ({
   }),
 }));
 
+vi.mock('../data/liveDeadFuelMoisture', () => ({
+  liveDeadFuelMoisture: () => ({
+    id: 'moisture-test',
+    source: { name: 'test moisture', mode: 'synthetic' },
+    fill(grid: { deadFuelMoisture1hPct: Float32Array; deadFuelMoisture10hPct: Float32Array; deadFuelMoisture100hPct: Float32Array }) {
+      grid.deadFuelMoisture1hPct.fill(6);
+      grid.deadFuelMoisture10hPct.fill(7);
+      grid.deadFuelMoisture100hPct.fill(8);
+    },
+  }),
+}));
+
 import { getEngine, useSimStore } from '../../state/store';
 
 class TrackingField implements EnvironmentField {

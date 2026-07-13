@@ -4,11 +4,13 @@ import { bboxFromCenter, gridConfigFromBBox } from '../engine/grid';
 import { computeRisk, type RiskIndex } from '../engine/risk';
 import { landfireFuel, type FuelDataStatus } from '../engine/data/landfire';
 import { usgs3depElevation, type ElevationDataStatus } from '../engine/data/usgs3dep';
-import { defaultDeadFuelMoisture } from '../engine/data/synthetic';
+import { liveDeadFuelMoisture, type MoistureDataStatus } from '../engine/data/liveDeadFuelMoisture';
+import { IndexedDbMoistureSnapshotStore, type MoistureManifest } from '../engine/data/moistureStorage';
 import { fetchOpenMeteoField } from '../engine/data/openMeteo';
 import type { SourceMode } from '../engine/data/providers';
 import { ConstantEnvironmentField, DEFAULT_ENV, type BBox, type EnvironmentState, type GridConfig, type TickStats } from '../engine/types';
 import { buildElevationColorScale, type ElevationColorScale } from '../ui/elevationLayer';
+import type { MoistureClass } from '../ui/moistureLayer';
 import { simEvents } from './events';
 
 export interface GridInfo {
@@ -32,7 +34,7 @@ export interface FactorView {
 export type EnvironmentMode = 'manual' | 'live';
 export type WeatherStatus = 'idle' | 'loading' | 'live' | 'error';
 export type EngineStatus = 'loading' | 'ready' | 'error';
-export type DisplayMode = 'base' | 'fuel' | 'elevation';
+export type DisplayMode = 'base' | 'fuel' | 'elevation' | 'moisture';
 
 export interface SimStore {
   running: boolean;
@@ -54,6 +56,9 @@ export interface SimStore {
   elevationScale: ElevationColorScale | null;
   minutesPerTick: number;
   displayMode: DisplayMode;
+  moistureClass: MoistureClass;
+  moistureData: MoistureDataStatus;
+  moistureSnapshots: readonly MoistureManifest[];
   viewBbox: BBox | null;
 
   play(): void;
@@ -68,6 +73,10 @@ export interface SimStore {
   setFactorWeight(id: string, weight: number): void;
   setSpreadScale(scale: number): void;
   setDisplayMode(mode: DisplayMode): void;
+  setMoistureClass(moistureClass: MoistureClass): void;
+  refreshMoistureSnapshots(): Promise<void>;
+  replayMoistureSnapshot(id: string): void;
+  deleteMoistureSnapshot(id: string): Promise<void>;
   setViewBbox(bbox: BBox): void;
   igniteAtLngLat(lng: number, lat: number): void;
   rerollSeed(): void;
@@ -79,6 +88,7 @@ const DEFAULT_SEED = 1409;
 const DEFAULT_CONFIG = gridConfigFromBBox(bboxFromCenter(39.762, -121.605, 12_000), DEFAULT_SEED);
 const INITIAL_FUEL: FuelDataStatus = { mode: 'loading', detail: 'Fetching LANDFIRE FBFM40…' };
 const INITIAL_ELEVATION: ElevationDataStatus = { mode: 'loading', detail: 'Fetching mandatory USGS 3DEP Bare Earth elevation…' };
+const INITIAL_MOISTURE: MoistureDataStatus = { mode: 'loading', detail: 'Fetching mandatory live dead-fuel moisture…', replay: false, snapshotId: null };
 
 let unsubTick: (() => void) | null = null;
 let timer: number | null = null;
@@ -86,6 +96,8 @@ let engineToken = 0;
 let storeCreated = false;
 let fuelStatus: FuelDataStatus = INITIAL_FUEL;
 let elevationStatus: ElevationDataStatus = INITIAL_ELEVATION;
+let moistureStatus: MoistureDataStatus = INITIAL_MOISTURE;
+const moistureStorage = new IndexedDbMoistureSnapshotStore();
 let weatherToken = 0;
 
 function stopTimer(): void {
@@ -117,7 +129,7 @@ function gridInfoOf(e: SimulationEngine): GridInfo {
   return { rows: grid.rows, cols: grid.cols, cellSizeM: grid.cellSizeM, seed: grid.seed, bbox: grid.bbox };
 }
 
-function buildEngine(config: GridConfig, previous?: SimulationEngine): SimulationEngine {
+function buildEngine(config: GridConfig, previous?: SimulationEngine, replayId?: string): SimulationEngine {
   const overrides: Record<string, { enabled: boolean; weight: number }> = {};
   if (previous) {
     for (const slot of previous.registry.list()) {
@@ -127,6 +139,7 @@ function buildEngine(config: GridConfig, previous?: SimulationEngine): Simulatio
   const token = ++engineToken;
   fuelStatus = INITIAL_FUEL;
   elevationStatus = INITIAL_ELEVATION;
+  moistureStatus = { ...INITIAL_MOISTURE, replay: Boolean(replayId), snapshotId: replayId ?? null };
   const onFuelStatus = (status: FuelDataStatus) => {
     if (token !== engineToken) return;
     fuelStatus = status;
@@ -139,13 +152,19 @@ function buildEngine(config: GridConfig, previous?: SimulationEngine): Simulatio
     if (!storeCreated) return;
     useSimStore.setState({ elevationData: status });
   };
+  const onMoistureStatus = (status: MoistureDataStatus) => {
+    if (token !== engineToken) return;
+    moistureStatus = status;
+    if (!storeCreated) return;
+    useSimStore.setState({ moistureData: status });
+  };
   return new SimulationEngine({
     grid: config,
     factors: [],
     providers: {
       elevation: usgs3depElevation(onElevationStatus),
       fuel: landfireFuel(onFuelStatus),
-      deadFuelMoisture: defaultDeadFuelMoisture,
+      deadFuelMoisture: liveDeadFuelMoisture({ replayId, storage: moistureStorage, onStatus: onMoistureStatus }),
     },
     environmentField: new ConstantEnvironmentField(previous ? { ...previous.env } : DEFAULT_ENV),
     tuning: previous
@@ -172,8 +191,12 @@ function wireReady(target: SimulationEngine, token: number): void {
         elevationData: elevationStatus,
         fuelData: fuelStatus,
         elevationScale,
+        moistureData: moistureStatus,
         factors: factorViews(target, useSimStore.getState().environmentMode),
       });
+      void moistureStorage.list().then((moistureSnapshots) => {
+        if (token === engineToken && target === engine) useSimStore.setState({ moistureSnapshots });
+      }).catch(() => undefined);
       simEvents.emit('invalidate');
     },
     (error) => {
@@ -183,9 +206,11 @@ function wireReady(target: SimulationEngine, token: number): void {
         running: false,
         engineStatus: 'error',
         engineDetail: error instanceof Error ? error.message : String(error),
-        elevationData: elevationStatus.mode === 'error'
-          ? elevationStatus
-          : { mode: 'error', detail: error instanceof Error ? error.message : String(error) },
+        elevationData: elevationStatus,
+        fuelData: fuelStatus,
+        moistureData: moistureStatus.mode === 'loading'
+          ? { mode: 'error', detail: error instanceof Error ? error.message : String(error), replay: Boolean(moistureStatus.replay), snapshotId: moistureStatus.snapshotId }
+          : moistureStatus,
         elevationScale: null,
       });
       simEvents.emit('invalidate');
@@ -206,11 +231,11 @@ export const useSimStore = create<SimStore>()((set, get) => {
       target.step();
     }, Math.max(25, 1000 / get().speedTps));
   };
-  const rebuild = (config: GridConfig) => {
+  const rebuild = (config: GridConfig, replayId?: string) => {
     get().pause();
     weatherToken++;
     const previous = engine;
-    engine = buildEngine(config, previous);
+    engine = buildEngine(config, previous, replayId);
     const token = engineToken;
     wireTick();
     const env = { ...engine.env };
@@ -227,6 +252,7 @@ export const useSimStore = create<SimStore>()((set, get) => {
       spreadScale: engine.tuning.spreadScale,
       fuelData: fuelStatus,
       elevationData: elevationStatus,
+      moistureData: moistureStatus,
       engineStatus: 'loading',
       engineDetail: 'Waiting for elevation, fuel, moisture, and factor preparation…',
       elevationScale: null,
@@ -256,6 +282,9 @@ export const useSimStore = create<SimStore>()((set, get) => {
     elevationScale: null,
     minutesPerTick: engine.tuning.minutesPerTick,
     displayMode: 'fuel',
+    moistureClass: '1h',
+    moistureData: moistureStatus,
+    moistureSnapshots: [],
     viewBbox: engine.grid.bbox,
 
     play() {
@@ -334,10 +363,29 @@ export const useSimStore = create<SimStore>()((set, get) => {
       set({ spreadScale: scale });
     },
     setDisplayMode(mode) {
-      if (mode === 'elevation' && get().engineStatus !== 'ready' && get().displayMode !== 'elevation') return;
+      if ((mode === 'elevation' || mode === 'moisture') && get().engineStatus !== 'ready' && get().displayMode !== mode) return;
       if (mode === get().displayMode) return;
       set({ displayMode: mode });
       simEvents.emit('invalidate');
+    },
+    setMoistureClass(moistureClass) {
+      if (moistureClass === get().moistureClass) return;
+      set({ moistureClass });
+      simEvents.emit('invalidate');
+    },
+    async refreshMoistureSnapshots() {
+      try {
+        set({ moistureSnapshots: await moistureStorage.list() });
+      } catch {
+        set({ moistureSnapshots: [] });
+      }
+    },
+    replayMoistureSnapshot(id) {
+      rebuild(gridConfigFromBBox(engine.grid.bbox, engine.grid.seed, engine.grid.cols), id);
+    },
+    async deleteMoistureSnapshot(id) {
+      await moistureStorage.delete(id);
+      set({ moistureSnapshots: await moistureStorage.list() });
     },
     setViewBbox(bbox) {
       set({ viewBbox: bbox });
