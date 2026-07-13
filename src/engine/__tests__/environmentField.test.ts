@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { SimulationEngine, type EngineOptions } from '../engine';
-import { defaultDeadFuelMoisture, uniformElevation, uniformFuel } from '../data/synthetic';
+import { benchmarkDeadFuelMoisture, uniformElevation, uniformFuel } from '../data/synthetic';
 import { ConstantEnvironmentField, FBFM, type EnvironmentField, type EnvironmentState, type GridConfig } from '../types';
 
 const GRID: GridConfig = {
@@ -13,7 +13,7 @@ const GRID: GridConfig = {
 const MANUAL: EnvironmentState = { windSpeedMps: 7, windFromDeg: 270, relHumidityPct: 31, airTempC: 29 };
 
 function providers(): EngineOptions['providers'] {
-  return { elevation: uniformElevation(), fuel: uniformFuel(FBFM.GR2), deadFuelMoisture: defaultDeadFuelMoisture };
+  return { elevation: uniformElevation(), fuel: uniformFuel(FBFM.GR2), deadFuelMoisture: benchmarkDeadFuelMoisture };
 }
 
 function stateHash(state: Uint8Array): string {

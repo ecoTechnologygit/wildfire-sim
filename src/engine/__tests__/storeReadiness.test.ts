@@ -8,18 +8,14 @@ interface Deferred {
 }
 
 function deferred(): Deferred {
-  let resolve = () => {};
-  let reject = (_error: Error) => {};
-  const promise = new Promise<void>((ok, fail) => {
-    resolve = ok;
-    reject = fail;
-  });
+  const { promise, resolve, reject } = Promise.withResolvers<void>();
   return { promise, resolve, reject };
 }
 
 const controls = vi.hoisted(() => ({
   elevation: [] as Deferred[],
   fuel: [] as Deferred[],
+  moistureFactoryCalls: 0,
 }));
 
 vi.mock('../data/usgs3dep', () => ({
@@ -70,16 +66,19 @@ vi.mock('../data/landfire', () => ({
 }));
 
 vi.mock('../data/liveDeadFuelMoisture', () => ({
-  liveDeadFuelMoisture: (options?: { onStatus?: (status: unknown) => void }) => ({
-    id: 'moisture-test',
-    source: { name: 'moisture test', mode: 'synthetic' },
-    fill(grid: { deadFuelMoisture1hPct: Float32Array; deadFuelMoisture10hPct: Float32Array; deadFuelMoisture100hPct: Float32Array }) {
-      grid.deadFuelMoisture1hPct.fill(6);
-      grid.deadFuelMoisture10hPct.fill(7);
-      grid.deadFuelMoisture100hPct.fill(8);
-      options?.onStatus?.({ mode: 'ready', detail: '100% coverage', replay: false, snapshotId: 'test', coveragePct: 100 });
-    },
-  }),
+  liveDeadFuelMoisture: (options?: { onStatus?: (status: unknown) => void }) => {
+    controls.moistureFactoryCalls++;
+    return {
+      id: 'moisture-test',
+      source: { name: 'mocked production live moisture', mode: 'live' },
+      fill(grid: { deadFuelMoisture1hPct: Float32Array; deadFuelMoisture10hPct: Float32Array; deadFuelMoisture100hPct: Float32Array }) {
+        grid.deadFuelMoisture1hPct.fill(6);
+        grid.deadFuelMoisture10hPct.fill(7);
+        grid.deadFuelMoisture100hPct.fill(8);
+        options?.onStatus?.({ mode: 'ready', detail: '100% coverage', replay: false, snapshotId: 'test', coveragePct: 100 });
+      },
+    };
+  },
 }));
 
 import { getEngine, useSimStore } from '../../state/store';
@@ -105,6 +104,12 @@ afterEach(() => {
 });
 
 describe('generation-scoped all-provider readiness', () => {
+  it('wires every production store generation through only liveDeadFuelMoisture', () => {
+    expect(controls.moistureFactoryCalls).toBeGreaterThan(0);
+    expect(getEngine().grid.deadFuelMoisture1hPct[0]).toBe(6);
+    expect(getEngine().grid.deadFuelMoisture10hPct[0]).toBe(7);
+    expect(getEngine().grid.deadFuelMoisture100hPct[0]).toBe(8);
+  });
   it('replaces the grid immediately, preserves requested elevation, and guards every simulation action until all settle', async () => {
     expect(useSimStore.getState().engineStatus).toBe('ready');
     useSimStore.getState().setDisplayMode('elevation');

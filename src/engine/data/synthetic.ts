@@ -37,10 +37,10 @@ export const syntheticFuel: LayerProvider = {
   },
 };
 
-/** Deterministic Scott & Burgan benchmark dead-fuel moisture (percent dry mass). */
-export const defaultDeadFuelMoisture: LayerProvider = {
-  id: 'dead-fuel-moisture-default',
-  source: { name: 'Synthetic 6% / 7% / 8% dead-fuel moisture', mode: 'synthetic', note: 'Typed fixture pending T4 live conditioning' },
+/** Explicit deterministic Scott & Burgan test/calibration fixture; never production wiring. */
+export const benchmarkDeadFuelMoisture: LayerProvider = {
+  id: 'dead-fuel-moisture-benchmark-fixture',
+  source: { name: 'TEST FIXTURE · 6% / 7% / 8% dead-fuel moisture', mode: 'synthetic', note: 'Controlled tests and calibration only; production is live gridMET/NBM/NFDRS4' },
   fill(grid: SimGrid) {
     grid.deadFuelMoisture1hPct.fill(6);
     grid.deadFuelMoisture10hPct.fill(7);

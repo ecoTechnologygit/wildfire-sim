@@ -3,7 +3,7 @@ import { SimulationEngine, type EngineOptions } from '../engine';
 import type { SpreadFactor } from '../factors';
 import { bboxFromCenter, gridConfigFromBBox } from '../grid';
 import {
-  defaultDeadFuelMoisture,
+  benchmarkDeadFuelMoisture,
   rampElevation,
   syntheticFuel,
   uniformDeadFuelMoisture,
@@ -27,7 +27,7 @@ function manualField(patch: Partial<EnvironmentState> = {}): ConstantEnvironment
 
 function flatFuel(
   fuelCode = FBFM.GR2,
-  moisture = defaultDeadFuelMoisture,
+  moisture = benchmarkDeadFuelMoisture,
   elevation = uniformElevation(500),
 ): EngineOptions['providers'] {
   return { elevation, fuel: uniformFuel(fuelCode), deadFuelMoisture: moisture };
@@ -239,7 +239,7 @@ describe('Rothermel engine integration', () => {
   });
 
   it('uses the prepared terrain gradient (north-rising ramp advances north)', () => {
-    const sim = makeEngine({ providers: flatFuel(FBFM.GR2, defaultDeadFuelMoisture, rampElevation(8, 'north')) });
+    const sim = makeEngine({ providers: flatFuel(FBFM.GR2, benchmarkDeadFuelMoisture, rampElevation(8, 'north')) });
     igniteBlock(sim, 24, 24);
     for (let tick = 0; tick < 45; tick++) sim.step();
     expect(footprint(sim).length).toBeGreaterThan(4);
@@ -268,7 +268,7 @@ describe('Rothermel engine integration', () => {
   });
 
   it('different seeds still produce different synthetic fuel fixtures', () => {
-    const providers = (): EngineOptions['providers'] => ({ elevation: uniformElevation(), fuel: syntheticFuel, deadFuelMoisture: defaultDeadFuelMoisture });
+    const providers = (): EngineOptions['providers'] => ({ elevation: uniformElevation(), fuel: syntheticFuel, deadFuelMoisture: benchmarkDeadFuelMoisture });
     const a = makeEngine({ seed: 1, providers: providers() });
     const b = makeEngine({ seed: 2, providers: providers() });
     expect(stateHash(a.grid.fuel)).not.toBe(stateHash(b.grid.fuel));

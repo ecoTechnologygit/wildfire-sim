@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { SimGrid } from '../grid';
-import { defaultDeadFuelMoisture, uniformDeadFuelMoisture } from '../data/synthetic';
+import { benchmarkDeadFuelMoisture, uniformDeadFuelMoisture } from '../data/synthetic';
 
 function grid(): SimGrid {
   return new SimGrid({
@@ -21,11 +21,11 @@ describe('dead-fuel moisture provider contract', () => {
     expect([...target.deadFuelMoisture100hPct]).toEqual([22, 22, 22, 22, 22, 22]);
   });
 
-  it('uses a deterministic nonzero 6/7/8 benchmark fixture pending T4', () => {
+  it('uses an explicitly test-only deterministic 6/7/8 benchmark fixture', () => {
     const first = grid();
     const second = grid();
-    defaultDeadFuelMoisture.fill(first);
-    defaultDeadFuelMoisture.fill(second);
+    benchmarkDeadFuelMoisture.fill(first);
+    benchmarkDeadFuelMoisture.fill(second);
     expect(first.deadFuelMoisture1hPct).toEqual(second.deadFuelMoisture1hPct);
     expect(first.deadFuelMoisture10hPct).toEqual(second.deadFuelMoisture10hPct);
     expect(first.deadFuelMoisture100hPct).toEqual(second.deadFuelMoisture100hPct);

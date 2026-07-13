@@ -8,7 +8,7 @@ const view = vi.hoisted(() => ({
     engineStatus: 'loading' as 'loading' | 'ready' | 'error',
     elevationScale: null as null | { minM: number; maxM: number },
     moistureClass: '1h' as '1h' | '10h' | '100h',
-    moistureData: { mode: 'ready', replay: false, snapshotId: 'snapshot-a', nbmValidHourMs: Date.UTC(2026, 5, 1, 12), gridMetValidDayMs: Date.UTC(2026, 5, 1) },
+    moistureData: { mode: 'ready' as 'loading' | 'ready' | 'error' | 'replay-unavailable', replay: false, snapshotId: 'snapshot-a', nbmValidHourMs: Date.UTC(2026, 5, 1, 12), gridMetValidDayMs: Date.UTC(2026, 5, 1), provenance: { oneHour: { kind: 'derived' as const, source: 'PREPARED NBM + PINNED NFDRS4', validTimeMs: Date.UTC(2026, 5, 1, 12), ageMs: 0 }, tenHour: { kind: 'derived' as const, source: 'PREPARED NBM + PINNED NFDRS4', validTimeMs: Date.UTC(2026, 5, 1, 12), ageMs: 0 }, hundredHour: { kind: 'direct' as const, source: 'PREPARED GRIDMET DIRECT', validTimeMs: Date.UTC(2026, 5, 1), ageMs: 0 } } },
     setDisplayMode: vi.fn(),
     setMoistureClass: vi.fn(),
   },
@@ -77,10 +77,10 @@ describe('exclusive base data legend', () => {
     let markup = renderToStaticMarkup(createElement(Legend));
     expect(markup).toContain('1H DEAD-FUEL MOISTURE · % DRY MASS');
     expect(markup).toContain('0%'); expect(markup).toContain('85%');
-    expect(markup).toContain('DERIVED · OPEN-METEO NCEP NBM CONUS + NFDRS 2016 NELSON');
+    expect(markup).toContain('DERIVED · PREPARED NBM + PINNED NFDRS4');
     view.state.moistureClass = '100h'; view.state.moistureData.replay = true;
     markup = renderToStaticMarkup(createElement(Legend));
-    expect(markup).toContain('40%'); expect(markup).toContain('DIRECT · GRIDMET 100-HOUR');
+    expect(markup).toContain('40%'); expect(markup).toContain('DIRECT · PREPARED GRIDMET DIRECT');
     expect(markup).toContain('REPLAY · snapshot-a');
   });
 });

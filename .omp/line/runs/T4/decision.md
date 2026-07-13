@@ -1,23 +1,27 @@
-# T4 decision record
+# T4 rework #1 decision record
 
-## Source composition
-The provider uses exactly two immutable response payloads: gridMET NCSS NetCDF Classic for direct 100-hour moisture and Open-Meteo `ncep_nbm_conus` JSON for the 73-point (initial boundary plus 72 complete UTC advances) Nelson history. The latest complete UTC hour is selected once during preparation. gridMET is interpolated in UTC only when bracketed; the newest value is held without trend only through 48 hours. No manual weather state enters conditioning.
+## Scientific model
+The conditioner is a deterministic TypeScript translation of FireLab NFDRS4 `DeadFuelMoisture` 1.0.0 at commit `c6368b0f317fff33ab5358b95078919fa25d5550` (`lib/NFDRS4/src/deadfuelmoisture.cpp` and `include/deadfuelmoisture.h`), which identifies itself as Nelson (2000) modified by Bevins (2005). It uses the standard NFDRS4 0.2 cm and 0.64 cm sticks, adsorption coefficients, radial nodes, heat/moisture diffusion, rain runoff, condensation, evaporation, sorption, and exact reference update ordering. The first sample initializes every radial node to the NFDRS4 sorption-isotherm equilibrium; samples 1–72 are complete one-hour updates. We preserve the upstream loop’s deliberate/observable first-substep update ordering rather than “correcting” it.
 
-## Validation and sampling
-The CDF-1 reader is intentionally narrow rather than a general NetCDF abstraction: it validates the published variable, `time,lat,lon` shape, WGS84 axis units, percent units, 0.1 packing, both 32767 fill attributes, monotonic axes, and bounds before exposing values. Both source products are normalized to south-first regular grids, then sampled at simulation-cell centers with a four-corner, edge-inclusive bilinear contract. Any invalid corner poisons a burnable target; nonburnable targets may remain masked. Fuel/elevation preparation remains concurrent, but moisture is sequenced after fuel so burnability coverage is authoritative.
+Independent vectors were produced by compiling the pinned upstream C++ with `clang++ -std=c++17 -O2`, initializing it identically, calling `DeadFuelMoisture::update(et=1, prcpAsAmnt=true)` for 72 observations, and recording `100 * meanWtdMoisture()`. The TypeScript port was not involved in vector generation. A $10^{-9}$ percent-dry-mass tolerance catches coefficient, solar, rain, transition-order, and final-hour/off-by-one changes.
 
-## Physical model
-The hourly conditioner uses the Nelson/NFDRS adsorption and desorption equilibrium boundaries, solar surface heating, class-specific exponential time constants, rain saturation, nighttime condensation, and subsequent evaporation. State and output remain percent oven-dry mass and are capped only at the physical 85%/60% class limits. This is preparation-only work; Rothermel continues to read T5's three typed arrays allocation-free.
+## Strict sources and geography
+The gridMET decoder remains intentionally CDF-1-specific. It validates list tags/counts, dimension IDs and lengths, unique names/attributes, supported scalar/packed types, exact aligned sizes and non-overlapping offsets, finite regular WGS84 axes with CF axis/standard-name metadata, an EPSG:4326 latitude/longitude grid mapping, exact packing/fill/missing metadata, finite unique daily UTC time values, and strict 0–40% values. It normalizes to a south-first regular lattice only after proving regularity. Temporal selection validates daily cadence even for in-memory callers; spatial sampling requires four finite corners at every inclusive source-center edge.
 
-## Replay
-IndexedDB has manifest and content-addressed payload stores. SHA-256 is computed over exact response bytes; one read-write transaction stores both blobs and the versioned manifest before arrays install/readiness. Replay performs no fetch, verifies schema/hash/geometry/request identity/Nelson version/source valid times, reruns the same decode/conditioning/sampling path, and surfaces every replay failure as `SNAPSHOT UNAVAILABLE`. Deletion reference-counts hashes across manifests.
+Lower-48 support uses a Census-derived contiguous-US perimeter and requires all four corners of the simulation bbox plus one gridMET-cell collar to lie inside it. This intentionally rejects ocean, Canada, Mexico, Alaska/Hawaii, and coastal/cross-border collars before any fetch. NBM uses the same production geography gate, aligned UTC valid hours, named model/variables, exact timelines and units, physical bounds, and a unique ordered regular returned lattice within the NBM snap tolerance; unrelated, duplicate, swapped, irregular, or distant members cannot be assigned by array position.
 
-## Presentation
-Moisture is one exclusive display mode with a separate 1h/10h/100h selector. Class changes emit the existing full invalidation event; ordinary ticks continue to repaint only active/changed fire cells. Fixed endpoint scales are 0–85%, 0–60%, and 0–40%; nonburnable cells are transparent and fire/burned state is composed first. Legend and status use provider metadata rather than reconstructing provenance during ticks.
+## Atomic live and replay behavior
+Live preparation stages all arrays, metadata, and exact payload identities without touching the grid. Freshness and all burnable-cell coverage are checked before one IndexedDB transaction stores both exact response blobs plus the complete manifest; only then are all three typed arrays installed. Any network, HTTP, decode, conditioning, coverage, quota, transaction, or freshness failure leaves every prior array unchanged and cannot load a cached snapshot.
+
+Schema 2 manifests structurally validate every untrusted IndexedDB value and identify target CRS/registration/orientation, both requested/returned NBM lattices, decoded gridMET lattice, collar, sampling, CDF packing, model/variables, temporal selection/hold/cadence, conditioning lookback/step/initialization, source times, request URLs, algorithm version, hashes, and lengths. Replay validates these identities, performs zero fetches, reruns the same source path, and must recreate byte-identical `Float32Array`s. IndexedDB save explicitly aborts on synchronous storage/quota errors; deletion removes blobs only after the last manifest reference.
+
+## Disclosure and rendering
+Provider errors retain any metadata known before freshness/storage failure. Status always distinguishes live composite state from replay/current-age exemption and displays both valid times, both ages, coverage, and identity. Legend provenance comes from the prepared provider status rather than hard-coded source claims. Snapshot controls disclose valid time, bbox, identity, limitations, and behaviorally invoke refresh/replay/delete.
+
+Moisture scale construction stays static and outside ticks. Explicit class and grid/snapshot invalidations repaint/upload exactly once; ordinary fire ticks update only dirty front row bands. All five nonburnable fuel models mask moisture, while exact burning and burned colors take precedence. Synthetic moisture was renamed and labeled as an explicit test/calibration benchmark; production store generations construct only `liveDeadFuelMoisture`.
 
 ## Alternatives rejected
-- Generic NetCDF packages: unnecessary weight for the required CDF-1 surface and less explicit metadata enforcement.
-- Previous/cached/live fallback: violates fail-closed source identity and reproducibility.
-- Nearest-neighbor or nodata weight renormalization: conceals source holes.
-- Storing prepared arrays only: cannot prove or rerun conditioning from exact upstream bytes.
-- Per-cell Open-Meteo requests or per-tick conditioning: exceeds request limits and violates the hot-path contract.
+- Hourly lag/equilibrium approximation: scientifically incompatible with the selected NFDRS4 Nelson stick state model.
+- General NetCDF package: broader surface area with less visible enforcement of this dataset’s exact CDF-1 contract.
+- Rectangular “CONUS” bounds, coordinate-position assignment, clamping, nearest fill, or nodata renormalization: each can silently claim unsupported or malformed source data.
+- Prepared-array persistence or last-known-good fallback: neither reproduces exact retained source inputs nor satisfies fail-closed live behavior.

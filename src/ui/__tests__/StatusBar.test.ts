@@ -12,7 +12,7 @@ const view = vi.hoisted(() => ({
     engineDetail: 'All configured providers settled',
     elevationData: { mode: 'ready' as 'loading' | 'ready' | 'error', detail: '100% coverage' },
     retryElevation: vi.fn(),
-    moistureData: { mode: 'ready', detail: 'retained composite', replay: true, snapshotId: 'm1-abc', coveragePct: 100, nbmAgeMs: 3_600_000, gridMetAgeMs: 86_400_000 },
+    moistureData: { mode: 'ready' as 'loading' | 'ready' | 'error' | 'replay-unavailable', detail: 'retained composite', replay: true, snapshotId: 'm2-abc', coveragePct: 100 as number | undefined, nbmValidHourMs: Date.UTC(2026, 5, 1, 12) as number | undefined, gridMetValidDayMs: Date.UTC(2026, 5, 1) as number | undefined, nbmAgeMs: 3_600_000 as number | undefined, gridMetAgeMs: 86_400_000 as number | undefined },
   },
 }));
 
@@ -46,11 +46,18 @@ describe('StatusBar weather provenance', () => {
     expect(markup).toContain('RETRY 3DEP');
     expect(markup).toContain('Mandatory USGS 3DEP elevation failed: no coverage');
   });
-  it('discloses moisture coverage, class ages, replay mode, and local identity', () => {
+  it('preserves and discloses both source times/ages, coverage, replay exemption, identity, and composite state', () => {
     view.state.engineStatus = 'ready';
-    const markup = renderToStaticMarkup(createElement(StatusBar));
+    let markup = renderToStaticMarkup(createElement(StatusBar));
     expect(markup).toContain('DEAD-FUEL MOISTURE · READY');
-    expect(markup).toContain('REPLAY · 100.0% COVERAGE · 1H/10H AGE 1.0H · 100H AGE 24.0H');
-    expect(markup).toContain('SNAPSHOT m1-abc');
+    expect(markup).toContain('REPLAY · CURRENT-AGE EXEMPT · 100.0% COVERAGE');
+    expect(markup).toContain('NBM VALID 2026-06-01T12:00:00.000Z · NBM AGE 1.0H');
+    expect(markup).toContain('GRIDMET VALID 2026-06-01T00:00:00.000Z · GRIDMET AGE 24.0H');
+    expect(markup).toContain('SNAPSHOT m2-abc');
+    view.state.moistureData.replay = false; view.state.moistureData.mode = 'error'; view.state.moistureData.detail = 'gridMET stale';
+    markup = renderToStaticMarkup(createElement(StatusBar)); expect(markup).toContain('LIVE COMPOSITE ERROR'); expect(markup).toContain('NBM VALID 2026-06-01T12:00:00.000Z');
+    view.state.moistureData.mode = 'loading'; view.state.moistureData.nbmValidHourMs = undefined; view.state.moistureData.gridMetValidDayMs = undefined; view.state.moistureData.nbmAgeMs = undefined; view.state.moistureData.gridMetAgeMs = undefined; view.state.moistureData.coveragePct = undefined;
+    markup = renderToStaticMarkup(createElement(StatusBar)); expect(markup).toContain('LIVE COMPOSITE LOADING · COVERAGE — · NBM VALID — · NBM AGE — · GRIDMET VALID — · GRIDMET AGE —');
+    view.state.moistureData.mode = 'replay-unavailable'; view.state.moistureData.replay = true; markup = renderToStaticMarkup(createElement(StatusBar)); expect(markup).toContain('DEAD-FUEL MOISTURE · REPLAY-UNAVAILABLE'); expect(markup).toContain('REPLAY · CURRENT-AGE EXEMPT');
   });
 });

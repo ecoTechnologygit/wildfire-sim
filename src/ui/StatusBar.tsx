@@ -51,10 +51,12 @@ export function StatusBar() {
         <div className="metric metric-inputs" title={moistureData.detail}>
           <span className="metric-label">DEAD-FUEL MOISTURE · {moistureData.mode.toUpperCase()}</span>
           <span className={`metric-value input-${moistureData.mode}`}>
-            {moistureData.replay ? 'REPLAY · ' : ''}
-            {moistureData.coveragePct == null ? 'COVERAGE —' : `${moistureData.coveragePct.toFixed(1)}% COVERAGE`}
-            {moistureData.nbmAgeMs == null ? '' : ` · 1H/10H AGE ${(moistureData.nbmAgeMs / 3600000).toFixed(1)}H`}
-            {moistureData.gridMetAgeMs == null ? '' : ` · 100H AGE ${(moistureData.gridMetAgeMs / 3600000).toFixed(1)}H`}
+            {moistureData.replay ? 'REPLAY · CURRENT-AGE EXEMPT' : `LIVE COMPOSITE ${moistureData.mode === 'ready' ? 'FRESH' : moistureData.mode.toUpperCase()}`}
+            {moistureData.coveragePct == null ? ' · COVERAGE —' : ` · ${moistureData.coveragePct.toFixed(1)}% COVERAGE`}
+            {moistureData.nbmValidHourMs == null ? ' · NBM VALID —' : ` · NBM VALID ${new Date(moistureData.nbmValidHourMs).toISOString()}`}
+            {moistureData.nbmAgeMs == null ? ' · NBM AGE —' : ` · NBM AGE ${(moistureData.nbmAgeMs / 3600000).toFixed(1)}H`}
+            {moistureData.gridMetValidDayMs == null ? ' · GRIDMET VALID —' : ` · GRIDMET VALID ${new Date(moistureData.gridMetValidDayMs).toISOString()}`}
+            {moistureData.gridMetAgeMs == null ? ' · GRIDMET AGE —' : ` · GRIDMET AGE ${(moistureData.gridMetAgeMs / 3600000).toFixed(1)}H`}
           </span>
           {moistureData.snapshotId && <span className="metric-label">SNAPSHOT {moistureData.snapshotId}</span>}
         </div>

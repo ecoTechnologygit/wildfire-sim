@@ -25,6 +25,7 @@ export function Legend() {
   const elevationSelectedButBlocked = displayMode === 'elevation' && engineStatus !== 'ready';
   const showElevation = displayMode === 'elevation' && engineStatus === 'ready' && elevationScale;
   const showMoisture = displayMode === 'moisture' && engineStatus === 'ready' && moistureData?.mode === 'ready';
+  const selectedProvenance = moistureClass === '1h' ? moistureData?.provenance?.oneHour : moistureClass === '10h' ? moistureData?.provenance?.tenHour : moistureData?.provenance?.hundredHour;
 
   return (
     <div className="legend">
@@ -94,9 +95,9 @@ export function Legend() {
             <span className="lg-chip">{MOISTURE_SCALES[moistureClass].max}%</span>
           </div>
           <div>
-            {moistureClass === '100h' ? 'DIRECT · GRIDMET 100-HOUR' : 'DERIVED · OPEN-METEO NCEP NBM CONUS + NFDRS 2016 NELSON'}
-            {' · VALID '}
-            {new Date(moistureClass === '100h' ? moistureData.gridMetValidDayMs! : moistureData.nbmValidHourMs!).toISOString()}
+            {selectedProvenance
+              ? `${selectedProvenance.kind.toUpperCase()} · ${selectedProvenance.source} · VALID ${new Date(selectedProvenance.validTimeMs).toISOString()}`
+              : 'SOURCE PROVENANCE UNAVAILABLE'}
           </div>
           {moistureData.replay && <strong>REPLAY · {moistureData.snapshotId}</strong>}
         </div>
