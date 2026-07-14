@@ -62,7 +62,7 @@ export class SimulationEngine {
   readonly grid: SimGrid;
   readonly registry = new FactorRegistry();
   readonly tuning: SimTuning;
-  /** Settles only after every provider/factor prepare for this engine settles. */
+  /** Settles after required local-spread providers/factors prepare; EVT remains fail-closed for spotting only. */
   readonly ready: Promise<void>;
   readiness: 'loading' | 'ready' | 'error' = 'loading';
   readinessError: Error | null = null;
@@ -88,12 +88,20 @@ export class SimulationEngine {
   private readonly burnTicksByCode: Uint16Array;
   /** One caller-owned source-local sample, reused for every burning cell. */
   private readonly localEnv: EnvironmentState = { ...DEFAULT_ENV };
+  /** Exact per-source samples bridge ordered local proposals to sorted ember proposals without re-sampling. */
+  private readonly sourceWindSpeed: Float64Array;
+  private readonly sourceWindFrom: Float64Array;
+  private readonly sourceHumidity: Float64Array;
+  private readonly sourceAirTemp: Float64Array;
+  private readonly sourceWindTowardE: Float64Array;
+  private readonly sourceWindTowardN: Float64Array;
   /** Terrain gradient prepared once after elevation loads; indexed per source cell. */
   private readonly slopeGrade: Float32Array;
   private readonly slopeTowardE: Float32Array;
   private readonly slopeTowardN: Float32Array;
   /** Reused frozen-frontier and proposal storage: no proposal-time allocations. */
   private readonly frontier: number[] = [];
+  private readonly emberFrontier: number[] = [];
   private readonly localProposal: Uint8Array;
   private readonly emberProposal: Uint8Array;
   private readonly emberSourceProposal: Int32Array;
@@ -128,6 +136,12 @@ export class SimulationEngine {
       }
     }
     this.slopeGrade = new Float32Array(this.grid.size);
+    this.sourceWindSpeed = new Float64Array(this.grid.size);
+    this.sourceWindFrom = new Float64Array(this.grid.size);
+    this.sourceHumidity = new Float64Array(this.grid.size);
+    this.sourceAirTemp = new Float64Array(this.grid.size);
+    this.sourceWindTowardE = new Float64Array(this.grid.size);
+    this.sourceWindTowardN = new Float64Array(this.grid.size);
     this.slopeTowardE = new Float32Array(this.grid.size);
     this.slopeTowardN = new Float32Array(this.grid.size);
     this.localProposal = new Uint8Array(this.grid.size);
@@ -163,14 +177,27 @@ export class SimulationEngine {
     for (const slot of this.registry.list()) enqueue(() => slot.factor.prepare?.({ grid: this.grid, env: this.env }));
     if (opts.providers.spottingEligibility) {
       this.spottingStatus = 'loading';
-      const eligibility = Promise.all(rasterPrerequisites)
-        .then(() => opts.providers.spottingEligibility!.fill(this.grid))
-        .then(() => { this.spottingStatus = 'ready'; })
-        .catch((error: unknown) => {
-          this.spottingStatus = 'unavailable';
-          this.spottingError = error instanceof Error ? error.message : String(error);
-        });
-      pending.push(eligibility);
+      const markUnavailable = (error: unknown) => {
+        this.spottingStatus = 'unavailable';
+        this.spottingError = error instanceof Error ? error.message : String(error);
+      };
+      const prepareSpottingEligibility = () => {
+        try {
+          const work = opts.providers.spottingEligibility!.fill(this.grid);
+          if (work && typeof work.then === 'function') {
+            void work.then(
+              () => { this.spottingStatus = 'ready'; },
+              markUnavailable,
+            );
+          } else this.spottingStatus = 'ready';
+        } catch (error) {
+          markUnavailable(error);
+        }
+      };
+      // EVT is mandatory for spotting but must not hold ordinary local spread
+      // hostage to an external request. Until this settles, spotting is inert.
+      if (rasterPrerequisites.length === 0) prepareSpottingEligibility();
+      else void Promise.all(rasterPrerequisites).then(prepareSpottingEligibility, markUnavailable);
     }
     if (pending.length === 0) {
       try {
@@ -255,14 +282,20 @@ export class SimulationEngine {
 
     this.frontier.length = 0;
     for (const source of this.burning) this.frontier.push(source);
-    this.frontier.sort(NUMERIC_ASCENDING);
+    this.emberFrontier.length = 0;
+    for (const source of this.frontier) this.emberFrontier.push(source);
+    this.emberFrontier.sort(NUMERIC_ASCENDING);
     this.localProposal.fill(0);
     this.emberProposal.fill(0);
     this.emberSourceProposal.fill(-1);
     this.proposalTargets.length = 0;
     let representativeRisk = -1;
+    let representativeSource = -1;
     const spottingActive = this.spottingEnabled && this.spottingStatus === 'ready';
 
+    // Preserve the established active-front sampling sequence for local spread.
+    // Cache every source once so the deterministic ember phase can use its
+    // sorted frozen frontier without a second environment-field read.
     for (const from of this.frontier) {
       const row = grid.rowOf(from);
       const col = grid.colOf(from);
@@ -270,9 +303,16 @@ export class SimulationEngine {
       const lng = grid.bbox.west + ((col + .5) / grid.cols) * (grid.bbox.east - grid.bbox.west);
       field.sampleInto(lat, lng, this.localEnv);
       this.prepareSourceWind(ctx);
+      this.sourceWindSpeed[from] = this.localEnv.windSpeedMps;
+      this.sourceWindFrom[from] = this.localEnv.windFromDeg;
+      this.sourceHumidity[from] = this.localEnv.relHumidityPct;
+      this.sourceAirTemp[from] = this.localEnv.airTempC;
+      this.sourceWindTowardE[from] = ctx.windTowardE;
+      this.sourceWindTowardN[from] = ctx.windTowardN;
       const sourceRisk = computeRiskScore(this.localEnv);
-      if (sourceRisk > representativeRisk) {
+      if (sourceRisk > representativeRisk || (sourceRisk === representativeRisk && (representativeSource < 0 || from < representativeSource))) {
         representativeRisk = sourceRisk;
+        representativeSource = from;
         this.copyEnvironment(this.localEnv, this.env);
         this.representativeSample = 'active-front';
       }
@@ -304,11 +344,20 @@ export class SimulationEngine {
           this.localProposal[to] = 1;
         }
       }
+    }
 
-      // Phase 2: research-only nonlocal candidates. This is intentionally
-      // outside the per-neighbour Rothermel path and consumes an ember-only,
-      // source-addressed stream.
-      if (!spottingActive) continue;
+    // Phase 2: research-only nonlocal candidates. A sorted, frozen source
+    // order and source-addressed ember stream make this independent of local
+    // traversal while using the exact local sample captured above.
+    if (spottingActive) for (const from of this.emberFrontier) {
+      const row = grid.rowOf(from);
+      const col = grid.colOf(from);
+      this.localEnv.windSpeedMps = this.sourceWindSpeed[from]!;
+      this.localEnv.windFromDeg = this.sourceWindFrom[from]!;
+      this.localEnv.relHumidityPct = this.sourceHumidity[from]!;
+      this.localEnv.airTempC = this.sourceAirTemp[from]!;
+      ctx.windTowardE = this.sourceWindTowardE[from]!;
+      ctx.windTowardN = this.sourceWindTowardN[from]!;
       if (!isDouglasFirEligibleEvt(grid.evt[from])) {
         this.emberEvents.push(this.tick, from, -1, 0, 0, this.localEnv.windSpeedMps, false, EmberEventOutcome.Rejected, 'uncalibrated-source');
         continue;
