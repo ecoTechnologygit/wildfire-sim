@@ -1,0 +1,105 @@
+import { fromArrayBuffer } from 'geotiff';
+import { FUEL_BURNABLE } from '../types';
+import type { SimGrid } from '../grid';
+import { isDouglasFirEligibleEvt } from '../spotting';
+import type { LayerProvider } from './providers';
+
+export const LF2024_EVT_IMAGE_SERVER = 'https://lfps.usgs.gov/arcgis/rest/services/Landfire_LF2024/LF2024_EVT_CONUS/ImageServer';
+const FETCH_TIMEOUT_MS = 20_000;
+const MAX_REQUEST_SIZE = 2048;
+const EVT_NODATA = -9999;
+
+export interface EvtDataStatus {
+  mode: 'loading' | 'ready' | 'unavailable';
+  detail: string;
+  eligibleCells: number;
+  uncalibratedCells: number;
+}
+
+export interface EvtRaster {
+  data: Int16Array;
+  width: number;
+  height: number;
+  west: number;
+  north: number;
+  dLng: number;
+  dLat: number;
+  nodata: number;
+}
+
+/** Georeferenced nearest-neighbour EVT resampling; returns burnable cells without valid coverage. */
+export function applyEvtRaster(grid: SimGrid, raster: EvtRaster): number {
+  const dLngGrid = (grid.bbox.east - grid.bbox.west) / grid.cols;
+  const dLatGrid = (grid.bbox.north - grid.bbox.south) / grid.rows;
+  let uncoveredBurnable = 0;
+  for (let r = 0; r < grid.rows; r++) {
+    const lat = grid.bbox.north - (r + .5) * dLatGrid;
+    const sourceRow = Math.floor((raster.north - lat) / raster.dLat);
+    for (let c = 0; c < grid.cols; c++) {
+      const lng = grid.bbox.west + (c + .5) * dLngGrid;
+      const sourceCol = Math.floor((lng - raster.west) / raster.dLng);
+      const i = r * grid.cols + c;
+      const valid = sourceRow >= 0 && sourceRow < raster.height && sourceCol >= 0 && sourceCol < raster.width;
+      const value = valid ? raster.data[sourceRow * raster.width + sourceCol] : raster.nodata;
+      grid.evt[i] = value;
+      if (FUEL_BURNABLE[grid.fuel[i]] !== 0 && value === raster.nodata) uncoveredBurnable++;
+    }
+  }
+  return uncoveredBurnable;
+}
+
+export async function fetchLf2024Evt(grid: SimGrid): Promise<EvtRaster> {
+  const { west, south, east, north } = grid.bbox;
+  const dLng = (east - west) / grid.cols;
+  const dLat = (north - south) / grid.rows;
+  const size = Math.min(MAX_REQUEST_SIZE, Math.ceil(Math.max(grid.cols, grid.rows * dLng / dLat)));
+  const url = `${LF2024_EVT_IMAGE_SERVER}/exportImage?bbox=${west},${south},${east},${north}` +
+    `&bboxSR=4326&imageSR=4326&size=${size},${size}&format=tiff&pixelType=S16&interpolation=RSP_NearestNeighbor&f=image`;
+  const response = await fetch(url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+  const contentType = response.headers.get('content-type') ?? '';
+  if (!response.ok) throw new Error(`LF2024 EVT HTTP ${response.status}`);
+  if (!contentType.includes('tiff')) throw new Error(`LF2024 EVT returned ${contentType || 'unknown content'} instead of GeoTIFF`);
+  const tiff = await fromArrayBuffer(await response.arrayBuffer());
+  const image = await tiff.getImage();
+  const [westEdge, southEdge, eastEdge, northEdge] = image.getBoundingBox();
+  if (!(eastEdge > westEdge) || !(northEdge > southEdge)) throw new Error('LF2024 EVT GeoTIFF is missing valid georeferencing');
+  if (image.getSampleFormat(0) !== 2 || image.getBitsPerSample(0) !== 16) throw new Error('LF2024 EVT GeoTIFF must be thematic S16');
+  const nodata = Number(image.getGDALNoData());
+  if (nodata !== EVT_NODATA) throw new Error(`LF2024 EVT GeoTIFF nodata must be ${EVT_NODATA}`);
+  const values = (await image.readRasters())[0];
+  if (!(values instanceof Int16Array)) throw new Error('LF2024 EVT GeoTIFF did not decode S16 values');
+  const width = image.getWidth(); const height = image.getHeight();
+  const raster = { data: values, width, height, west: westEdge, north: northEdge, dLng: (eastEdge - westEdge) / width, dLat: (northEdge - southEdge) / height, nodata };
+  // Server metadata documents 30 m native cells; reject clearly resampled/nonphysical data.
+  const metersPerDeg = 111_320;
+  const nativeM = raster.dLat * metersPerDeg;
+  if (!(nativeM > 20 && nativeM < 40)) throw new Error(`LF2024 EVT requires documented 30 m native resolution; received ${nativeM.toFixed(1)} m`);
+  return raster;
+}
+
+/** Mandatory companion to LF2024 FBFM40. Failure disables spotting only; it never invents eligibility. */
+export function landfireEvt(onStatus?: (status: EvtDataStatus) => void): LayerProvider {
+  return {
+    id: 'spotting-evt-landfire',
+    source: { name: 'LANDFIRE LF2024 EVT', mode: 'live', url: LF2024_EVT_IMAGE_SERVER, note: 'Mandatory 30 m S16 thematic eligibility raster for research-only spotting.' },
+    async fill(grid) {
+      onStatus?.({ mode: 'loading', detail: 'Fetching mandatory LF2024 EVT eligibility…', eligibleCells: 0, uncalibratedCells: 0 });
+      try {
+        const raster = await fetchLf2024Evt(grid);
+        const uncovered = applyEvtRaster(grid, raster);
+        if (uncovered > 0) throw new Error(`LF2024 EVT lacks complete coverage for ${uncovered} burnable cells`);
+        let eligibleCells = 0;
+        let uncalibratedCells = 0;
+        for (let i = 0; i < grid.size; i++) {
+          if (FUEL_BURNABLE[grid.fuel[i]] === 0) continue;
+          if (isDouglasFirEligibleEvt(grid.evt[i])) eligibleCells++;
+          else uncalibratedCells++;
+        }
+        onStatus?.({ mode: 'ready', detail: 'LF2024 EVT · 30 m native · GROUP-LEVEL ELIGIBILITY', eligibleCells, uncalibratedCells });
+      } catch (error) {
+        onStatus?.({ mode: 'unavailable', detail: error instanceof Error ? error.message : String(error), eligibleCells: 0, uncalibratedCells: 0 });
+        throw error;
+      }
+    }
+  };
+}

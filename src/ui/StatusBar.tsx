@@ -1,5 +1,6 @@
 import { useSimStore } from '../state/store';
 import { formatHa, formatSimTime } from './format';
+const UNAVAILABLE_SPOTTING = { mode: 'unavailable' as const, detail: 'LF2024 EVT eligibility unavailable' };
 
 export function StatusBar() {
   const stats = useSimStore((s) => s.stats);
@@ -16,6 +17,8 @@ export function StatusBar() {
     : moistureData?.livePolicy === 'degraded'
       ? `DEGRADED LIVE · GRIDMET ≤${(moistureData.gridMetFreshnessLimitMs ?? 0) / 3_600_000}H · NOT FOR OPERATIONAL DECISIONS`
       : `VERIFIED LIVE ${moistureData?.mode === 'ready' ? '· FRESH' : `· ${moistureData?.mode.toUpperCase()}`}`;
+  const spottingEnabled = useSimStore((s) => s.spottingEnabled ?? false);
+  const spottingData = useSimStore((s) => s.spottingData ?? UNAVAILABLE_SPOTTING);
 
   return (
     <header className="statusbar">
@@ -66,6 +69,12 @@ export function StatusBar() {
           {moistureData.snapshotId && <span className="metric-label">SNAPSHOT {moistureData.snapshotId}</span>}
         </div>
       )}
+      <div className="metric metric-inputs" title={spottingData.detail}>
+        <span className="metric-label">EMBER SPOTTING · {spottingEnabled ? 'ENABLED' : 'DISABLED'}</span>
+        <span className={`metric-value input-${spottingData.mode}`}>
+          LF2024 EVT {spottingData.mode.toUpperCase()} · GROUP-LEVEL ELIGIBILITY · RESEARCH-ONLY · SPHERICAL-PROXY
+        </span>
+      </div>
       <div className="statusbar-spacer" />
 
       <div className="metric metric-risk" title="Heuristic composite of wind, dryness and heat — not an official fire danger rating">

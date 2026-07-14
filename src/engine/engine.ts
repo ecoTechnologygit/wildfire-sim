@@ -1,6 +1,17 @@
 import { FactorRegistry, type InfluenceContext, type SpreadFactor } from './factors';
 import { SimGrid } from './grid';
-import { mulberry32, deriveSeed, type Rng } from './rng';
+import { mulberry32, mulberry32At, deriveSeed } from './rng';
+import {
+  EmberEventOutcome,
+  EmberEventRing,
+  expectedEmberCandidates,
+  isDouglasFirEligibleEvt,
+  randomFrontParameters,
+  sampleConditionalRandomFrontDistanceM,
+  samplePoisson,
+  albiniMaximumDistanceM,
+  SPHERICAL_PROXY_DISCLOSURE,
+} from './spotting';
 import type { ProviderSet } from './data/providers';
 import { computeRiskScore } from './risk';
 import {
@@ -16,7 +27,7 @@ import {
   type SimTuning,
   type TickStats,
 } from './types';
-import { hasRothermelFuelModel, midflameWindSpeedMps, rothermelSpreadRateMPerMin, type DeadFuelMoisturePct } from './rothermel';
+import { hasRothermelFuelModel, midflameWindSpeedMps, rothermelResult, rothermelSpreadRateMPerMin, type DeadFuelMoisturePct } from './rothermel';
 
 export interface EngineOptions {
   grid: GridConfig;
@@ -25,6 +36,8 @@ export interface EngineOptions {
   /** Complete provider set. Production elevation is mandatory and fail-closed. */
   providers: ProviderSet;
   /** Spread factors; defaults come from factors/index.ts at the call site. */
+  /** Independently controlled research-only nonlocal proposal mechanism. */
+  spottingEnabled?: boolean;
   factors: SpreadFactor[];
   factorOverrides?: Record<string, { enabled?: boolean; weight?: number }>;
 }
@@ -36,6 +49,7 @@ export interface EngineOptions {
  * than the calibrated pair rate for small p.
  */
 const CA_GEOMETRY_FACTOR = 1 + Math.SQRT2;
+const NUMERIC_ASCENDING = (a: number, b: number): number => a - b;
 
 /**
  * Probabilistic cellular-automaton wildfire engine.
@@ -59,8 +73,13 @@ export class SimulationEngine {
   /** Provenance of the values currently stored in `env`. */
   representativeSample: 'active-front' | 'grid-center' = 'grid-center';
   tick = 0;
+  /** Independent toggle; it is inert until the mandatory EVT coverage is ready. */
+  spottingEnabled: boolean;
+  spottingStatus: 'unavailable' | 'loading' | 'ready' = 'unavailable';
+  spottingError: string | null = null;
+  readonly emberEvents = new EmberEventRing();
+  readonly spottingDisclosure = SPHERICAL_PROXY_DISCLOSURE;
 
-  private rng: Rng;
   private burning: number[] = [];
   private burnedCount = 0;
   private lastIgnited = 0;
@@ -73,6 +92,13 @@ export class SimulationEngine {
   private readonly slopeGrade: Float32Array;
   private readonly slopeTowardE: Float32Array;
   private readonly slopeTowardN: Float32Array;
+  /** Reused frozen-frontier and proposal storage: no proposal-time allocations. */
+  private readonly frontier: number[] = [];
+  private readonly localProposal: Uint8Array;
+  private readonly emberProposal: Uint8Array;
+  private readonly emberSourceProposal: Int32Array;
+  private readonly proposalTargets: number[] = [];
+  private readonly nextBurning: number[] = [];
 
   constructor(opts: EngineOptions) {
     this.grid = new SimGrid(opts.grid);
@@ -86,7 +112,7 @@ export class SimulationEngine {
     this.environmentField = opts.environmentField;
     this.environmentField.resolveTick(0);
     this.sampleGridCenter(this.env);
-    this.rng = mulberry32(deriveSeed(opts.grid.seed, 0));
+    this.spottingEnabled = opts.spottingEnabled ?? false;
 
     // Attack window per fuel: traversal at the documented 6/7/8% benchmark
     // no-wind/no-slope Rothermel ROS, plus the catalog flaming residence.
@@ -104,6 +130,9 @@ export class SimulationEngine {
     this.slopeGrade = new Float32Array(this.grid.size);
     this.slopeTowardE = new Float32Array(this.grid.size);
     this.slopeTowardN = new Float32Array(this.grid.size);
+    this.localProposal = new Uint8Array(this.grid.size);
+    this.emberProposal = new Uint8Array(this.grid.size);
+    this.emberSourceProposal = new Int32Array(this.grid.size).fill(-1);
 
     for (const f of opts.factors) {
       this.registry.register(f, opts.factorOverrides?.[f.id]);
@@ -132,6 +161,17 @@ export class SimulationEngine {
     if (rasterPrerequisites.length === 0) enqueue(() => opts.providers.deadFuelMoisture.fill(this.grid));
     else pending.push(Promise.all(rasterPrerequisites).then(() => opts.providers.deadFuelMoisture.fill(this.grid)));
     for (const slot of this.registry.list()) enqueue(() => slot.factor.prepare?.({ grid: this.grid, env: this.env }));
+    if (opts.providers.spottingEligibility) {
+      this.spottingStatus = 'loading';
+      const eligibility = Promise.all(rasterPrerequisites)
+        .then(() => opts.providers.spottingEligibility!.fill(this.grid))
+        .then(() => { this.spottingStatus = 'ready'; })
+        .catch((error: unknown) => {
+          this.spottingStatus = 'unavailable';
+          this.spottingError = error instanceof Error ? error.message : String(error);
+        });
+      pending.push(eligibility);
+    }
     if (pending.length === 0) {
       try {
         this.finishPreparation();
@@ -163,6 +203,11 @@ export class SimulationEngine {
     field.resolveTick(this.tick * this.tuning.minutesPerTick);
     this.sampleGridCenter(this.env);
   }
+  /** Enable/disable nonlocal proposals without changing local spread readiness. */
+  setSpottingEnabled(enabled: boolean): void {
+    this.spottingEnabled = enabled;
+    this.emit();
+  }
 
   /** Ticks a cell of this fuel code sustains combustion on this grid (residence ÷ tick duration). */
   burnTicksFor(code: number): number {
@@ -190,8 +235,9 @@ export class SimulationEngine {
   }
 
   /**
-   * Advance one tick: every burning cell attempts to ignite its 8 neighbors,
-   * then burns down by one. Newly ignited cells start spreading next tick.
+   * Advance a frozen frontier in two proposal phases. Local and ember results
+   * are committed together, so source/neighbor traversal can never select a
+   * winner and a new ignition cannot spread until the following tick.
    */
   step(): TickStats {
     if (this.readiness !== 'ready') return this.stats();
@@ -200,27 +246,28 @@ export class SimulationEngine {
     const dirs = grid.dirs;
     const field = this.environmentField;
     field.resolveTick(this.tick * tuning.minutesPerTick);
-    const ctx: InfluenceContext = {
-      grid,
-      env: this.localEnv,
-      tick: this.tick,
-      windTowardE: 0,
-      windTowardN: 1,
-    };
-
+    const ctx: InfluenceContext = { grid, env: this.localEnv, tick: this.tick, windTowardE: 0, windTowardN: 1 };
     if (this.burning.length === 0) {
       this.sampleGridCenter(this.env);
       this.lastIgnited = 0;
       return this.stats();
     }
 
+    this.frontier.length = 0;
+    for (const source of this.burning) this.frontier.push(source);
+    this.frontier.sort(NUMERIC_ASCENDING);
+    this.localProposal.fill(0);
+    this.emberProposal.fill(0);
+    this.emberSourceProposal.fill(-1);
+    this.proposalTargets.length = 0;
     let representativeRisk = -1;
-    const ignited: number[] = [];
-    for (const from of this.burning) {
+    const spottingActive = this.spottingEnabled && this.spottingStatus === 'ready';
+
+    for (const from of this.frontier) {
       const row = grid.rowOf(from);
       const col = grid.colOf(from);
-      const lat = grid.bbox.north - ((row + 0.5) / grid.rows) * (grid.bbox.north - grid.bbox.south);
-      const lng = grid.bbox.west + ((col + 0.5) / grid.cols) * (grid.bbox.east - grid.bbox.west);
+      const lat = grid.bbox.north - ((row + .5) / grid.rows) * (grid.bbox.north - grid.bbox.south);
+      const lng = grid.bbox.west + ((col + .5) / grid.cols) * (grid.bbox.east - grid.bbox.west);
       field.sampleInto(lat, lng, this.localEnv);
       this.prepareSourceWind(ctx);
       const sourceRisk = computeRiskScore(this.localEnv);
@@ -229,63 +276,123 @@ export class SimulationEngine {
         this.copyEnvironment(this.localEnv, this.env);
         this.representativeSample = 'active-front';
       }
-      for (let d = 0; d < 8; d++) {
-        const dir = dirs[d];
+
+      // Phase 1: all ordinary eight-neighbor proposals from the tick-start state.
+      for (let d = 0; d < dirs.length; d++) {
+        const dir = dirs[d]!;
         const nr = row + dir.dr;
         const nc = col + dir.dc;
         if (!grid.inBounds(nr, nc)) continue;
         const to = nr * grid.cols + nc;
-        if (state[to] !== CellState.Fuel) continue;
-        if (FUEL_BURNABLE[fuel[to]] === 0) continue;
-
-        // Rothermel ROS is evaluated exactly once for this receiving fuel bed.
-        // Custom extension factors may still gate probability (for example a
-        // road firebreak), but fuel, moisture, wind, and slope have one path.
+        if (state[to] !== CellState.Fuel || FUEL_BURNABLE[fuel[to]] === 0) continue;
         const rosEff = rothermelSpreadRateMPerMin(
           fuel[to],
           grid.deadFuelMoisture1hPct[to] as DeadFuelMoisturePct,
           grid.deadFuelMoisture10hPct[to] as DeadFuelMoisturePct,
           grid.deadFuelMoisture100hPct[to] as DeadFuelMoisturePct,
           midflameWindSpeedMps(fuel[to], this.localEnv.windSpeedMps),
-          ctx.windTowardE,
-          ctx.windTowardN,
-          this.slopeGrade[from],
-          this.slopeTowardE[from],
-          this.slopeTowardN[from],
-          dir.ue,
-          dir.un,
+          ctx.windTowardE, ctx.windTowardN, this.slopeGrade[from], this.slopeTowardE[from], this.slopeTowardN[from], dir.ue, dir.un,
         );
-        if (rosEff <= 0) continue;
-        let p =
-          (tuning.spreadScale * tuning.minutesPerTick * rosEff * this.registry.combined(ctx, from, to, dir)) /
-          (dir.distM * CA_GEOMETRY_FACTOR);
-        if (p > tuning.maxSpreadProb) p = tuning.maxSpreadProb;
-
-        if (this.rng() < p) {
-          state[to] = CellState.Burning;
-          burnTimer[to] = this.burnTicksByCode[fuel[to]];
-          ignitionTick[to] = this.tick;
-          ignited.push(to);
+        if (!(rosEff > 0)) continue;
+        let probability = (tuning.spreadScale * tuning.minutesPerTick * rosEff * this.registry.combined(ctx, from, to, dir)) / (dir.distM * CA_GEOMETRY_FACTOR);
+        if (probability > tuning.maxSpreadProb) probability = tuning.maxSpreadProb;
+        // Pair-addressed local random value removes accidental dependence on
+        // burning-array or neighbour iteration ordering.
+        const localRandom = mulberry32At(deriveSeed(deriveSeed(grid.seed, this.tick + 1), (from * grid.size + to) >>> 0));
+        if (localRandom < probability) {
+          if (this.localProposal[to] === 0 && this.emberProposal[to] === 0) this.proposalTargets.push(to);
+          this.localProposal[to] = 1;
         }
       }
-    }
 
-    // Burn down; retire exhausted cells.
-    const survivors: number[] = [];
-    for (const i of this.burning) {
-      if (--burnTimer[i] <= 0) {
-        state[i] = CellState.Burned;
-        this.burnedCount++;
-      } else {
-        survivors.push(i);
+      // Phase 2: research-only nonlocal candidates. This is intentionally
+      // outside the per-neighbour Rothermel path and consumes an ember-only,
+      // source-addressed stream.
+      if (!spottingActive) continue;
+      if (!isDouglasFirEligibleEvt(grid.evt[from])) {
+        this.emberEvents.push(this.tick, from, -1, 0, 0, this.localEnv.windSpeedMps, false, EmberEventOutcome.Rejected, 'uncalibrated-source');
+        continue;
+      }
+      const windMps = this.localEnv.windSpeedMps;
+      if (!(windMps > .01) || !Number.isFinite(windMps)) {
+        this.emberEvents.push(this.tick, from, -1, 0, 0, windMps, true, EmberEventOutcome.Rejected, 'no-usable-wind');
+        continue;
+      }
+      const sourceResult = rothermelResult(
+        fuel[from],
+        grid.deadFuelMoisture1hPct[from] as DeadFuelMoisturePct,
+        grid.deadFuelMoisture10hPct[from] as DeadFuelMoisturePct,
+        grid.deadFuelMoisture100hPct[from] as DeadFuelMoisturePct,
+        midflameWindSpeedMps(fuel[from], windMps),
+        ctx.windTowardE, ctx.windTowardN, this.slopeGrade[from], this.slopeTowardE[from], this.slopeTowardN[from], ctx.windTowardE, ctx.windTowardN,
+      );
+      const intensity = sourceResult.byramFirelineIntensityMWPerM;
+      if (!(intensity > 0) || !Number.isFinite(intensity)) {
+        this.emberEvents.push(this.tick, from, -1, 0, intensity, windMps, true, EmberEventOutcome.Rejected, 'invalid-intensity');
+        continue;
+      }
+      const dmaxM = albiniMaximumDistanceM(intensity, windMps);
+      if (!(dmaxM > 0) || !Number.isFinite(dmaxM)) {
+        this.emberEvents.push(this.tick, from, -1, 0, intensity, windMps, true, EmberEventOutcome.Rejected, 'invalid-albini-distance');
+        continue;
+      }
+      const parameters = randomFrontParameters(intensity, windMps);
+      if (!parameters) {
+        this.emberEvents.push(this.tick, from, -1, 0, intensity, windMps, true, EmberEventOutcome.Rejected, 'invalid-randomfront-parameters');
+        continue;
+      }
+      const emberRng = mulberry32(deriveSeed(deriveSeed(grid.seed, 0x454d4245), ((this.tick + 1) * grid.size + from) >>> 0));
+      const count = samplePoisson(expectedEmberCandidates(intensity, grid.cellSizeM, tuning.minutesPerTick * 60), emberRng);
+      for (let candidate = 0; candidate < count; candidate++) {
+        const distanceM = sampleConditionalRandomFrontDistanceM(parameters, dmaxM, emberRng);
+        if (distanceM === null) {
+          this.emberEvents.push(this.tick, from, -1, 0, intensity, windMps, true, EmberEventOutcome.Rejected, 'invalid-randomfront-parameters');
+          continue;
+        }
+        const landingRow = row - Math.round((distanceM * ctx.windTowardN) / grid.cellSizeM);
+        const landingCol = col + Math.round((distanceM * ctx.windTowardE) / grid.cellSizeM);
+        if (!grid.inBounds(landingRow, landingCol)) {
+          this.emberEvents.push(this.tick, from, -1, distanceM, intensity, windMps, true, EmberEventOutcome.Rejected, 'outside-grid');
+          continue;
+        }
+        const to = grid.idx(landingRow, landingCol);
+        if (state[to] !== CellState.Fuel || FUEL_BURNABLE[fuel[to]] === 0) {
+          this.emberEvents.push(this.tick, from, to, distanceM, intensity, windMps, true, EmberEventOutcome.Rejected, 'unreceptive-target');
+          continue;
+        }
+        const landingGate = this.registry.combined(ctx, from, to, dirs[0]!);
+        if (!(landingGate > 0) || emberRng() >= Math.min(1, landingGate)) {
+          this.emberEvents.push(this.tick, from, to, distanceM, intensity, windMps, true, EmberEventOutcome.Rejected, 'landing-gate-rejected');
+          continue;
+        }
+        if (this.localProposal[to] === 0 && this.emberProposal[to] === 0) this.proposalTargets.push(to);
+        this.emberProposal[to] = 1;
+        if (this.emberSourceProposal[to] < 0 || from < this.emberSourceProposal[to]) this.emberSourceProposal[to] = from;
+        this.emberEvents.push(this.tick, from, to, distanceM, intensity, windMps, true, EmberEventOutcome.Ignited, 'ignited');
       }
     }
-    for (const i of ignited) survivors.push(i);
-    this.burning = survivors;
-    this.lastIgnited = ignited.length;
+
+    this.proposalTargets.sort(NUMERIC_ASCENDING);
+    this.nextBurning.length = 0;
+    for (const source of this.frontier) {
+      if (--burnTimer[source] <= 0) {
+        state[source] = CellState.Burned;
+        this.burnedCount++;
+      } else this.nextBurning.push(source);
+    }
+    for (const to of this.proposalTargets) {
+      if (state[to] !== CellState.Fuel) continue;
+      state[to] = CellState.Burning;
+      burnTimer[to] = this.burnTicksByCode[fuel[to]];
+      ignitionTick[to] = this.tick;
+      grid.ignitionAttribution[to] = this.localProposal[to] | (this.emberProposal[to] << 1);
+      grid.emberSourceCell[to] = this.emberProposal[to] ? this.emberSourceProposal[to] : -1;
+      this.nextBurning.push(to);
+    }
+    this.burning = this.nextBurning;
+    this.lastIgnited = this.proposalTargets.length;
     this.tick++;
     if (this.burning.length === 0) this.sampleGridCenter(this.env);
-
     const stats = this.stats();
     this.emit(stats);
     return stats;
@@ -297,11 +404,13 @@ export class SimulationEngine {
     state.fill(CellState.Fuel);
     burnTimer.fill(0);
     ignitionTick.fill(-1);
+    this.grid.ignitionAttribution.fill(0);
+    this.grid.emberSourceCell.fill(-1);
+    this.emberEvents.clear();
     this.burning = [];
     this.burnedCount = 0;
     this.lastIgnited = 0;
     this.tick = 0;
-    this.rng = mulberry32(deriveSeed(this.grid.seed, 0));
     this.environmentField.resolveTick(0);
     this.sampleGridCenter(this.env);
     this.emit();

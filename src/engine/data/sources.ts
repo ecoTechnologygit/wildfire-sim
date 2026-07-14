@@ -38,6 +38,14 @@ export const PUBLIC_SOURCES: readonly PublicSource[] = [
     status: 'wired',
   },
   {
+    key: 'landfire-evt',
+    name: 'LANDFIRE LF2024 Existing Vegetation Type',
+    url: 'https://lfps.usgs.gov/arcgis/rest/services/Landfire_LF2024/LF2024_EVT_CONUS/ImageServer',
+    provides: '30 m thematic EVT ecological groups; mandatory Douglas-fir GROUP-LEVEL ELIGIBILITY companion to FBFM40',
+    consumer: 'research-only spherical-proxy ember spotting eligibility',
+    status: 'wired',
+  },
+  {
     key: 'nasa-firms',
     name: 'NASA FIRMS Active Fire',
     url: 'https://firms.modaps.eosdis.nasa.gov/',

@@ -30,4 +30,10 @@ export interface ProviderSet {
   elevation: LayerProvider;
   fuel: LayerProvider;
   deadFuelMoisture: LayerProvider;
+  /**
+   * Mandatory eligibility data when spotting is requested. Its failure is
+   * fail-closed for spotting, but must not make established local spread
+   * unavailable.
+   */
+  spottingEligibility?: LayerProvider;
 }

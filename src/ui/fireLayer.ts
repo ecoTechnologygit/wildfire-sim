@@ -75,9 +75,12 @@ export function writeRasterCell(
     }
     const jitter = (((index * 2654435761) >>> 29) & 7) - 3;
     const color = EMBER_RAMP[bucket];
+    const attribution = grid.ignitionAttribution[index];
+    // Fire state remains the first branch (and always has opaque precedence);
+    // a cool channel marker makes the persisted ember/both raster inspectable.
     output[offset] = Math.min(255, color[0] + jitter * 4);
-    output[offset + 1] = Math.max(0, color[1] + jitter * 3);
-    output[offset + 2] = color[2];
+    output[offset + 1] = attribution === 2 ? 210 : Math.max(0, color[1] + jitter * 3);
+    output[offset + 2] = attribution === 2 ? 255 : attribution === 3 ? 180 : color[2];
     output[offset + 3] = 255;
   } else if (state === CellState.Burned) {
     output[offset] = 24;

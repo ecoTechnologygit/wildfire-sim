@@ -22,6 +22,9 @@ export function Legend() {
   const moistureClass = useSimStore((state) => state.moistureClass);
   const setMoistureClass = useSimStore((state) => state.setMoistureClass);
   const moistureData = useSimStore((state) => state.moistureData);
+  const spottingEnabled = useSimStore((state) => state.spottingEnabled);
+  const spottingData = useSimStore((state) => state.spottingData);
+  const spottingTransportDisclosure = useSimStore((state) => state.spottingTransportDisclosure);
   const elevationSelectedButBlocked = displayMode === 'elevation' && engineStatus !== 'ready';
   const showElevation = displayMode === 'elevation' && engineStatus === 'ready' && elevationScale;
   const showMoisture = displayMode === 'moisture' && engineStatus === 'ready' && moistureData?.mode === 'ready';
@@ -68,6 +71,13 @@ export function Legend() {
               </span>
             );
           })}
+        </div>
+      )}
+      {spottingEnabled && (
+        <div className="legend-row" aria-label="Ember spotting provenance">
+          <span className="lg-chip">EMBER SPOTTING · {spottingData.mode.toUpperCase()}</span>
+          <span className="lg-chip">GROUP-LEVEL ELIGIBILITY</span>
+          <span className="lg-chip">{spottingTransportDisclosure}</span>
         </div>
       )}
       {showElevation && (

@@ -3,11 +3,13 @@ import { SimulationEngine } from '../engine/engine';
 import { bboxFromCenter, gridConfigFromBBox } from '../engine/grid';
 import { computeRisk, type RiskIndex } from '../engine/risk';
 import { landfireFuel, type FuelDataStatus } from '../engine/data/landfire';
+import { landfireEvt, type EvtDataStatus } from '../engine/data/landfireEvt';
 import { usgs3depElevation, type ElevationDataStatus } from '../engine/data/usgs3dep';
 import { liveDeadFuelMoisture, type MoistureDataStatus } from '../engine/data/liveDeadFuelMoisture';
 import { IndexedDbMoistureSnapshotStore, type MoistureLivePolicy, type MoistureManifest } from '../engine/data/moistureStorage';
 import { fetchOpenMeteoField } from '../engine/data/openMeteo';
 import type { SourceMode } from '../engine/data/providers';
+import type { EmberEvent } from '../engine/spotting';
 import { ConstantEnvironmentField, DEFAULT_ENV, type BBox, type EnvironmentState, type GridConfig, type TickStats } from '../engine/types';
 import { buildElevationColorScale, type ElevationColorScale } from '../ui/elevationLayer';
 import type { MoistureClass } from '../ui/moistureLayer';
@@ -60,6 +62,10 @@ export interface SimStore {
   moistureData: MoistureDataStatus;
   moistureLivePolicy: MoistureLivePolicy;
   moistureSnapshots: readonly MoistureManifest[];
+  spottingEnabled: boolean;
+  spottingData: EvtDataStatus;
+  spottingTransportDisclosure: 'RESEARCH-ONLY · SPHERICAL-PROXY';
+  emberEvents: readonly EmberEvent[];
   viewBbox: BBox | null;
 
   play(): void;
@@ -75,6 +81,7 @@ export interface SimStore {
   setSpreadScale(scale: number): void;
   setDisplayMode(mode: DisplayMode): void;
   setMoistureClass(moistureClass: MoistureClass): void;
+  setSpottingEnabled(enabled: boolean): void;
   refreshMoistureSnapshots(): Promise<void>;
   replayMoistureSnapshot(id: string): void;
   setMoistureLivePolicy(policy: MoistureLivePolicy): void;
@@ -91,6 +98,7 @@ const DEFAULT_CONFIG = gridConfigFromBBox(bboxFromCenter(39.762, -121.605, 12_00
 const INITIAL_FUEL: FuelDataStatus = { mode: 'loading', detail: 'Fetching LANDFIRE FBFM40…' };
 const INITIAL_ELEVATION: ElevationDataStatus = { mode: 'loading', detail: 'Fetching mandatory USGS 3DEP Bare Earth elevation…' };
 const INITIAL_MOISTURE: MoistureDataStatus = { mode: 'loading', detail: 'Fetching mandatory live dead-fuel moisture…', replay: false, snapshotId: null };
+const INITIAL_SPOTTING: EvtDataStatus = { mode: 'loading', detail: 'Fetching mandatory LF2024 EVT eligibility…', eligibleCells: 0, uncalibratedCells: 0 };
 
 let unsubTick: (() => void) | null = null;
 let timer: number | null = null;
@@ -99,6 +107,7 @@ let storeCreated = false;
 let fuelStatus: FuelDataStatus = INITIAL_FUEL;
 let elevationStatus: ElevationDataStatus = INITIAL_ELEVATION;
 let moistureStatus: MoistureDataStatus = INITIAL_MOISTURE;
+let spottingStatus: EvtDataStatus = INITIAL_SPOTTING;
 const moistureStorage = new IndexedDbMoistureSnapshotStore();
 let weatherToken = 0;
 let moistureLivePolicy: MoistureLivePolicy = 'verified';
@@ -143,6 +152,7 @@ function buildEngine(config: GridConfig, previous?: SimulationEngine, replayId?:
   fuelStatus = INITIAL_FUEL;
   elevationStatus = INITIAL_ELEVATION;
   moistureStatus = { ...INITIAL_MOISTURE, replay: Boolean(replayId), snapshotId: replayId ?? null };
+  spottingStatus = INITIAL_SPOTTING;
   const onFuelStatus = (status: FuelDataStatus) => {
     if (token !== engineToken) return;
     fuelStatus = status;
@@ -161,6 +171,12 @@ function buildEngine(config: GridConfig, previous?: SimulationEngine, replayId?:
     if (!storeCreated) return;
     useSimStore.setState({ moistureData: status });
   };
+  const onSpottingStatus = (status: EvtDataStatus) => {
+    if (token !== engineToken) return;
+    spottingStatus = status;
+    if (!storeCreated) return;
+    useSimStore.setState({ spottingData: status });
+  };
   return new SimulationEngine({
     grid: config,
     factors: [],
@@ -168,12 +184,14 @@ function buildEngine(config: GridConfig, previous?: SimulationEngine, replayId?:
       elevation: usgs3depElevation(onElevationStatus),
       fuel: landfireFuel(onFuelStatus),
       deadFuelMoisture: liveDeadFuelMoisture({ replayId, livePolicy: moistureLivePolicy, storage: moistureStorage, onStatus: onMoistureStatus }),
+      spottingEligibility: landfireEvt(onSpottingStatus),
     },
     environmentField: new ConstantEnvironmentField(previous ? { ...previous.env } : DEFAULT_ENV),
     tuning: previous
       ? { spreadScale: previous.tuning.spreadScale, maxSpreadProb: previous.tuning.maxSpreadProb }
       : undefined,
     factorOverrides: previous ? overrides : undefined,
+    spottingEnabled: previous?.spottingEnabled ?? false,
   });
 }
 
@@ -196,6 +214,7 @@ function wireReady(target: SimulationEngine, token: number): void {
         elevationScale,
         moistureData: moistureStatus,
         factors: factorViews(target, useSimStore.getState().environmentMode),
+        spottingData: spottingStatus,
       });
       void moistureStorage.list().then((moistureSnapshots) => {
         if (token === engineToken && target === engine) useSimStore.setState({ moistureSnapshots });
@@ -215,6 +234,7 @@ function wireReady(target: SimulationEngine, token: number): void {
           ? { mode: 'error', detail: error instanceof Error ? error.message : String(error), replay: Boolean(moistureStatus.replay), snapshotId: moistureStatus.snapshotId }
           : moistureStatus,
         elevationScale: null,
+        spottingData: spottingStatus,
       });
       simEvents.emit('invalidate');
     },
@@ -260,6 +280,9 @@ export const useSimStore = create<SimStore>()((set, get) => {
       engineDetail: 'Waiting for elevation, fuel, moisture, and factor preparation…',
       elevationScale: null,
       minutesPerTick: engine.tuning.minutesPerTick,
+      spottingEnabled: engine.spottingEnabled,
+      spottingData: spottingStatus,
+      emberEvents: engine.emberEvents.entries(),
     });
     // Replay preserves target geometry, so defer its sole full repaint until
     // retained moisture has been reconstructed. Emitting grid here would upload
@@ -293,6 +316,10 @@ export const useSimStore = create<SimStore>()((set, get) => {
     moistureLivePolicy,
     moistureSnapshots: [],
     viewBbox: engine.grid.bbox,
+    spottingEnabled: engine.spottingEnabled,
+    spottingData: spottingStatus,
+    spottingTransportDisclosure: engine.spottingDisclosure,
+    emberEvents: engine.emberEvents.entries(),
 
     play() {
       if (get().engineStatus !== 'ready' || get().running) return;
@@ -385,6 +412,9 @@ export const useSimStore = create<SimStore>()((set, get) => {
       moistureLivePolicy = policy;
       set({ moistureLivePolicy: policy });
       rebuild(gridConfigFromBBox(engine.grid.bbox, engine.grid.seed, engine.grid.cols));
+    setSpottingEnabled(enabled) {
+      engine.setSpottingEnabled(enabled);
+      set({ spottingEnabled: enabled });
     },
     async refreshMoistureSnapshots() {
       try {
@@ -433,6 +463,7 @@ function wireTick(): void {
       env,
       risk: computeRisk(env),
       weatherSampleLabel: target.representativeSample === 'active-front' ? 'ACTIVE-FRONT MAX' : 'GRID CENTER',
+      emberEvents: target.emberEvents.entries(),
     });
     simEvents.emit('paint');
     const state = useSimStore.getState();

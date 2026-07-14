@@ -273,7 +273,23 @@ function fuelMoistureDamping(fuelMoistureFraction: number, extinctionFraction: n
  * Allocation-free directional surface ROS. Direction vectors use east/north
  * components; `slopeGrade` is rise/run and points upslope.
  */
-export function rothermelSpreadRateMPerMin(
+/**
+ * Result of one directional Rothermel surface-fire evaluation. `byramFirelineIntensityMWPerM`
+ * is Byram's $I = H w R$: heat released per unit area (Btu ft⁻²) multiplied
+ * by the directional rate of spread (ft min⁻¹), converted once with
+ * 1 Btu = 1.055056 kJ and 1 ft = 0.3048 m. It is deliberately returned by
+ * this existing path so nonlocal proposals never recreate a second spread
+ * calculation.
+ */
+export interface RothermelResult {
+  readonly spreadRateMPerMin: number;
+  readonly byramFirelineIntensityMWPerM: number;
+}
+
+const BTU_PER_FT_MIN_TO_MW_PER_M = 1.055056 / (60 * FT_TO_M) / 1000;
+
+/** Allocation-free directional surface ROS and typed Byram intensity. */
+export function rothermelResult(
   fuelCode: number,
   deadFuelMoisture1hPct: DeadFuelMoisturePct,
   deadFuelMoisture10hPct: DeadFuelMoisturePct,
@@ -286,9 +302,9 @@ export function rothermelSpreadRateMPerMin(
   slopeTowardN: number,
   spreadTowardE: number,
   spreadTowardN: number,
-): number {
+): RothermelResult {
   const m = PREPARED[fuelCode];
-  if (!m) return 0;
+  if (!m) return { spreadRateMPerMin: 0, byramFirelineIntensityMWPerM: 0 };
   const m1 = deadFuelMoisture1hPct * .01;
   const m10 = deadFuelMoisture10hPct * .01;
   const m100 = deadFuelMoisture100hPct * .01;
@@ -301,14 +317,14 @@ export function rothermelSpreadRateMPerMin(
   const liveWeighted = m.fLiveHerb*LIVE_HERB_MOISTURE + m.fLiveWoody*LIVE_WOODY_MOISTURE;
   const liveEta = fuelMoistureDamping(liveWeighted, liveExtinction);
   const reactionIntensity = m.reactionVelocity * m.heatBtuPerLb * MINERAL_DAMPING * (m.deadNetLoad*deadEta + m.liveNetLoad*liveEta);
-  if (!(reactionIntensity > 0)) return 0;
+  if (!(reactionIntensity > 0)) return { spreadRateMPerMin: 0, byramFirelineIntensityMWPerM: 0 };
   const heatSink = m.bulkDensity * (
     m.heatSink1h*(250+1116*m1) +
     m.heatSink10h*(250+1116*m10) +
     m.heatSink100h*(250+1116*m100) +
     m.heatSinkLive
   );
-  if (!(heatSink > 0)) return 0;
+  if (!(heatSink > 0)) return { spreadRateMPerMin: 0, byramFirelineIntensityMWPerM: 0 };
   const baseRosFtMin = reactionIntensity * m.fluxRatio / heatSink;
   const windFtMin = Math.max(0, midflameWindSpeedMps) * MPS_TO_FT_PER_MIN;
   const phiWind = windFtMin > 0 ? m.windC*Math.pow(windFtMin,m.windB)*Math.pow(m.betaRatio,-m.windE) : 0;
@@ -327,12 +343,43 @@ export function rothermelSpreadRateMPerMin(
     phiMagnitude = limitedPhi;
   }
   const maxRosFtMin = baseRosFtMin*(1+phiMagnitude);
-  if (phiMagnitude <= EPSILON) return maxRosFtMin*FT_TO_M;
-  const maxE = phiE/phiMagnitude;
-  const maxN = phiN/phiMagnitude;
-  const cosOffset = Math.max(-1, Math.min(1, maxE*spreadTowardE + maxN*spreadTowardN));
-  const effectiveWindMph = effectiveWindFtMin*FT_PER_MIN_TO_MPH;
-  const lengthToWidth = 1 + .25*effectiveWindMph;
-  const eccentricity = Math.sqrt(lengthToWidth*lengthToWidth-1)/lengthToWidth;
-  return maxRosFtMin*((1-eccentricity)/(1-eccentricity*cosOffset))*FT_TO_M;
+  let directionalRosFtMin = maxRosFtMin;
+  if (phiMagnitude > EPSILON) {
+    const maxE = phiE/phiMagnitude;
+    const maxN = phiN/phiMagnitude;
+    const cosOffset = Math.max(-1, Math.min(1, maxE*spreadTowardE + maxN*spreadTowardN));
+    const effectiveWindMph = effectiveWindFtMin*FT_PER_MIN_TO_MPH;
+    const lengthToWidth = 1 + .25*effectiveWindMph;
+    const eccentricity = Math.sqrt(lengthToWidth*lengthToWidth-1)/lengthToWidth;
+    directionalRosFtMin = maxRosFtMin*((1-eccentricity)/(1-eccentricity*cosOffset));
+  }
+  const spreadRateMPerMin = directionalRosFtMin * FT_TO_M;
+  // `deadNetLoad/liveNetLoad` are mineral-net lb ft⁻². The same moisture
+  // damping used by the Rothermel reaction term supplies Byram's consumed
+  // fuel load; no alternate ROS/fuel model is introduced for spotting.
+  const heatPerAreaBtuFt2 = m.heatBtuPerLb * (m.deadNetLoad * deadEta + m.liveNetLoad * liveEta);
+  const byramFirelineIntensityMWPerM = Math.max(0, heatPerAreaBtuFt2 * directionalRosFtMin * BTU_PER_FT_MIN_TO_MW_PER_M);
+  return { spreadRateMPerMin, byramFirelineIntensityMWPerM };
+}
+
+/** Compatibility scalar view for existing local spread callers. */
+export function rothermelSpreadRateMPerMin(
+  fuelCode: number,
+  deadFuelMoisture1hPct: DeadFuelMoisturePct,
+  deadFuelMoisture10hPct: DeadFuelMoisturePct,
+  deadFuelMoisture100hPct: DeadFuelMoisturePct,
+  midflameWindSpeedMps: number,
+  windTowardE: number,
+  windTowardN: number,
+  slopeGrade: number,
+  slopeTowardE: number,
+  slopeTowardN: number,
+  spreadTowardE: number,
+  spreadTowardN: number,
+): number {
+  return rothermelResult(
+    fuelCode, deadFuelMoisture1hPct, deadFuelMoisture10hPct, deadFuelMoisture100hPct,
+    midflameWindSpeedMps, windTowardE, windTowardN, slopeGrade, slopeTowardE, slopeTowardN,
+    spreadTowardE, spreadTowardN,
+  ).spreadRateMPerMin;
 }

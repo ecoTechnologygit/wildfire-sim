@@ -46,6 +46,12 @@ export class SimGrid {
   readonly fuel: Uint8Array;
   /** Elevation in meters. */
   readonly elevation: Float32Array;
+  /** LF2024 EVT thematic code; -9999 means unavailable/nodata. */
+  readonly evt: Int16Array;
+  /** Last ignition mechanism: 0 none, 1 local, 2 ember, 3 both. */
+  readonly ignitionAttribution: Uint8Array;
+  /** Source cell for the last ember ignition; -1 when none. */
+  readonly emberSourceCell: Int32Array;
   /** Dead-fuel moisture, percent of oven-dry mass, by time-lag class. */
   readonly deadFuelMoisture1hPct: Float32Array;
   readonly deadFuelMoisture10hPct: Float32Array;
@@ -74,6 +80,9 @@ export class SimGrid {
     this.deadFuelMoisture100hPct = new Float32Array(this.size);
     this.burnTimer = new Uint16Array(this.size);
     this.ignitionTick = new Int32Array(this.size).fill(-1);
+    this.evt = new Int16Array(this.size).fill(-9999);
+    this.ignitionAttribution = new Uint8Array(this.size);
+    this.emberSourceCell = new Int32Array(this.size).fill(-1);
 
     const dirs: DirEntry[] = [];
     for (let dr = -1; dr <= 1; dr++) {

@@ -1,5 +1,6 @@
 import { useSimStore } from '../../state/store';
 import { Slider } from '../controls/Slider';
+const UNAVAILABLE_SPOTTING = { mode: 'unavailable' as const, detail: 'LF2024 EVT eligibility unavailable', eligibleCells: 0, uncalibratedCells: 0 };
 
 export function SimulationPanel() {
   const gridInfo = useSimStore((s) => s.gridInfo);
@@ -9,6 +10,11 @@ export function SimulationPanel() {
   const moistureData = useSimStore((s) => s.moistureData);
   const moistureLivePolicy = useSimStore((s) => s.moistureLivePolicy);
   const moistureSnapshots = useSimStore((s) => s.moistureSnapshots) ?? [];
+  const spottingEnabled = useSimStore((s) => s.spottingEnabled ?? false);
+  const spottingData = useSimStore((s) => s.spottingData ?? UNAVAILABLE_SPOTTING);
+  const spottingTransportDisclosure = useSimStore((s) => s.spottingTransportDisclosure ?? 'RESEARCH-ONLY · SPHERICAL-PROXY');
+  const emberEvents = useSimStore((s) => s.emberEvents ?? []);
+  const setSpottingEnabled = useSimStore((s) => s.setSpottingEnabled ?? (() => undefined));
   const setSpreadScale = useSimStore((s) => s.setSpreadScale);
   const rerollSeed = useSimStore((s) => s.rerollSeed);
   const captureViewArea = useSimStore((s) => s.captureViewArea);
@@ -71,6 +77,30 @@ export function SimulationPanel() {
           {moistureData?.gridMetValidDayMs != null && moistureData.gridMetAgeMs != null && ` GRIDMET ${new Date(moistureData.gridMetValidDayMs).toISOString()} · ${(moistureData.gridMetAgeMs / 3_600_000).toFixed(1)}H old.`}
         </p>
       )}
+      <div className="ctl-row" title={spottingData.detail}>
+        <span className="ctl-label">EMBER SPOTTING</span>
+        <span className="ctl-value ctl-detail">{spottingData.detail}</span>
+        <label className="switch" title="Enable research-only nonlocal ember proposals">
+          <input type="checkbox" checked={spottingEnabled} disabled={spottingData.mode !== 'ready'} onChange={(event) => setSpottingEnabled(event.target.checked)} />
+          <span>ON</span>
+        </label>
+        <span className={`badge badge-${spottingData.mode}`}>{spottingData.mode.toUpperCase()}</span>
+      </div>
+      <p className="panel-note">
+        LF2024 EVT {spottingData.eligibleCells} eligible / {spottingData.uncalibratedCells} uncalibrated burnable cells · GROUP-LEVEL ELIGIBILITY.
+        Douglas-fir emission and transport are {spottingTransportDisclosure}; this is not an operational spotting prediction.
+      </p>
+      <div className="ctl-row">
+        <span className="ctl-label">EMBER EVENTS</span>
+        <span className="ctl-value">{emberEvents.length} / 4,096 retained</span>
+      </div>
+      {emberEvents.slice(-8).reverse().map((event, index) => (
+        <div className="ctl-row" key={`${event.tick}-${event.sourceCell}-${event.landingCell}-${index}`}>
+          <span className="ctl-value ctl-detail">
+            T{event.tick} · {event.sourceCell} → {event.landingCell} · {event.distanceM.toFixed(0)} M · {event.reason.toUpperCase()} · {event.transport}
+          </span>
+        </div>
+      ))}
       <div className="ctl-row">
         <span className="ctl-label">MOISTURE-INPUT REPLAY</span>
         <button type="button" className="mini-btn" onClick={() => void refreshMoistureSnapshots?.()}>REFRESH LOCAL</button>
