@@ -27,10 +27,12 @@ async function fixtureManifest(gridBytes: ArrayBuffer, nbmBytes: ArrayBuffer, re
   const nbmHash = await sha256(nbmBytes);
   return {
     schemaVersion: MOISTURE_SCHEMA_VERSION,
-    id: canonicalMoistureSnapshotId(requestedTimeMs, gridHash, nbmHash),
+    id: canonicalMoistureSnapshotId(requestedTimeMs, gridHash, nbmHash, 'verified'),
     requestedTimeMs,
     nbmValidHourMs: requestedTimeMs,
     gridMetValidDayMs: Date.UTC(2026, 5, 2),
+    livePolicy: 'verified',
+    gridMetFreshnessLimitMs: 2 * DAY,
     gridMet: { requestUrl: 'https://grid.test/request', sha256: gridHash, byteLength: gridBytes.byteLength },
     openMeteo: { requestUrl: 'https://nbm.test/request', sha256: nbmHash, byteLength: nbmBytes.byteLength },
     nelsonVersion: NELSON_IMPLEMENTATION,

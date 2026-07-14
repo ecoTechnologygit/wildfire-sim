@@ -7,6 +7,7 @@ export function SimulationPanel() {
   const fuelData = useSimStore((s) => s.fuelData);
   const elevationData = useSimStore((s) => s.elevationData);
   const moistureData = useSimStore((s) => s.moistureData);
+  const moistureLivePolicy = useSimStore((s) => s.moistureLivePolicy);
   const moistureSnapshots = useSimStore((s) => s.moistureSnapshots) ?? [];
   const setSpreadScale = useSimStore((s) => s.setSpreadScale);
   const rerollSeed = useSimStore((s) => s.rerollSeed);
@@ -14,6 +15,7 @@ export function SimulationPanel() {
   const refreshMoistureSnapshots = useSimStore((s) => s.refreshMoistureSnapshots);
   const replayMoistureSnapshot = useSimStore((s) => s.replayMoistureSnapshot);
   const deleteMoistureSnapshot = useSimStore((s) => s.deleteMoistureSnapshot);
+  const setMoistureLivePolicy = useSimStore((s) => s.setMoistureLivePolicy);
 
   return (
     <section className="panel">
@@ -58,13 +60,24 @@ export function SimulationPanel() {
           <span className={`badge badge-${moistureData.mode}`}>{moistureData.replay ? 'REPLAY' : moistureData.mode.toUpperCase()}</span>
         </div>
       )}
+      <div className="ctl-row" role="radiogroup" aria-label="100-hour gridMET freshness policy">
+        <span className="ctl-label">100H LIVE POLICY</span>
+        <button type="button" role="radio" aria-checked={moistureLivePolicy === 'verified'} className="mini-btn" disabled={moistureData?.replay} onClick={() => setMoistureLivePolicy('verified')}>VERIFIED ≤48H</button>
+        <button type="button" role="radio" aria-checked={moistureLivePolicy === 'degraded'} className="mini-btn" disabled={moistureData?.replay} onClick={() => setMoistureLivePolicy('degraded')}>DEGRADED ≤72H</button>
+      </div>
+      {moistureLivePolicy === 'degraded' && !moistureData?.replay && (
+        <p className="panel-note">
+          DEGRADED LIVE accepts direct gridMET 100-hour moisture through 72 hours only when you explicitly select it. It remains direct gridMET data, not current observation. NOT FOR OPERATIONAL DECISIONS.
+          {moistureData?.gridMetValidDayMs != null && moistureData.gridMetAgeMs != null && ` GRIDMET ${new Date(moistureData.gridMetValidDayMs).toISOString()} · ${(moistureData.gridMetAgeMs / 3_600_000).toFixed(1)}H old.`}
+        </p>
+      )}
       <div className="ctl-row">
         <span className="ctl-label">MOISTURE-INPUT REPLAY</span>
         <button type="button" className="mini-btn" onClick={() => void refreshMoistureSnapshots?.()}>REFRESH LOCAL</button>
       </div>
       {moistureSnapshots.map((snapshot) => (
         <div className="ctl-row" key={snapshot.id}>
-          <span className="ctl-value ctl-detail">{new Date(snapshot.requestedTimeMs).toISOString()} · {snapshot.geometry.bbox.west.toFixed(2)},{snapshot.geometry.bbox.south.toFixed(2)}–{snapshot.geometry.bbox.east.toFixed(2)},{snapshot.geometry.bbox.north.toFixed(2)} · {snapshot.id}</span>
+          <span className="ctl-value ctl-detail">{new Date(snapshot.requestedTimeMs).toISOString()} · {snapshot.geometry.bbox.west.toFixed(2)},{snapshot.geometry.bbox.south.toFixed(2)}–{snapshot.geometry.bbox.east.toFixed(2)},{snapshot.geometry.bbox.north.toFixed(2)} · {snapshot.livePolicy.toUpperCase()} LIVE · {snapshot.id}</span>
           <button type="button" className="mini-btn" onClick={() => replayMoistureSnapshot?.(snapshot.id)}>REPLAY</button>
           <button type="button" className="mini-btn" onClick={() => void deleteMoistureSnapshot?.(snapshot.id)}>DELETE</button>
         </div>

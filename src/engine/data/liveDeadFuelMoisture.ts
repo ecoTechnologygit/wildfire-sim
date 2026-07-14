@@ -4,8 +4,8 @@ import type { LayerProvider } from './providers';
 import { sampleBilinear, targetCellCenter, type RegularGrid } from './bilinear';
 import { assertConus, buildGridMetUrl, decodeGridMet, GridMetFreshnessError, GRIDMET_CELL_DEGREES, GRIDMET_FRESH_MS, GRIDMET_METADATA, selectGridMetAt } from './gridmet';
 import { conditionNelson72, NELSON_IMPLEMENTATION } from './nelson';
-import { buildNbmRequest, decodeNbmBytes, latestCompleteUtcHour, NBM_FRESH_MS } from './openMeteoMoisture';
-import { canonicalMoistureSnapshotId, geometryMatches, IndexedDbMoistureSnapshotStore, MOISTURE_SCHEMA_VERSION, sha256, SnapshotUnavailableError, type MoistureGeometry, type MoistureManifest, type MoistureSnapshotStore, type SourceLatticeIdentity } from './moistureStorage';
+import { buildNbmRequest, decodeNbmBytes, latestCompleteUtcHour, NBM_FRESH_MS, type NbmDecoded } from './openMeteoMoisture';
+import { canonicalMoistureSnapshotId, DEGRADED_GRIDMET_MAX_AGE_MS, geometryMatches, IndexedDbMoistureSnapshotStore, MOISTURE_SCHEMA_VERSION, sha256, SnapshotUnavailableError, type MoistureGeometry, type MoistureLivePolicy, type MoistureManifest, type MoistureSnapshotStore, type SourceLatticeIdentity } from './moistureStorage';
 
 export type MoistureProviderMode = 'loading' | 'ready' | 'error' | 'replay-unavailable';
 export interface MoistureClassProvenance { readonly kind: 'direct' | 'derived'; readonly source: string; readonly validTimeMs: number; readonly ageMs: number }
@@ -23,6 +23,9 @@ export interface MoistureDataStatus {
   readonly burnableTotal?: number;
   readonly coveragePct?: number;
   readonly provenance?: { readonly oneHour: MoistureClassProvenance; readonly tenHour: MoistureClassProvenance; readonly hundredHour: MoistureClassProvenance };
+  /** The policy that admitted the live source payload; replay preserves its recorded value. */
+  readonly livePolicy?: MoistureLivePolicy;
+  readonly gridMetFreshnessLimitMs?: number;
 }
 interface Options {
   readonly now?: () => number;
@@ -31,9 +34,23 @@ interface Options {
   readonly fetch?: typeof fetch;
   readonly storage?: MoistureSnapshotStore;
   readonly replayId?: string;
+  /** Explicit operator choice; degraded permits direct gridMET 100-hour age through 72 h. */
+  readonly livePolicy?: MoistureLivePolicy;
   readonly onStatus?: (status: MoistureDataStatus) => void;
 }
 const SAMPLING = 'bilinear-four-source-centers/all-corners/no-extrapolation' as const;
+// gridMET can publish up to 48 hours behind the current NBM hour. Include
+// that fresh-edge day plus the preceding daily record so the NCSS request
+// intersects the archive, reports the source age, and can fail stale cleanly.
+const GRIDMET_REQUEST_LOOKBACK_MS = GRIDMET_FRESH_MS + 86_400_000;
+
+function gridMetRequestUrl(grid: SimGrid, requestedMs: number): string {
+  return buildGridMetUrl(
+    grid.bbox,
+    requestedMs - GRIDMET_REQUEST_LOOKBACK_MS,
+    requestedMs + 86_400_000,
+  );
+}
 
 function geometry(grid: SimGrid): MoistureGeometry {
   return { rows: grid.rows, cols: grid.cols, cellSizeM: grid.cellSizeM, bbox: { ...grid.bbox }, crs: 'EPSG:4326', rowOrientation: 'north-to-south', cellRegistration: 'simulation-cell-center', sampling: SAMPLING };
@@ -64,19 +81,24 @@ function provenance(requestedMs: number, nbmAgeMs: number, gridMetValidDayMs: nu
   };
 }
 
-async function prepareArrays(grid: SimGrid, requestedMs: number, nowMs: number, gridMetBytes: ArrayBuffer, openMeteoBytes: ArrayBuffer) {
+async function prepareArrays(grid: SimGrid, requestedMs: number, nowMs: number, gridMetBytes: ArrayBuffer, openMeteoBytes: ArrayBuffer, gridMetFreshnessLimitMs: number) {
   const nbmRequest = buildNbmRequest(grid.bbox, requestedMs, grid);
   const gridMet = decodeGridMet(gridMetBytes);
   let selectionError: GridMetFreshnessError | null = null;
   let selected: { grid: RegularGrid; validDayMs: number; ageMs: number };
   try {
-    selected = selectGridMetAt(gridMet, requestedMs, nowMs);
+    selected = selectGridMetAt(gridMet, requestedMs, nowMs, gridMetFreshnessLimitMs);
   } catch (error) {
     if (!(error instanceof GridMetFreshnessError)) throw error;
     selectionError = error;
     selected = { grid: error.grid, validDayMs: error.validDayMs, ageMs: error.ageMs };
   }
-  const nbm = decodeNbmBytes(openMeteoBytes, nbmRequest);
+  let nbm: NbmDecoded;
+  try {
+    nbm = decodeNbmBytes(openMeteoBytes, nbmRequest);
+  } catch (error) {
+    throw new Error(`1-hour Open-Meteo NBM/NFDRS4 Nelson and 10-hour Open-Meteo NBM/NFDRS4 Nelson source validation failed: ${error instanceof Error ? error.message : String(error)}`);
+  }
   const pointCount = nbm.lattice.rows * nbm.lattice.cols;
   const onePoints = new Float32Array(pointCount);
   const tenPoints = new Float32Array(pointCount);
@@ -122,6 +144,8 @@ export function liveDeadFuelMoisture(options: Options = {}): LayerProvider {
   const fetcher = options.fetch ?? fetch;
   const storage = options.storage ?? new IndexedDbMoistureSnapshotStore();
   const report = options.onStatus ?? (() => undefined);
+  const livePolicy = options.livePolicy ?? 'verified';
+  const gridMetFreshnessLimitMs = livePolicy === 'degraded' ? DEGRADED_GRIDMET_MAX_AGE_MS : GRIDMET_FRESH_MS;
   return {
     id: options.replayId ? `dead-fuel-moisture-replay-${options.replayId}` : 'dead-fuel-moisture-live',
     source: {
@@ -130,7 +154,7 @@ export function liveDeadFuelMoisture(options: Options = {}): LayerProvider {
       url: 'https://thredds.northwestknowledge.net/ · https://api.open-meteo.com/',
     },
     async fill(grid) {
-      report({ mode: 'loading', detail: options.replayId ? 'Loading retained exact source bytes…' : 'Fetching gridMET and NCEP NBM source bytes…', replay: Boolean(options.replayId), snapshotId: options.replayId ?? null });
+      report({ mode: 'loading', detail: options.replayId ? 'Loading retained exact source bytes…' : livePolicy === 'degraded' ? 'Fetching explicitly requested degraded-live gridMET and NCEP NBM source bytes…' : 'Fetching gridMET and NCEP NBM source bytes…', replay: Boolean(options.replayId), snapshotId: options.replayId ?? null, livePolicy, gridMetFreshnessLimitMs });
       let known: Partial<MoistureDataStatus> = {};
       try {
         assertConus(grid.bbox);
@@ -150,19 +174,20 @@ export function liveDeadFuelMoisture(options: Options = {}): LayerProvider {
           requestedMs = manifest.requestedTimeMs;
           gridBytes = retained.gridMetBytes;
           nbmBytes = retained.openMeteoBytes;
-          gridUrl = buildGridMetUrl(grid.bbox, requestedMs - 86_400_000, requestedMs + 86_400_000);
+          gridUrl = gridMetRequestUrl(grid, requestedMs);
           nbmUrl = buildNbmRequest(grid.bbox, requestedMs).url;
           if (manifest.gridMet.requestUrl !== gridUrl || manifest.openMeteo.requestUrl !== nbmUrl) throw new SnapshotUnavailableError('snapshot request identity does not match its geometry and valid time');
         } else {
           requestedMs = options.validHourMs ?? latestCompleteUtcHour(nowMs);
-          gridUrl = buildGridMetUrl(grid.bbox, requestedMs - 86_400_000, requestedMs + 86_400_000);
+          gridUrl = gridMetRequestUrl(grid, requestedMs);
           nbmUrl = buildNbmRequest(grid.bbox, requestedMs).url;
           const [gridResponse, nbmResponse] = await Promise.all([fetcher(gridUrl), fetcher(nbmUrl)]);
           if (!gridResponse.ok) throw new Error(`gridMET request failed: HTTP ${gridResponse.status}`);
           if (!nbmResponse.ok) throw new Error(`Open-Meteo NBM request failed: HTTP ${nbmResponse.status}`);
           [gridBytes, nbmBytes] = await Promise.all([gridResponse.arrayBuffer(), nbmResponse.arrayBuffer()]);
         }
-        const prepared = await prepareArrays(grid, requestedMs, nowMs, gridBytes, nbmBytes);
+        const activeGridMetLimitMs = options.replayId ? manifest!.gridMetFreshnessLimitMs : gridMetFreshnessLimitMs;
+        const prepared = await prepareArrays(grid, requestedMs, nowMs, gridBytes, nbmBytes, activeGridMetLimitMs);
         const nbmAge = nowMs - requestedMs;
         const gridAge = nowMs - prepared.selected.validDayMs;
         known = {
@@ -175,13 +200,15 @@ export function liveDeadFuelMoisture(options: Options = {}): LayerProvider {
           burnableTotal: prepared.burnable,
           coveragePct: prepared.burnable ? prepared.valid / prepared.burnable * 100 : 100,
           provenance: provenance(requestedMs, nbmAge, prepared.selected.validDayMs, gridAge),
+          livePolicy: options.replayId ? manifest!.livePolicy : livePolicy,
+          gridMetFreshnessLimitMs: activeGridMetLimitMs,
         };
         if (prepared.selectionError) throw prepared.selectionError;
         if (options.replayId) {
           if (!manifest || manifest.gridMetValidDayMs !== prepared.selected.validDayMs || !sameLattice(manifest.reconstruction.gridMetDecodedLattice, prepared.gridMetLattice) || !sameLattice(manifest.reconstruction.nbmRequestedLattice, prepared.nbmRequestedLattice) || !sameLattice(manifest.reconstruction.nbmReturnedLattice, prepared.nbmReturnedLattice)) throw new SnapshotUnavailableError('snapshot source geometry/time identity does not match retained bytes');
         } else {
           if (nbmAge > NBM_FRESH_MS) throw new Error('Open-Meteo/NFDRS4 1-hour and 10-hour moisture is stale beyond 2 hours');
-          if (gridAge > GRIDMET_FRESH_MS) throw new Error('gridMET 100-hour moisture is stale beyond 48 hours');
+          if (gridAge > gridMetFreshnessLimitMs) throw new Error(`gridMET 100-hour moisture is stale beyond ${gridMetFreshnessLimitMs / 3_600_000} hours`);
         }
         if (prepared.valid !== prepared.burnable) throw new Error(`Dead-fuel moisture coverage ${prepared.valid}/${prepared.burnable} burnable cells is incomplete`);
         if (!options.replayId) {
@@ -189,10 +216,12 @@ export function liveDeadFuelMoisture(options: Options = {}): LayerProvider {
           const nbmHash = await sha256(nbmBytes);
           const liveManifest: MoistureManifest = {
             schemaVersion: MOISTURE_SCHEMA_VERSION,
-            id: canonicalMoistureSnapshotId(requestedMs, gridHash, nbmHash),
+            id: canonicalMoistureSnapshotId(requestedMs, gridHash, nbmHash, livePolicy),
             requestedTimeMs: requestedMs,
             nbmValidHourMs: requestedMs,
             gridMetValidDayMs: prepared.selected.validDayMs,
+            livePolicy,
+            gridMetFreshnessLimitMs,
             gridMet: { requestUrl: gridUrl, sha256: gridHash, byteLength: gridBytes.byteLength },
             openMeteo: { requestUrl: nbmUrl, sha256: nbmHash, byteLength: nbmBytes.byteLength },
             nelsonVersion: NELSON_IMPLEMENTATION,
@@ -225,7 +254,13 @@ export function liveDeadFuelMoisture(options: Options = {}): LayerProvider {
         grid.deadFuelMoisture1hPct.set(prepared.one);
         grid.deadFuelMoisture10hPct.set(prepared.ten);
         grid.deadFuelMoisture100hPct.set(prepared.hundred);
-        report({ mode: 'ready', detail: `${options.replayId ? 'REPLAY · retained inputs; current-age freshness exempt' : 'LIVE · fresh composite'} · ${prepared.valid}/${prepared.burnable} burnable cells · 100% coverage`, replay: Boolean(options.replayId), snapshotId: manifest!.id, ...known });
+        const storedPolicy = options.replayId ? manifest!.livePolicy : livePolicy;
+        const readiness = options.replayId
+          ? `REPLAY · retained inputs; current-age freshness exempt · original ${storedPolicy.toUpperCase()} LIVE policy`
+          : storedPolicy === 'degraded'
+            ? `DEGRADED LIVE · stale 100-hour gridMET accepted through ${DEGRADED_GRIDMET_MAX_AGE_MS / 3_600_000}H · NOT FOR OPERATIONAL DECISIONS`
+            : 'VERIFIED LIVE · fresh composite';
+        report({ mode: 'ready', detail: `${readiness} · ${prepared.valid}/${prepared.burnable} burnable cells · 100% coverage`, replay: Boolean(options.replayId), snapshotId: manifest!.id, ...known });
       } catch (error) {
         const replayError = options.replayId && !(error instanceof SnapshotUnavailableError) ? new SnapshotUnavailableError(error instanceof Error ? error.message : String(error)) : error;
         const unavailable = replayError instanceof SnapshotUnavailableError;

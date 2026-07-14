@@ -223,21 +223,26 @@ function validateDecoded(decoded: GridMetDecoded): void {
 }
 
 export class GridMetFreshnessError extends Error {
-  constructor(readonly grid: RegularGrid, readonly validDayMs: number, readonly ageMs: number) {
-    super('gridMET 100-hour newest day is stale beyond 48 hours');
+  constructor(
+    readonly grid: RegularGrid,
+    readonly validDayMs: number,
+    readonly ageMs: number,
+    readonly maximumAgeMs = GRIDMET_FRESH_MS,
+  ) {
+    super(`gridMET 100-hour newest day is stale beyond ${maximumAgeMs / 3_600_000} hours`);
     this.name = 'GridMetFreshnessError';
   }
 }
 
-export function selectGridMetAt(decoded: GridMetDecoded, requestedMs: number, nowMs = Date.now()): { grid: RegularGrid; validDayMs: number; ageMs: number } {
+export function selectGridMetAt(decoded: GridMetDecoded, requestedMs: number, nowMs = Date.now(), maximumAgeMs = GRIDMET_FRESH_MS): { grid: RegularGrid; validDayMs: number; ageMs: number } {
   validateDecoded(decoded);
-  if (!Number.isFinite(requestedMs) || !Number.isFinite(nowMs)) throw new Error('gridMET requested/current time is invalid');
+  if (!Number.isFinite(requestedMs) || !Number.isFinite(nowMs) || !Number.isSafeInteger(maximumAgeMs) || maximumAgeMs < DAY_MS) throw new Error('gridMET requested/current time or freshness policy is invalid');
   const exact = decoded.days.indexOf(requestedMs);
   if (exact >= 0) return { grid: decoded.grids[exact], validDayMs: requestedMs, ageMs: nowMs - requestedMs };
   const upper = decoded.days.findIndex((day) => day > requestedMs);
   if (upper < 0) {
     const last = decoded.days.length - 1;
-    if (requestedMs - decoded.days[last] > GRIDMET_FRESH_MS) throw new GridMetFreshnessError(decoded.grids[last], decoded.days[last], nowMs - decoded.days[last]);
+    if (requestedMs - decoded.days[last] > maximumAgeMs) throw new GridMetFreshnessError(decoded.grids[last], decoded.days[last], nowMs - decoded.days[last], maximumAgeMs);
     return { grid: decoded.grids[last], validDayMs: decoded.days[last], ageMs: nowMs - decoded.days[last] };
   }
   if (upper === 0) throw new Error('gridMET request precedes archive coverage');

@@ -16,10 +16,23 @@ describe('live dead-fuel moisture complete provider behavior', () => {
   it('fetches, decodes, conditions, samples, persists, atomically installs, reports provenance, and replays byte-identically with zero fetches', async () => {
     const grid = simulationGrid(); const storage = new MemoryMoistureSnapshotStore(); const statuses: MoistureDataStatus[] = []; const calls: string[] = []; const bytes = sourceBytes();
     await liveDeadFuelMoisture({ validHourMs: VALID, now: () => VALID + HOUR, fetch: sourceFetch(bytes.grid, bytes.nbm, calls), storage, onStatus: (status) => statuses.push(status) }).fill(grid);
-    expect(calls).toHaveLength(2); expect(statuses.map((status) => status.mode)).toEqual(['loading', 'ready']); const ready = statuses.at(-1)!; expect(ready.nbmValidHourMs).toBe(VALID); expect(ready.gridMetValidDayMs).toBe(Date.UTC(2026, 5, 2)); expect(ready.nbmAgeMs).toBe(HOUR); expect(ready.gridMetAgeMs).toBe(2 * HOUR); expect(ready.coveragePct).toBe(100); expect(ready.provenance?.oneHour.kind).toBe('derived'); expect(ready.provenance?.hundredHour.kind).toBe('direct'); expect(ready.snapshotId).toMatch(/^m2-/);
+    expect(calls).toHaveLength(2); expect(statuses.map((status) => status.mode)).toEqual(['loading', 'ready']); const ready = statuses.at(-1)!; expect(ready.nbmValidHourMs).toBe(VALID); expect(ready.gridMetValidDayMs).toBe(Date.UTC(2026, 5, 2)); expect(ready.nbmAgeMs).toBe(HOUR); expect(ready.gridMetAgeMs).toBe(2 * HOUR); expect(ready.coveragePct).toBe(100); expect(ready.livePolicy).toBe('verified'); expect(ready.provenance?.oneHour.kind).toBe('derived'); expect(ready.provenance?.hundredHour.kind).toBe('direct'); expect(ready.snapshotId).toMatch(/^m3-verified-/);
     expect([...grid.deadFuelMoisture1hPct]).not.toEqual([71, 71, 71, 71]); expect([...grid.deadFuelMoisture1hPct]).not.toEqual([...grid.deadFuelMoisture10hPct]); expect([...grid.deadFuelMoisture10hPct]).not.toEqual([...grid.deadFuelMoisture100hPct]);
     const expected = [byteView(grid.deadFuelMoisture1hPct), byteView(grid.deadFuelMoisture10hPct), byteView(grid.deadFuelMoisture100hPct)]; const ros = rothermelSpreadRateMPerMin(102, grid.deadFuelMoisture1hPct[0], grid.deadFuelMoisture10hPct[0], grid.deadFuelMoisture100hPct[0], 0, 0, 1, 0, 0, 1, 0, 1); expect(Number.isFinite(ros)).toBe(true);
     const replayGrid = simulationGrid(); const replayFetch = vi.fn<typeof fetch>(); const replayStatuses: MoistureDataStatus[] = []; await liveDeadFuelMoisture({ replayId: ready.snapshotId!, now: () => VALID + 100 * DAY, fetch: replayFetch, storage, onStatus: (status) => replayStatuses.push(status) }).fill(replayGrid); expect(replayFetch).not.toHaveBeenCalled(); expect(replayStatuses.at(-1)?.detail).toMatch(/REPLAY.*freshness exempt/); expect(byteView(replayGrid.deadFuelMoisture1hPct)).toEqual(expected[0]); expect(byteView(replayGrid.deadFuelMoisture10hPct)).toEqual(expected[1]); expect(byteView(replayGrid.deadFuelMoisture100hPct)).toEqual(expected[2]);
+  });
+  it('requests enough history to discover and disclose a gridMET newest-day hold or stale edge', async () => {
+    const calls: string[] = [];
+    const bytes = sourceBytes();
+    await liveDeadFuelMoisture({
+      validHourMs: VALID,
+      now: () => VALID + HOUR,
+      fetch: sourceFetch(bytes.grid, bytes.nbm, calls),
+      storage: new MemoryMoistureSnapshotStore(),
+    }).fill(simulationGrid());
+    const url = new URL(calls.find((call) => call.includes('thredds'))!);
+    expect(Date.parse(url.searchParams.get('time_start')!)).toBe(VALID - 3 * DAY);
+    expect(Date.parse(url.searchParams.get('time_end')!)).toBe(VALID + DAY);
   });
   it('prepares the live provider from the exact captured gridMET NCSS fixed-variable layout', async () => {
     const bbox = { west: -105.07, east: -105.04, south: 39.73, north: 39.76 };
@@ -54,17 +67,59 @@ describe('live dead-fuel moisture complete provider behavior', () => {
     const nbmEqual = sourceBytes(); await expect(liveDeadFuelMoisture({ validHourMs: VALID, now: () => VALID + 2 * HOUR, fetch: sourceFetch(nbmEqual.grid, nbmEqual.nbm), storage: new MemoryMoistureSnapshotStore() }).fill(simulationGrid())).resolves.toBeUndefined(); const nbmStaleStatuses: MoistureDataStatus[] = []; await expect(liveDeadFuelMoisture({ validHourMs: VALID, now: () => VALID + 2 * HOUR + 1, fetch: sourceFetch(nbmEqual.grid, nbmEqual.nbm), storage: new MemoryMoistureSnapshotStore(), onStatus: (status) => nbmStaleStatuses.push(status) }).fill(simulationGrid())).rejects.toThrow(/stale beyond 2 hours/); expect(nbmStaleStatuses.at(-1)?.nbmValidHourMs).toBe(VALID);
     const edgeValid = Date.UTC(2026, 5, 6); const gridOptions = { overrideText: { 'day.units': 'days since 2026-06-03 00:00:00' } }; const edge = sourceBytes(edgeValid, gridOptions); await expect(liveDeadFuelMoisture({ validHourMs: edgeValid, now: () => edgeValid, fetch: sourceFetch(edge.grid, edge.nbm), storage: new MemoryMoistureSnapshotStore() }).fill(simulationGrid())).resolves.toBeUndefined(); const staleValid = edgeValid + HOUR; const staleEdge = sourceBytes(staleValid, gridOptions); const staleStatuses: MoistureDataStatus[] = []; await expect(liveDeadFuelMoisture({ validHourMs: staleValid, now: () => staleValid, fetch: sourceFetch(staleEdge.grid, staleEdge.nbm), storage: new MemoryMoistureSnapshotStore(), onStatus: (status) => staleStatuses.push(status) }).fill(simulationGrid())).rejects.toThrow(/stale beyond 48 hours/); expect(staleStatuses.at(-1)).toMatchObject({ gridMetValidDayMs: Date.UTC(2026, 5, 4), gridMetAgeMs: 49 * HOUR, coveragePct: 100, burnableValid: 4, burnableTotal: 4 }); expect(staleStatuses.at(-1)?.provenance?.hundredHour.source).toContain('100-hour direct gridMET');
   });
-  it('identifies NBM/Nelson class sources and gridMET separately for burnable source holes', async () => {
+  it('admits gridMET 100-hour moisture through 72 hours only after explicit degraded-live selection and records that decision', async () => {
+    const edgeValid = Date.UTC(2026, 5, 6);
+    const gridOptions = { overrideText: { 'day.units': 'days since 2026-06-03 00:00:00' } };
+    const degradedValid = edgeValid + 4 * HOUR;
+    const source = sourceBytes(degradedValid, gridOptions);
+    const storage = new MemoryMoistureSnapshotStore();
+    const statuses: MoistureDataStatus[] = [];
+    await liveDeadFuelMoisture({
+      validHourMs: degradedValid,
+      now: () => degradedValid,
+      livePolicy: 'degraded',
+      fetch: sourceFetch(source.grid, source.nbm),
+      storage,
+      onStatus: (status) => statuses.push(status),
+    }).fill(simulationGrid());
+    const ready = statuses.at(-1)!;
+    expect(ready).toMatchObject({ mode: 'ready', livePolicy: 'degraded', gridMetFreshnessLimitMs: 72 * HOUR, gridMetAgeMs: 52 * HOUR });
+    expect(ready.detail).toContain('DEGRADED LIVE');
+    expect(ready.detail).toContain('NOT FOR OPERATIONAL DECISIONS');
+    const manifest = (await storage.load(ready.snapshotId!)).manifest;
+    expect(manifest).toMatchObject({ livePolicy: 'degraded', gridMetFreshnessLimitMs: 72 * HOUR });
+    expect(manifest.id).toMatch(/^m3-degraded-/);
+
+    await expect(liveDeadFuelMoisture({
+      validHourMs: degradedValid,
+      now: () => degradedValid + 2 * HOUR + 1,
+      livePolicy: 'degraded',
+      fetch: sourceFetch(source.grid, source.nbm),
+      storage: new MemoryMoistureSnapshotStore(),
+    }).fill(simulationGrid())).rejects.toThrow(/1-hour and 10-hour moisture is stale beyond 2 hours/);
+
+    const tooStaleValid = edgeValid + 25 * HOUR;
+    const tooStale = sourceBytes(tooStaleValid, gridOptions);
+    const staleStatuses: MoistureDataStatus[] = [];
+    await expect(liveDeadFuelMoisture({
+      validHourMs: tooStaleValid,
+      now: () => tooStaleValid,
+      livePolicy: 'degraded',
+      fetch: sourceFetch(tooStale.grid, tooStale.nbm),
+      storage: new MemoryMoistureSnapshotStore(),
+      onStatus: (status) => staleStatuses.push(status),
+    }).fill(simulationGrid())).rejects.toThrow(/stale beyond 72 hours/);
+    expect(staleStatuses.at(-1)).toMatchObject({ mode: 'error', livePolicy: 'degraded', gridMetAgeMs: 73 * HOUR, gridMetFreshnessLimitMs: 72 * HOUR });
+  });
+  it('identifies derived NBM/Nelson source validation and direct gridMET burnable holes separately', async () => {
     const source = sourceBytes();
-    const shiftedNbm = nbmFixture(source.request, { mutate: (members) => {
-      for (const member of members) member.latitude += 0.003;
-    } });
+    const invalidNbm = nbmFixture(source.request, { mutate: (members) => { members[0].latitude = 91; } });
     await expect(liveDeadFuelMoisture({
       validHourMs: VALID,
       now: () => VALID + HOUR,
-      fetch: sourceFetch(source.grid, shiftedNbm),
+      fetch: sourceFetch(source.grid, invalidNbm),
       storage: new MemoryMoistureSnapshotStore(),
-    }).fill(simulationGrid())).rejects.toThrow(/1-hour Open-Meteo NBM\/NFDRS4 Nelson and 10-hour Open-Meteo NBM\/NFDRS4 Nelson/);
+    }).fill(simulationGrid())).rejects.toThrow(/1-hour Open-Meteo NBM\/NFDRS4 Nelson and 10-hour Open-Meteo NBM\/NFDRS4 Nelson source validation failed/);
 
     const missingGridMet = sourceBytes(VALID, { packed: Array(8).fill(32767) });
     await expect(liveDeadFuelMoisture({

@@ -16,6 +16,7 @@ const controls = vi.hoisted(() => ({
   elevation: [] as Deferred[],
   fuel: [] as Deferred[],
   moistureFactoryCalls: 0,
+  moisturePolicies: [] as ('verified' | 'degraded')[],
 }));
 
 vi.mock('../data/usgs3dep', () => ({
@@ -66,8 +67,9 @@ vi.mock('../data/landfire', () => ({
 }));
 
 vi.mock('../data/liveDeadFuelMoisture', () => ({
-  liveDeadFuelMoisture: (options?: { onStatus?: (status: unknown) => void }) => {
+  liveDeadFuelMoisture: (options?: { livePolicy?: 'verified' | 'degraded'; onStatus?: (status: unknown) => void }) => {
     controls.moistureFactoryCalls++;
+    controls.moisturePolicies.push(options?.livePolicy ?? 'verified');
     return {
       id: 'moisture-test',
       source: { name: 'mocked production live moisture', mode: 'live' },
@@ -94,6 +96,7 @@ beforeEach(async () => {
   controls.elevation.length = 0;
   controls.fuel.length = 0;
   useSimStore.getState().pause();
+  if (useSimStore.getState().moistureLivePolicy !== 'verified') useSimStore.getState().setMoistureLivePolicy('verified');
   useSimStore.getState().retryElevation();
   await getEngine().ready;
   await settle();
@@ -111,6 +114,20 @@ describe('generation-scoped all-provider readiness', () => {
     expect(getEngine().grid.deadFuelMoisture1hPct[0]).toBe(6);
     expect(getEngine().grid.deadFuelMoisture10hPct[0]).toBe(7);
     expect(getEngine().grid.deadFuelMoisture100hPct[0]).toBe(8);
+  });
+  it('rebuilds only after an explicit degraded-live policy selection and passes that policy to production moisture', async () => {
+    const initialEngine = getEngine();
+    const initialCalls = controls.moisturePolicies.length;
+    useSimStore.getState().setMoistureLivePolicy('degraded');
+    await getEngine().ready;
+    await settle();
+    expect(getEngine()).not.toBe(initialEngine);
+    expect(useSimStore.getState().moistureLivePolicy).toBe('degraded');
+    expect(controls.moisturePolicies).toHaveLength(initialCalls + 1);
+    expect(controls.moisturePolicies.at(-1)).toBe('degraded');
+
+    useSimStore.getState().setMoistureLivePolicy('degraded');
+    expect(controls.moisturePolicies).toHaveLength(initialCalls + 1);
   });
   it('replaces the grid immediately, preserves requested elevation, and guards every simulation action until all settle', async () => {
     expect(useSimStore.getState().engineStatus).toBe('ready');

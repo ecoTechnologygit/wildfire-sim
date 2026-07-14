@@ -11,6 +11,11 @@ export function StatusBar() {
   const elevationData = useSimStore((s) => s.elevationData);
   const retryElevation = useSimStore((s) => s.retryElevation);
   const moistureData = useSimStore((s) => s.moistureData);
+  const moistureLabel = moistureData?.replay
+    ? `REPLAY · CURRENT-AGE EXEMPT · ORIGINAL ${moistureData.livePolicy?.toUpperCase() ?? 'VERIFIED'} LIVE POLICY`
+    : moistureData?.livePolicy === 'degraded'
+      ? `DEGRADED LIVE · GRIDMET ≤${(moistureData.gridMetFreshnessLimitMs ?? 0) / 3_600_000}H · NOT FOR OPERATIONAL DECISIONS`
+      : `VERIFIED LIVE ${moistureData?.mode === 'ready' ? '· FRESH' : `· ${moistureData?.mode.toUpperCase()}`}`;
 
   return (
     <header className="statusbar">
@@ -51,7 +56,7 @@ export function StatusBar() {
         <div className="metric metric-inputs" title={moistureData.detail}>
           <span className="metric-label">DEAD-FUEL MOISTURE · {moistureData.mode.toUpperCase()}</span>
           <span className={`metric-value input-${moistureData.mode}`}>
-            {moistureData.replay ? 'REPLAY · CURRENT-AGE EXEMPT' : `LIVE COMPOSITE ${moistureData.mode === 'ready' ? 'FRESH' : moistureData.mode.toUpperCase()}`}
+            {moistureLabel}
             {moistureData.coveragePct == null ? ' · COVERAGE —' : ` · ${moistureData.coveragePct.toFixed(1)}% COVERAGE`}
             {moistureData.nbmValidHourMs == null ? ' · NBM VALID —' : ` · NBM VALID ${new Date(moistureData.nbmValidHourMs).toISOString()}`}
             {moistureData.nbmAgeMs == null ? ' · NBM AGE —' : ` · NBM AGE ${(moistureData.nbmAgeMs / 3600000).toFixed(1)}H`}

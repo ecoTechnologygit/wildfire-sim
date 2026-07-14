@@ -1,7 +1,9 @@
 import type { BBox } from '../types';
 
-export const MOISTURE_SCHEMA_VERSION = 2;
-export const MOISTURE_DB_NAME = 'emberline-moisture-inputs-v2';
+export const MOISTURE_SCHEMA_VERSION = 3;
+export const MOISTURE_DB_NAME = 'emberline-moisture-inputs-v3';
+export const DEGRADED_GRIDMET_MAX_AGE_MS = 72 * 60 * 60 * 1000;
+export type MoistureLivePolicy = 'verified' | 'degraded';
 export interface MoistureGeometry {
   readonly rows: number; readonly cols: number; readonly cellSizeM: number; readonly bbox: BBox;
   readonly crs: 'EPSG:4326'; readonly rowOrientation: 'north-to-south'; readonly cellRegistration: 'simulation-cell-center';
@@ -10,7 +12,8 @@ export interface MoistureGeometry {
 export interface SourceLatticeIdentity { readonly rows: number; readonly cols: number; readonly bbox: BBox; readonly rowOrientation: 'south-to-north'; readonly regular: true }
 export interface PayloadIdentity { readonly requestUrl: string; readonly sha256: string; readonly byteLength: number }
 export interface MoistureManifest {
-  readonly schemaVersion: 2; readonly id: string; readonly requestedTimeMs: number; readonly nbmValidHourMs: number; readonly gridMetValidDayMs: number;
+  readonly schemaVersion: 3; readonly id: string; readonly requestedTimeMs: number; readonly nbmValidHourMs: number; readonly gridMetValidDayMs: number;
+  readonly livePolicy: MoistureLivePolicy; readonly gridMetFreshnessLimitMs: number;
   readonly gridMet: PayloadIdentity; readonly openMeteo: PayloadIdentity; readonly nelsonVersion: string; readonly geometry: MoistureGeometry; readonly createdMs: number;
   readonly reconstruction: {
     readonly gridMetVariable: 'dead_fuel_moisture_100hr'; readonly gridMetFormat: 'CDF-1'; readonly gridMetScaleFactor: 0.1; readonly gridMetFillValue: 32767;
@@ -31,20 +34,25 @@ function exact(value: unknown, expected: unknown, label: string): void { if (val
 function bbox(value: unknown, label: string): BBox { const item = record(value, label); const west = finite(item.west, `${label}.west`); const east = finite(item.east, `${label}.east`); const south = finite(item.south, `${label}.south`); const north = finite(item.north, `${label}.north`); if (west >= east || south >= north || west < -180 || east > 180 || south < -90 || north > 90) throw new SnapshotUnavailableError(`${label} bounds are invalid`); return { west, east, south, north }; }
 function lattice(value: unknown, label: string): SourceLatticeIdentity { const item = record(value, label); const rows = finite(item.rows, `${label}.rows`); const cols = finite(item.cols, `${label}.cols`); if (!Number.isSafeInteger(rows) || rows < 2 || !Number.isSafeInteger(cols) || cols < 2) throw new SnapshotUnavailableError(`${label} dimensions are invalid`); exact(item.rowOrientation, 'south-to-north', `${label}.rowOrientation`); exact(item.regular, true, `${label}.regular`); return { rows, cols, bbox: bbox(item.bbox, `${label}.bbox`), rowOrientation: 'south-to-north', regular: true }; }
 function payload(value: unknown, label: string): PayloadIdentity { const item = record(value, label); if (typeof item.requestUrl !== 'string' || !/^https:\/\//.test(item.requestUrl)) throw new SnapshotUnavailableError(`${label}.requestUrl is malformed`); if (typeof item.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(item.sha256)) throw new SnapshotUnavailableError(`${label}.sha256 is malformed`); const byteLength = finite(item.byteLength, `${label}.byteLength`); if (!Number.isSafeInteger(byteLength) || byteLength <= 0) throw new SnapshotUnavailableError(`${label}.byteLength is malformed`); return { requestUrl: item.requestUrl, sha256: item.sha256, byteLength }; }
-export function canonicalMoistureSnapshotId(requestedTimeMs: number, gridMetSha256: string, openMeteoSha256: string): string {
-  if (!Number.isSafeInteger(requestedTimeMs) || requestedTimeMs % 3_600_000 !== 0 || !/^[a-f0-9]{64}$/.test(gridMetSha256) || !/^[a-f0-9]{64}$/.test(openMeteoSha256)) throw new SnapshotUnavailableError('canonical snapshot identity inputs are malformed');
-  return `m2-${new Date(requestedTimeMs).toISOString()}-${gridMetSha256.slice(0, 12)}-${openMeteoSha256.slice(0, 12)}`;
+export function canonicalMoistureSnapshotId(requestedTimeMs: number, gridMetSha256: string, openMeteoSha256: string, livePolicy: MoistureLivePolicy): string {
+  if (!Number.isSafeInteger(requestedTimeMs) || requestedTimeMs % 3_600_000 !== 0 || !/^[a-f0-9]{64}$/.test(gridMetSha256) || !/^[a-f0-9]{64}$/.test(openMeteoSha256) || !['verified', 'degraded'].includes(livePolicy)) throw new SnapshotUnavailableError('canonical snapshot identity inputs are malformed');
+  return `m3-${livePolicy}-${new Date(requestedTimeMs).toISOString()}-${gridMetSha256.slice(0, 12)}-${openMeteoSha256.slice(0, 12)}`;
 }
 
 /** Runtime validation for untrusted IndexedDB values; no TypeScript cast is trusted. */
 export function parseMoistureManifest(value: unknown): MoistureManifest {
   const item = record(value, 'manifest');
   exact(item.schemaVersion, MOISTURE_SCHEMA_VERSION, 'schemaVersion');
-  if (typeof item.id !== 'string' || !/^m2-[A-Za-z0-9:.+-]+-[a-f0-9]{12}-[a-f0-9]{12}$/.test(item.id)) throw new SnapshotUnavailableError('manifest id is malformed');
+  if (typeof item.id !== 'string' || !/^m3-(verified|degraded)-[A-Za-z0-9:.+-]+-[a-f0-9]{12}-[a-f0-9]{12}$/.test(item.id)) throw new SnapshotUnavailableError('manifest id is malformed');
   const requestedTimeMs = finite(item.requestedTimeMs, 'requestedTimeMs');
   const nbmValidHourMs = finite(item.nbmValidHourMs, 'nbmValidHourMs');
   const gridMetValidDayMs = finite(item.gridMetValidDayMs, 'gridMetValidDayMs');
   const createdMs = finite(item.createdMs, 'createdMs');
+  if (item.livePolicy !== 'verified' && item.livePolicy !== 'degraded') throw new SnapshotUnavailableError('manifest livePolicy is malformed');
+  const livePolicy: MoistureLivePolicy = item.livePolicy;
+  const gridMetFreshnessLimitMs = finite(item.gridMetFreshnessLimitMs, 'gridMetFreshnessLimitMs');
+  const expectedGridMetLimitMs = livePolicy === 'verified' ? 172_800_000 : DEGRADED_GRIDMET_MAX_AGE_MS;
+  if (gridMetFreshnessLimitMs !== expectedGridMetLimitMs) throw new SnapshotUnavailableError('manifest gridMET freshness policy is incompatible');
   if (![requestedTimeMs, nbmValidHourMs].every((time) => Number.isSafeInteger(time) && time % 3_600_000 === 0)
     || requestedTimeMs !== nbmValidHourMs
     || !Number.isSafeInteger(gridMetValidDayMs)
@@ -52,7 +60,7 @@ export function parseMoistureManifest(value: unknown): MoistureManifest {
     || !Number.isSafeInteger(createdMs)) throw new SnapshotUnavailableError('manifest source times are incompatible');
   const gridMet = payload(item.gridMet, 'gridMet');
   const openMeteo = payload(item.openMeteo, 'openMeteo');
-  if (item.id !== canonicalMoistureSnapshotId(requestedTimeMs, gridMet.sha256, openMeteo.sha256)) throw new SnapshotUnavailableError('manifest id is not the canonical time/payload identity');
+  if (item.id !== canonicalMoistureSnapshotId(requestedTimeMs, gridMet.sha256, openMeteo.sha256, livePolicy)) throw new SnapshotUnavailableError('manifest id is not the canonical time/payload/policy identity');
   if (typeof item.nelsonVersion !== 'string' || !item.nelsonVersion) throw new SnapshotUnavailableError('nelsonVersion is malformed');
 
   const geometryValue = record(item.geometry, 'geometry');
@@ -94,11 +102,13 @@ export function parseMoistureManifest(value: unknown): MoistureManifest {
   const variables = source.nbmVariables;
   if (!Array.isArray(variables) || variables.length !== 4 || variables.join(',') !== 'temperature_2m,relative_humidity_2m,precipitation,shortwave_radiation') throw new SnapshotUnavailableError('reconstruction.nbmVariables is incompatible');
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
     id: item.id,
     requestedTimeMs,
     nbmValidHourMs,
     gridMetValidDayMs,
+    livePolicy,
+    gridMetFreshnessLimitMs,
     gridMet,
     openMeteo,
     nelsonVersion: item.nelsonVersion,

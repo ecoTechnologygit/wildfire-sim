@@ -5,7 +5,7 @@ import { computeRisk, type RiskIndex } from '../engine/risk';
 import { landfireFuel, type FuelDataStatus } from '../engine/data/landfire';
 import { usgs3depElevation, type ElevationDataStatus } from '../engine/data/usgs3dep';
 import { liveDeadFuelMoisture, type MoistureDataStatus } from '../engine/data/liveDeadFuelMoisture';
-import { IndexedDbMoistureSnapshotStore, type MoistureManifest } from '../engine/data/moistureStorage';
+import { IndexedDbMoistureSnapshotStore, type MoistureLivePolicy, type MoistureManifest } from '../engine/data/moistureStorage';
 import { fetchOpenMeteoField } from '../engine/data/openMeteo';
 import type { SourceMode } from '../engine/data/providers';
 import { ConstantEnvironmentField, DEFAULT_ENV, type BBox, type EnvironmentState, type GridConfig, type TickStats } from '../engine/types';
@@ -58,6 +58,7 @@ export interface SimStore {
   displayMode: DisplayMode;
   moistureClass: MoistureClass;
   moistureData: MoistureDataStatus;
+  moistureLivePolicy: MoistureLivePolicy;
   moistureSnapshots: readonly MoistureManifest[];
   viewBbox: BBox | null;
 
@@ -76,6 +77,7 @@ export interface SimStore {
   setMoistureClass(moistureClass: MoistureClass): void;
   refreshMoistureSnapshots(): Promise<void>;
   replayMoistureSnapshot(id: string): void;
+  setMoistureLivePolicy(policy: MoistureLivePolicy): void;
   deleteMoistureSnapshot(id: string): Promise<void>;
   setViewBbox(bbox: BBox): void;
   igniteAtLngLat(lng: number, lat: number): void;
@@ -99,6 +101,7 @@ let elevationStatus: ElevationDataStatus = INITIAL_ELEVATION;
 let moistureStatus: MoistureDataStatus = INITIAL_MOISTURE;
 const moistureStorage = new IndexedDbMoistureSnapshotStore();
 let weatherToken = 0;
+let moistureLivePolicy: MoistureLivePolicy = 'verified';
 
 function stopTimer(): void {
   if (timer !== null) {
@@ -164,7 +167,7 @@ function buildEngine(config: GridConfig, previous?: SimulationEngine, replayId?:
     providers: {
       elevation: usgs3depElevation(onElevationStatus),
       fuel: landfireFuel(onFuelStatus),
-      deadFuelMoisture: liveDeadFuelMoisture({ replayId, storage: moistureStorage, onStatus: onMoistureStatus }),
+      deadFuelMoisture: liveDeadFuelMoisture({ replayId, livePolicy: moistureLivePolicy, storage: moistureStorage, onStatus: onMoistureStatus }),
     },
     environmentField: new ConstantEnvironmentField(previous ? { ...previous.env } : DEFAULT_ENV),
     tuning: previous
@@ -287,6 +290,7 @@ export const useSimStore = create<SimStore>()((set, get) => {
     displayMode: 'fuel',
     moistureClass: '1h',
     moistureData: moistureStatus,
+    moistureLivePolicy,
     moistureSnapshots: [],
     viewBbox: engine.grid.bbox,
 
@@ -375,6 +379,12 @@ export const useSimStore = create<SimStore>()((set, get) => {
       if (moistureClass === get().moistureClass) return;
       set({ moistureClass });
       simEvents.emit('invalidate');
+    },
+    setMoistureLivePolicy(policy) {
+      if (policy === moistureLivePolicy) return;
+      moistureLivePolicy = policy;
+      set({ moistureLivePolicy: policy });
+      rebuild(gridConfigFromBBox(engine.grid.bbox, engine.grid.seed, engine.grid.cols));
     },
     async refreshMoistureSnapshots() {
       try {

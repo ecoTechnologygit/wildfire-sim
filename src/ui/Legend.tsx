@@ -96,10 +96,11 @@ export function Legend() {
           </div>
           <div>
             {selectedProvenance
-              ? `${selectedProvenance.kind.toUpperCase()} · ${selectedProvenance.source} · VALID ${new Date(selectedProvenance.validTimeMs).toISOString()}`
+              ? `${selectedProvenance.kind.toUpperCase()} · ${selectedProvenance.source} · VALID ${new Date(selectedProvenance.validTimeMs).toISOString()} · AGE ${(selectedProvenance.ageMs / 3_600_000).toFixed(1)}H`
               : 'SOURCE PROVENANCE UNAVAILABLE'}
           </div>
-          {moistureData.replay && <strong>REPLAY · {moistureData.snapshotId}</strong>}
+          {moistureData.livePolicy === 'degraded' && !moistureData.replay && <strong>DEGRADED LIVE · 100H GRIDMET ≤72H · NOT FOR OPERATIONAL DECISIONS</strong>}
+          {moistureData.replay && <strong>REPLAY · {moistureData.snapshotId} · ORIGINAL {moistureData.livePolicy?.toUpperCase() ?? 'VERIFIED'} LIVE POLICY</strong>}
         </div>
       )}
       {elevationSelectedButBlocked && (
