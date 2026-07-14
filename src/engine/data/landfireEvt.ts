@@ -8,6 +8,8 @@ export const LF2024_EVT_IMAGE_SERVER = 'https://lfps.usgs.gov/arcgis/rest/servic
 const FETCH_TIMEOUT_MS = 20_000;
 const MAX_REQUEST_SIZE = 2048;
 const EVT_NODATA = -9999;
+const NATIVE_RESOLUTION_M = 30;
+const NATIVE_RESOLUTION_TOLERANCE_M = .5;
 
 export interface EvtDataStatus {
   mode: 'loading' | 'ready' | 'unavailable';
@@ -50,11 +52,15 @@ export function applyEvtRaster(grid: SimGrid, raster: EvtRaster): number {
 
 export async function fetchLf2024Evt(grid: SimGrid, abortSignal?: AbortSignal): Promise<EvtRaster> {
   const { west, south, east, north } = grid.bbox;
-  const dLng = (east - west) / grid.cols;
-  const dLat = (north - south) / grid.rows;
-  const size = Math.min(MAX_REQUEST_SIZE, Math.ceil(Math.max(grid.cols, grid.rows * dLng / dLat)));
+  const widthM = (east - west) * 111_320 * Math.cos((((north + south) / 2) * Math.PI) / 180);
+  const heightM = (north - south) * 111_320;
+  const requestWidth = Math.ceil(widthM / NATIVE_RESOLUTION_M);
+  const requestHeight = Math.ceil(heightM / NATIVE_RESOLUTION_M);
+  if (requestWidth > MAX_REQUEST_SIZE || requestHeight > MAX_REQUEST_SIZE) {
+    throw new Error(`LF2024 EVT request exceeds ${MAX_REQUEST_SIZE}px native-30-m limit`);
+  }
   const url = `${LF2024_EVT_IMAGE_SERVER}/exportImage?bbox=${west},${south},${east},${north}` +
-    `&bboxSR=4326&imageSR=4326&size=${size},${size}&format=tiff&pixelType=S16&interpolation=RSP_NearestNeighbor&f=image`;
+    `&bboxSR=4326&imageSR=4326&size=${requestWidth},${requestHeight}&format=tiff&pixelType=S16&interpolation=RSP_NearestNeighbor&f=image`;
   const request = new AbortController();
   const abortRequest = () => request.abort();
   if (abortSignal?.aborted) abortRequest();
@@ -75,11 +81,14 @@ export async function fetchLf2024Evt(grid: SimGrid, abortSignal?: AbortSignal): 
     const values = (await image.readRasters())[0];
     if (!(values instanceof Int16Array)) throw new Error('LF2024 EVT GeoTIFF did not decode S16 values');
     const width = image.getWidth(); const height = image.getHeight();
+    if (values.length !== width * height) throw new Error('LF2024 EVT GeoTIFF sample size does not match georeferencing');
     const raster = { data: values, width, height, west: westEdge, north: northEdge, dLng: (eastEdge - westEdge) / width, dLat: (northEdge - southEdge) / height, nodata };
-    // Server metadata documents 30 m native cells; reject clearly resampled/nonphysical data.
-    const metersPerDeg = 111_320;
-    const nativeM = raster.dLat * metersPerDeg;
-    if (!(nativeM > 20 && nativeM < 40)) throw new Error(`LF2024 EVT requires documented 30 m native resolution; received ${nativeM.toFixed(1)} m`);
+    const centerLatRad = ((northEdge + southEdge) * .5 * Math.PI) / 180;
+    const nativeX = raster.dLng * 111_320 * Math.cos(centerLatRad);
+    const nativeY = raster.dLat * 111_320;
+    if (Math.abs(nativeX - NATIVE_RESOLUTION_M) > NATIVE_RESOLUTION_TOLERANCE_M || Math.abs(nativeY - NATIVE_RESOLUTION_M) > NATIVE_RESOLUTION_TOLERANCE_M) {
+      throw new Error(`LF2024 EVT requires native 30 m pixels; received ${nativeX.toFixed(2)} × ${nativeY.toFixed(2)} m`);
+    }
     return raster;
   } finally {
     globalThis.clearTimeout(timeout);

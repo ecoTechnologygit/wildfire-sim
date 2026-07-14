@@ -52,6 +52,8 @@ export class SimGrid {
   readonly ignitionAttribution: Uint8Array;
   /** Source cell for the last ember ignition; -1 when none. */
   readonly emberSourceCell: Int32Array;
+  /** Source cell for the last local ignition; -1 when none. */
+  readonly localSourceCell: Int32Array;
   /** Dead-fuel moisture, percent of oven-dry mass, by time-lag class. */
   readonly deadFuelMoisture1hPct: Float32Array;
   readonly deadFuelMoisture10hPct: Float32Array;
@@ -83,6 +85,7 @@ export class SimGrid {
     this.evt = new Int16Array(this.size).fill(-9999);
     this.ignitionAttribution = new Uint8Array(this.size);
     this.emberSourceCell = new Int32Array(this.size).fill(-1);
+    this.localSourceCell = new Int32Array(this.size).fill(-1);
 
     const dirs: DirEntry[] = [];
     for (let dr = -1; dr <= 1; dr++) {

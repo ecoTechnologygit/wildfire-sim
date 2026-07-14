@@ -23,7 +23,7 @@ const view = vi.hoisted(() => ({
 vi.mock('../../state/store', () => ({ useSimStore: (selector: (state: typeof view.state) => unknown) => selector(view.state) }));
 import { SimulationPanel } from '../panels/SimulationPanel';
 function visit(node: ReactNode, callback: (label: string, click: (() => void) | undefined) => void): void { if (Array.isArray(node)) { node.forEach((child) => visit(child, callback)); return; } if (!isValidElement<{ children?: ReactNode; onClick?: () => void }>(node)) return; const children = node.props.children; const label = typeof children === 'string' ? children : ''; callback(label, node.props.onClick); visit(children, callback); }
-describe('moisture-input replay and degraded-live controls', () => {
+describe('moisture-input replay, degraded-live, and spotting controls', () => {
   it('lists local valid time, bbox, identity and behaviorally invokes refresh/replay/delete', () => {
     actions.refresh.mockReset(); actions.replay.mockReset(); actions.remove.mockReset();
     const markup = renderToStaticMarkup(createElement(SimulationPanel));
@@ -54,5 +54,18 @@ describe('moisture-input replay and degraded-live controls', () => {
     const degradedMarkup = renderToStaticMarkup(createElement(SimulationPanel));
     expect(degradedMarkup).toContain('NOT FOR OPERATIONAL DECISIONS');
     expect(degradedMarkup).toContain('GRIDMET 2026-06-01T00:00:00.000Z · 52.0H old.');
+  });
+
+  it('discloses ready EVT coverage, the spherical proxy, and typed source-class provenance in event inspection', () => {
+    Object.assign(view.state as unknown as Record<string, unknown>, {
+      spottingEnabled: true,
+      spottingData: { mode: 'ready', detail: 'LF2024 EVT · 30 m native', eligibleCells: 3, uncalibratedCells: 2 },
+      spottingTransportDisclosure: 'RESEARCH-ONLY · SPHERICAL-PROXY',
+      emberEvents: [{ tick: 4, sourceCell: 7, landingCell: 12, evtCode: 7035, provenance: 'GROUP-LEVEL ELIGIBILITY', distanceM: 120, reason: 'ignited', transport: 'RESEARCH-ONLY · SPHERICAL-PROXY' }],
+    });
+    const markup = renderToStaticMarkup(createElement(SimulationPanel));
+    expect(markup).toContain('GROUP-LEVEL ELIGIBILITY');
+    expect(markup).toContain('EVT 7035');
+    expect(markup).toContain('RESEARCH-ONLY · SPHERICAL-PROXY');
   });
 });

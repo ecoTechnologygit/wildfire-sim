@@ -97,7 +97,7 @@ export function SimulationPanel() {
       {emberEvents.slice(-8).reverse().map((event, index) => (
         <div className="ctl-row" key={`${event.tick}-${event.sourceCell}-${event.landingCell}-${index}`}>
           <span className="ctl-value ctl-detail">
-            T{event.tick} · {event.sourceCell} → {event.landingCell} · {event.distanceM.toFixed(0)} M · {event.reason.toUpperCase()} · {event.transport}
+            T{event.tick} · {event.sourceCell} → {event.landingCell} · EVT {event.evtCode} · {event.provenance} · {event.distanceM.toFixed(0)} M · {event.reason.toUpperCase()} · {event.transport}
           </span>
         </div>
       ))}

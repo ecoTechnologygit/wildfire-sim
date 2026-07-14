@@ -67,6 +67,13 @@ export interface SpreadFactor {
   prepare?(ctx: { grid: SimGrid; env: EnvironmentState }): void | Promise<void>;
   /** Multiplier ≥ 0 on the ignition probability of `toIdx` from `fromIdx`. */
   influence(ctx: InfluenceContext, fromIdx: number, toIdx: number, dir: DirEntry): number;
+  /**
+   * Optional target-cell gate for nonlocal ember landings. It deliberately has
+   * no neighbor direction: trajectories may overfly any intervening terrain.
+   * A road/suppression factor that should apply at the landing cell implements
+   * this alongside its local `influence` contract.
+   */
+  landingInfluence?(ctx: InfluenceContext, sourceIdx: number, landingIdx: number): number;
 }
 
 export interface FactorSlot {
@@ -118,6 +125,18 @@ export class FactorRegistry {
     for (const s of this.slots) {
       if (!s.enabled || s.weight === 0) continue;
       const v = s.factor.influence(ctx, fromIdx, toIdx, dir);
+      m *= s.weight === 1 ? v : Math.pow(v, s.weight);
+      if (m === 0) return 0;
+    }
+    return m;
+  }
+
+  /** Combined target-cell multiplier for nonlocal landings. Hot path, no direction fiction. */
+  combinedLanding(ctx: InfluenceContext, sourceIdx: number, landingIdx: number): number {
+    let m = 1;
+    for (const s of this.slots) {
+      if (!s.enabled || s.weight === 0 || !s.factor.landingInfluence) continue;
+      const v = s.factor.landingInfluence(ctx, sourceIdx, landingIdx);
       m *= s.weight === 1 ? v : Math.pow(v, s.weight);
       if (m === 0) return 0;
     }
