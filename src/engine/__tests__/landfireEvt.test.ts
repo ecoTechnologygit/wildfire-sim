@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { applyEvtRaster } from '../data/landfireEvt';
+import { describe, expect, it, vi } from 'vitest';
+import { applyEvtRaster, landfireEvt } from '../data/landfireEvt';
 import { SimGrid } from '../grid';
 import { FBFM } from '../types';
 
@@ -12,5 +12,28 @@ describe('LF2024 EVT eligibility coverage', () => {
     });
     expect(uncovered).toBe(1);
     expect([...grid.evt]).toEqual([2011, -9999, 2033, 2034]);
+  });
+
+  it('aborts and settles an active request when its engine generation is discarded', async () => {
+    let observeAbort!: () => void;
+    const aborted = new Promise<void>((resolve) => { observeAbort = resolve; });
+    vi.stubGlobal('fetch', vi.fn((_url: string, init?: { signal?: AbortSignal }) => new Promise<Response>((_resolve, reject) => {
+      const signal = init?.signal;
+      if (!signal) throw new Error('EVT request did not receive an abort signal');
+      signal.addEventListener('abort', () => {
+        observeAbort();
+        reject(signal.reason ?? new DOMException('EVT request aborted', 'AbortError'));
+      }, { once: true });
+    })));
+    const provider = landfireEvt();
+    const grid = new SimGrid({ rows: 2, cols: 2, cellSizeM: 30, seed: 1, bbox: { west: 0, south: 0, east: 2, north: 2 } });
+    const work = provider.fill(grid);
+    provider.dispose?.();
+    try {
+      await aborted;
+      await expect(work).rejects.toThrow();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

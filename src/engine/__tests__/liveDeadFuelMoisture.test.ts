@@ -33,6 +33,25 @@ describe('live dead-fuel moisture complete provider behavior', () => {
     const url = new URL(calls.find((call) => call.includes('thredds'))!);
     expect(Date.parse(url.searchParams.get('time_start')!)).toBe(VALID - 3 * DAY);
     expect(Date.parse(url.searchParams.get('time_end')!)).toBe(VALID + DAY);
+  it('aborts both live source requests when a replaced engine disposes its provider', async () => {
+    let aborts = 0;
+    let observeBothAborts!: () => void;
+    const bothAborted = new Promise<void>((resolve) => { observeBothAborts = resolve; });
+    const fetch = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+      const signal = init?.signal;
+      if (!signal) throw new Error('moisture request did not receive an abort signal');
+      signal.addEventListener('abort', () => {
+        aborts++;
+        if (aborts === 2) observeBothAborts();
+        reject(signal.reason ?? new DOMException('moisture request aborted', 'AbortError'));
+      }, { once: true });
+    }));
+    const provider = liveDeadFuelMoisture({ validHourMs: VALID, now: () => VALID + HOUR, fetch, storage: new MemoryMoistureSnapshotStore() });
+    const work = provider.fill(simulationGrid());
+    provider.dispose?.();
+    await bothAborted;
+    await expect(work).rejects.toThrow();
+    expect(fetch).toHaveBeenCalledTimes(2);
   });
   it('prepares the live provider from the exact captured gridMET NCSS fixed-variable layout', async () => {
     const bbox = { west: -105.07, east: -105.04, south: 39.73, north: 39.76 };

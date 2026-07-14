@@ -1,17 +1,9 @@
-# T6 decisions
+# T6 final gate-repair decision
 
-1. **Spotting is a proposal layer, not a spread factor.** Local Rothermel remains the only local ROS calculation. The engine receives the typed Byram intensity from that same calculation and generates nonlocal candidates after local proposals, avoiding a second surface-fire model or a factorized transport shortcut.
-2. **EVT failure is fail-closed only for spotting.** LF2024 EVT is a mandatory 30 m S16/nodata/georeferenced eligibility companion when spotting is enabled. Its fetch/decode/coverage failure reports `unavailable`, produces no fallback eligibility, and leaves established local spread runnable.
-3. **Eligibility is immutable and ecological-group scoped.** The allowlist contains only versioned official-description entries that name Douglas-fir as dominant/co-dominant. All other classes are `UNCALIBRATED` and produce zero candidates; the UI says `GROUP-LEVEL ELIGIBILITY`, never species observation.
-4. **Determinism comes from addressable streams and a dual-order frozen frontier.** Local draws are derived from seed/tick/source/target without allocating a stream. The existing burning-front order remains the one and only environment sampling order; exact source samples are cached for the sorted frozen ember traversal, whose candidate streams derive solely from seed/tick/source. Thus compatibility sampling and ember traversal-order invariance coexist.
-5. **Transport is deliberately bounded and disclosed.** Wickramasinghe’s 3.22 pieces MW⁻¹ s⁻¹ emission uses `cellSizeM` as active front length. RandomFront 2.3 is sampled once by inverse-CDF conditional truncation on `[0, Albini Dmax]`; invalid inputs reject diagnostically. The 2 mm spherical radius is visibly and persistently labelled `RESEARCH-ONLY · SPHERICAL-PROXY` because the cited Douglas-fir brands are predominantly cylindrical.
-6. **Diagnostics retain auditability without unbounded history.** The typed 4,096-slot ring deterministically overwrites its oldest event. The grid stores last local/ember/both attribution and ember source; rendering retains fire-state precedence while visibly marking ember/both fresh fires.
+## Decision
+Give every `SimulationEngine` generation ownership of its providers and invoke optional provider `dispose()` hooks whenever the store replaces an engine. The LF2024 EVT provider now owns an `AbortController`, clears its request timeout when the fetch settles, and aborts the request on disposal. The existing live dead-fuel-moisture provider now similarly sends one signal to both source requests and aborts them on disposal.
 
-7. **EVT readiness gates only its mechanism.** Required elevation, fuel, moisture, and factors still determine whether the engine runs. EVT starts after fuel is available and stays `loading`/`unavailable` without delaying that readiness; candidates remain impossible unless its complete eligibility raster reaches `ready`.
+`storeReadiness.test.ts` now resets the singleton module boundary before each case and uses mocked, synchronous EVT coverage. It disposes the preceding singleton before resetting, so a store test with different provider mocks cannot retain a live external request. Its fixture uses a small bounded view because this test verifies generation/readiness transitions rather than default-grid throughput.
 
-## Alternatives rejected
-
-- A synthetic eligibility/rate/distance fallback: prohibited because it would make an uncalibrated source look physical.
-- Mutating fire state while iterating sources: rejected because it makes same-tick conflicts and ordering decide attribution.
-- A global shared ember RNG: rejected because local/future random consumers could perturb replay.
-- Treating EVT or FBFM fuel groups as direct Douglas-fir observations: rejected because neither is per-pixel species evidence.
+## Tradeoffs
+Cancellation turns a discarded generation's provider result into a rejection; the engine's already-registered, generation-scoped readiness handler absorbs it as stale, so it cannot mutate the current store. Reworking readiness to await EVT was rejected because EVT must fail closed only for spotting while preserving local-spread readiness. Increasing test timeouts or leaving detached requests was rejected because both hide the lifecycle defect.

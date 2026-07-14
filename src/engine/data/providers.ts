@@ -16,14 +16,16 @@ export interface DataSourceRef {
  * a synthetic provider with one that fetches a public dataset upgrades the
  * whole simulation without touching the engine or the factors.
  *
- * Contract:
  * - `fill` MUST be deterministic w.r.t. `grid.seed` + `grid.bbox` (reproducibility).
- * - May be async (network fetch); the engine awaits all providers in `ready`.
+ * - May be async (network fetch); the engine awaits required providers in `ready`.
+ * - Optional background providers MUST implement `dispose` when they own abortable
+ *   work so a replaced engine cannot retain a request or callback.
  */
 export interface LayerProvider {
   id: string;
   source: DataSourceRef;
   fill(grid: SimGrid): void | Promise<void>;
+  dispose?(): void;
 }
 
 export interface ProviderSet {

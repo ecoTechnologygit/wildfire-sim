@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { getEngine as GetEngine, useSimStore as UseSimStore } from '../../state/store';
+import type { simEvents as SimEvents } from '../../state/events';
+import type { FireRasterLayer as FireRasterLayerClass } from '../../ui/fireLayer';
 
 interface Deferred {
   promise: Promise<void>;
@@ -17,7 +20,10 @@ const controls = vi.hoisted(() => ({
   fuel: [] as Deferred[],
   moistureFactoryCalls: 0,
   moisturePolicies: [] as ('verified' | 'degraded')[],
+  evtFactoryCalls: 0,
 }));
+
+const TEST_VIEW_BBOX = { west: -121.61, south: 39.75, east: -121.60, north: 39.7501 };
 
 vi.mock('../data/usgs3dep', () => ({
   usgs3depElevation: (onStatus?: (status: { mode: 'loading' | 'ready' | 'error'; detail: string }) => void) => ({
@@ -83,9 +89,24 @@ vi.mock('../data/liveDeadFuelMoisture', () => ({
   },
 }));
 
-import { getEngine, useSimStore } from '../../state/store';
-import { simEvents } from '../../state/events';
-import { FireRasterLayer } from '../../ui/fireLayer';
+vi.mock('../data/landfireEvt', () => ({
+  landfireEvt: (onStatus?: (status: { mode: 'loading' | 'ready' | 'unavailable'; detail: string; eligibleCells: number; uncalibratedCells: number }) => void) => {
+    controls.evtFactoryCalls++;
+    return {
+      id: 'evt-test',
+      source: { name: 'EVT test', mode: 'synthetic' },
+      fill(grid: { evt: Int16Array }) {
+        grid.evt.fill(-9999);
+        onStatus?.({ mode: 'ready', detail: '100% uncalibrated test coverage', eligibleCells: 0, uncalibratedCells: 0 });
+      },
+    };
+  },
+}));
+
+let getEngine: typeof GetEngine;
+let useSimStore: typeof UseSimStore;
+let simEvents: typeof SimEvents;
+let FireRasterLayer: typeof FireRasterLayerClass;
 
 async function settle(): Promise<void> {
   await Promise.resolve();
@@ -93,10 +114,20 @@ async function settle(): Promise<void> {
 }
 
 beforeEach(async () => {
+  // Store tests use different provider mocks in the same Vitest worker. A
+  // static import would retain the prior singleton and its live requests.
+  const previousStore = await import('../../state/store');
+  previousStore.useSimStore.getState().pause();
+  previousStore.getEngine().dispose();
+  vi.resetModules();
+  ({ getEngine, useSimStore } = await import('../../state/store'));
+  ({ simEvents } = await import('../../state/events'));
+  ({ FireRasterLayer } = await import('../../ui/fireLayer'));
   controls.elevation.length = 0;
   controls.fuel.length = 0;
   useSimStore.getState().pause();
   if (useSimStore.getState().moistureLivePolicy !== 'verified') useSimStore.getState().setMoistureLivePolicy('verified');
+  useSimStore.getState().setViewBbox(TEST_VIEW_BBOX);
   useSimStore.getState().retryElevation();
   await getEngine().ready;
   await settle();
@@ -105,12 +136,14 @@ beforeEach(async () => {
 
 afterEach(() => {
   useSimStore.getState().pause();
+  getEngine().dispose();
   vi.unstubAllGlobals();
 });
 
 describe('generation-scoped all-provider readiness', () => {
-  it('wires every production store generation through only liveDeadFuelMoisture', () => {
+  it('wires every production store generation through live moisture and EVT eligibility providers', () => {
     expect(controls.moistureFactoryCalls).toBeGreaterThan(0);
+    expect(controls.evtFactoryCalls).toBeGreaterThan(0);
     expect(getEngine().grid.deadFuelMoisture1hPct[0]).toBe(6);
     expect(getEngine().grid.deadFuelMoisture10hPct[0]).toBe(7);
     expect(getEngine().grid.deadFuelMoisture100hPct[0]).toBe(8);

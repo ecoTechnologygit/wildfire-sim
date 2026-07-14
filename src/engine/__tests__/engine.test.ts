@@ -163,6 +163,31 @@ describe('Rothermel input preparation', () => {
     expect(sim.readiness).toBe('ready');
   });
 
+  it('disposes a background spotting provider exactly once when its generation is replaced', async () => {
+    let resolveRequest!: () => void;
+    let disposeCalls = 0;
+    const request = new Promise<void>((resolve) => { resolveRequest = resolve; });
+    const sim = makeEngine({
+      providers: {
+        ...flatFuel(),
+        spottingEligibility: {
+          id: 'background-evt',
+          source: { name: 'background EVT fixture', mode: 'synthetic' },
+          fill: () => request,
+          dispose() {
+            disposeCalls++;
+            resolveRequest();
+          },
+        },
+      },
+    });
+    await sim.ready;
+    sim.dispose();
+    sim.dispose();
+    expect(disposeCalls).toBe(1);
+    await request;
+  });
+
   it.each([
     ['1-hour', 'NaN', Number.NaN, Number.NaN, 7, 8],
     ['1-hour', 'infinite', Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY, 7, 8],

@@ -146,6 +146,7 @@ export function liveDeadFuelMoisture(options: Options = {}): LayerProvider {
   const report = options.onStatus ?? (() => undefined);
   const livePolicy = options.livePolicy ?? 'verified';
   const gridMetFreshnessLimitMs = livePolicy === 'degraded' ? DEGRADED_GRIDMET_MAX_AGE_MS : GRIDMET_FRESH_MS;
+  let activeRequest: AbortController | null = null;
   return {
     id: options.replayId ? `dead-fuel-moisture-replay-${options.replayId}` : 'dead-fuel-moisture-live',
     source: {
@@ -154,6 +155,9 @@ export function liveDeadFuelMoisture(options: Options = {}): LayerProvider {
       url: 'https://thredds.northwestknowledge.net/ · https://api.open-meteo.com/',
     },
     async fill(grid) {
+      activeRequest?.abort();
+      const request = new AbortController();
+      activeRequest = request;
       report({ mode: 'loading', detail: options.replayId ? 'Loading retained exact source bytes…' : livePolicy === 'degraded' ? 'Fetching explicitly requested degraded-live gridMET and NCEP NBM source bytes…' : 'Fetching gridMET and NCEP NBM source bytes…', replay: Boolean(options.replayId), snapshotId: options.replayId ?? null, livePolicy, gridMetFreshnessLimitMs });
       let known: Partial<MoistureDataStatus> = {};
       try {
@@ -181,7 +185,7 @@ export function liveDeadFuelMoisture(options: Options = {}): LayerProvider {
           requestedMs = options.validHourMs ?? latestCompleteUtcHour(nowMs);
           gridUrl = gridMetRequestUrl(grid, requestedMs);
           nbmUrl = buildNbmRequest(grid.bbox, requestedMs).url;
-          const [gridResponse, nbmResponse] = await Promise.all([fetcher(gridUrl), fetcher(nbmUrl)]);
+          const [gridResponse, nbmResponse] = await Promise.all([fetcher(gridUrl, { signal: request.signal }), fetcher(nbmUrl, { signal: request.signal })]);
           if (!gridResponse.ok) throw new Error(`gridMET request failed: HTTP ${gridResponse.status}`);
           if (!nbmResponse.ok) throw new Error(`Open-Meteo NBM request failed: HTTP ${nbmResponse.status}`);
           [gridBytes, nbmBytes] = await Promise.all([gridResponse.arrayBuffer(), nbmResponse.arrayBuffer()]);
@@ -266,7 +270,13 @@ export function liveDeadFuelMoisture(options: Options = {}): LayerProvider {
         const unavailable = replayError instanceof SnapshotUnavailableError;
         report({ mode: unavailable ? 'replay-unavailable' : 'error', detail: replayError instanceof Error ? replayError.message : String(replayError), replay: Boolean(options.replayId), snapshotId: options.replayId ?? null, ...known });
         throw replayError;
+      } finally {
+        if (activeRequest === request) activeRequest = null;
       }
+    },
+    dispose() {
+      activeRequest?.abort();
+      activeRequest = null;
     },
   };
 }

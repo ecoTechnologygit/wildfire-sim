@@ -79,6 +79,9 @@ export class SimulationEngine {
   spottingError: string | null = null;
   readonly emberEvents = new EmberEventRing();
   readonly spottingDisclosure = SPHERICAL_PROXY_DISCLOSURE;
+  /** Provider ownership is generation-scoped; dispose aborts replaced async work. */
+  private readonly providers: ProviderSet;
+  private disposed = false;
 
   private burning: number[] = [];
   private burnedCount = 0;
@@ -118,6 +121,7 @@ export class SimulationEngine {
       ...opts.tuning,
     };
     this.environmentField = opts.environmentField;
+    this.providers = opts.providers;
     this.environmentField.resolveTick(0);
     this.sampleGridCenter(this.env);
     this.spottingEnabled = opts.spottingEnabled ?? false;
@@ -221,6 +225,19 @@ export class SimulationEngine {
         throw this.readinessError;
       });
     }
+  }
+
+  /**
+   * Ends provider-owned work for a replaced engine generation. Readiness may
+   * still settle afterward, but stale callbacks cannot retain external work.
+   */
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.providers.elevation.dispose?.();
+    this.providers.fuel.dispose?.();
+    this.providers.deadFuelMoisture.dispose?.();
+    this.providers.spottingEligibility?.dispose?.();
   }
 
 

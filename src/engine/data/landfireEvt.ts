@@ -48,44 +48,62 @@ export function applyEvtRaster(grid: SimGrid, raster: EvtRaster): number {
   return uncoveredBurnable;
 }
 
-export async function fetchLf2024Evt(grid: SimGrid): Promise<EvtRaster> {
+export async function fetchLf2024Evt(grid: SimGrid, abortSignal?: AbortSignal): Promise<EvtRaster> {
   const { west, south, east, north } = grid.bbox;
   const dLng = (east - west) / grid.cols;
   const dLat = (north - south) / grid.rows;
   const size = Math.min(MAX_REQUEST_SIZE, Math.ceil(Math.max(grid.cols, grid.rows * dLng / dLat)));
   const url = `${LF2024_EVT_IMAGE_SERVER}/exportImage?bbox=${west},${south},${east},${north}` +
     `&bboxSR=4326&imageSR=4326&size=${size},${size}&format=tiff&pixelType=S16&interpolation=RSP_NearestNeighbor&f=image`;
-  const response = await fetch(url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
-  const contentType = response.headers.get('content-type') ?? '';
-  if (!response.ok) throw new Error(`LF2024 EVT HTTP ${response.status}`);
-  if (!contentType.includes('tiff')) throw new Error(`LF2024 EVT returned ${contentType || 'unknown content'} instead of GeoTIFF`);
-  const tiff = await fromArrayBuffer(await response.arrayBuffer());
-  const image = await tiff.getImage();
-  const [westEdge, southEdge, eastEdge, northEdge] = image.getBoundingBox();
-  if (!(eastEdge > westEdge) || !(northEdge > southEdge)) throw new Error('LF2024 EVT GeoTIFF is missing valid georeferencing');
-  if (image.getSampleFormat(0) !== 2 || image.getBitsPerSample(0) !== 16) throw new Error('LF2024 EVT GeoTIFF must be thematic S16');
-  const nodata = Number(image.getGDALNoData());
-  if (nodata !== EVT_NODATA) throw new Error(`LF2024 EVT GeoTIFF nodata must be ${EVT_NODATA}`);
-  const values = (await image.readRasters())[0];
-  if (!(values instanceof Int16Array)) throw new Error('LF2024 EVT GeoTIFF did not decode S16 values');
-  const width = image.getWidth(); const height = image.getHeight();
-  const raster = { data: values, width, height, west: westEdge, north: northEdge, dLng: (eastEdge - westEdge) / width, dLat: (northEdge - southEdge) / height, nodata };
-  // Server metadata documents 30 m native cells; reject clearly resampled/nonphysical data.
-  const metersPerDeg = 111_320;
-  const nativeM = raster.dLat * metersPerDeg;
-  if (!(nativeM > 20 && nativeM < 40)) throw new Error(`LF2024 EVT requires documented 30 m native resolution; received ${nativeM.toFixed(1)} m`);
-  return raster;
+  const request = new AbortController();
+  const abortRequest = () => request.abort();
+  if (abortSignal?.aborted) abortRequest();
+  else abortSignal?.addEventListener('abort', abortRequest, { once: true });
+  const timeout = globalThis.setTimeout(abortRequest, FETCH_TIMEOUT_MS);
+  try {
+    const response = await fetch(url, { signal: request.signal });
+    const contentType = response.headers.get('content-type') ?? '';
+    if (!response.ok) throw new Error(`LF2024 EVT HTTP ${response.status}`);
+    if (!contentType.includes('tiff')) throw new Error(`LF2024 EVT returned ${contentType || 'unknown content'} instead of GeoTIFF`);
+    const tiff = await fromArrayBuffer(await response.arrayBuffer());
+    const image = await tiff.getImage();
+    const [westEdge, southEdge, eastEdge, northEdge] = image.getBoundingBox();
+    if (!(eastEdge > westEdge) || !(northEdge > southEdge)) throw new Error('LF2024 EVT GeoTIFF is missing valid georeferencing');
+    if (image.getSampleFormat(0) !== 2 || image.getBitsPerSample(0) !== 16) throw new Error('LF2024 EVT GeoTIFF must be thematic S16');
+    const nodata = Number(image.getGDALNoData());
+    if (nodata !== EVT_NODATA) throw new Error(`LF2024 EVT GeoTIFF nodata must be ${EVT_NODATA}`);
+    const values = (await image.readRasters())[0];
+    if (!(values instanceof Int16Array)) throw new Error('LF2024 EVT GeoTIFF did not decode S16 values');
+    const width = image.getWidth(); const height = image.getHeight();
+    const raster = { data: values, width, height, west: westEdge, north: northEdge, dLng: (eastEdge - westEdge) / width, dLat: (northEdge - southEdge) / height, nodata };
+    // Server metadata documents 30 m native cells; reject clearly resampled/nonphysical data.
+    const metersPerDeg = 111_320;
+    const nativeM = raster.dLat * metersPerDeg;
+    if (!(nativeM > 20 && nativeM < 40)) throw new Error(`LF2024 EVT requires documented 30 m native resolution; received ${nativeM.toFixed(1)} m`);
+    return raster;
+  } finally {
+    globalThis.clearTimeout(timeout);
+    abortSignal?.removeEventListener('abort', abortRequest);
+  }
 }
 
 /** Mandatory companion to LF2024 FBFM40. Failure disables spotting only; it never invents eligibility. */
 export function landfireEvt(onStatus?: (status: EvtDataStatus) => void): LayerProvider {
+  let activeRequest: AbortController | null = null;
+  const abortActiveRequest = () => {
+    activeRequest?.abort();
+    activeRequest = null;
+  };
   return {
     id: 'spotting-evt-landfire',
     source: { name: 'LANDFIRE LF2024 EVT', mode: 'live', url: LF2024_EVT_IMAGE_SERVER, note: 'Mandatory 30 m S16 thematic eligibility raster for research-only spotting.' },
     async fill(grid) {
+      abortActiveRequest();
+      const request = new AbortController();
+      activeRequest = request;
       onStatus?.({ mode: 'loading', detail: 'Fetching mandatory LF2024 EVT eligibility…', eligibleCells: 0, uncalibratedCells: 0 });
       try {
-        const raster = await fetchLf2024Evt(grid);
+        const raster = await fetchLf2024Evt(grid, request.signal);
         const uncovered = applyEvtRaster(grid, raster);
         if (uncovered > 0) throw new Error(`LF2024 EVT lacks complete coverage for ${uncovered} burnable cells`);
         let eligibleCells = 0;
@@ -99,7 +117,10 @@ export function landfireEvt(onStatus?: (status: EvtDataStatus) => void): LayerPr
       } catch (error) {
         onStatus?.({ mode: 'unavailable', detail: error instanceof Error ? error.message : String(error), eligibleCells: 0, uncalibratedCells: 0 });
         throw error;
+      } finally {
+        if (activeRequest === request) activeRequest = null;
       }
-    }
+    },
+    dispose: abortActiveRequest,
   };
 }

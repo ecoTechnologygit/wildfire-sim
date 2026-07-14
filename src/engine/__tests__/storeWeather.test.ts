@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FBFM, type EnvironmentField, type EnvironmentState } from '../types';
 
 const mocks = vi.hoisted(() => ({ fetchWeather: vi.fn() }));
@@ -58,6 +58,10 @@ describe('weather store transitions', () => {
     const state = useSimStore.getState();
     state.resetFires();
     state.setEnvField({ windSpeedMps: 6, windFromDeg: 240, relHumidityPct: 28, airTempC: 31 });
+  });
+
+  afterEach(() => {
+    getEngine().dispose();
   });
 
   it('activates LIVE atomically, freezes displayed values on edit, and preserves state on failure', async () => {

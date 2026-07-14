@@ -1,10 +1,8 @@
-# T6 handoff
+# T6 final gate-repair handoff
 
-- `SimulationEngine.spottingEnabled` is independently toggleable; candidate work requires `spottingStatus === 'ready'`.
-- `grid.evt` is LF2024 EVT S16 data; `-9999` is unavailable/nodata, never an inferred eligibility class.
-- EVT is mandatory and fail-closed for spotting, but its remote readiness must never delay ordinary elevation/fuel/moisture engine readiness.
-- Preserve active-front environment sampling in `burning` order and sample each source once; cache exact values before the sorted frozen ember phase.
-- Use `rothermelResult(...).byramFirelineIntensityMWPerM`; do not add a second ROS/intensity path.
-- Ember RNG derives per seed/tick/source; retain separate local and ember proposal phases plus one sorted commit and local/ember/both attribution.
-- `EmberEventRing` is fixed at 4,096 and overwrites oldest; UI inspection allocations occur only in `entries()`.
-- The RandomFront 2 mm sphere is a disclosed research proxy, not an operational prediction; retain `RESEARCH-ONLY · SPHERICAL-PROXY` throughout the UI and diagnostics.
+- `SimulationEngine.dispose()` is the generation boundary for provider-owned async work; store rebuilds call it before creating the replacement.
+- `LayerProvider.dispose` is optional, but any abortable background provider must implement it.
+- LF2024 EVT remains non-blocking for ordinary readiness; disposal aborts its fetch and clears its timeout.
+- Live dead-fuel moisture shares one abort signal across its gridMET and NBM fetches and aborts both on disposal.
+- Store readiness tests dynamically reload the singleton because adjacent store tests intentionally use different provider mocks.
+- Ordered reproduction: `npx vitest run src/engine/__tests__/storeWeather.test.ts src/engine/__tests__/storeReadiness.test.ts`.

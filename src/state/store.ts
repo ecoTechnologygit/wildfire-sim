@@ -177,6 +177,7 @@ function buildEngine(config: GridConfig, previous?: SimulationEngine, replayId?:
     if (!storeCreated) return;
     useSimStore.setState({ spottingData: status });
   };
+  previous?.dispose();
   return new SimulationEngine({
     grid: config,
     factors: [],
