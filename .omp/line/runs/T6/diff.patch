@@ -1,0 +1,2243 @@
+3ff94f1 T6: resolve landing rebase
+5921008 T6: plan landing rebase
+dc2dad9 T6: restore local ROS hot path
+7c88ff3 T6: disclose Albini fuel approximation
+cb83039 T6: repair spotting review findings
+05b8d41 T6: settle replaced provider lifecycle
+1468c20 T6: restore spotting compatibility contracts
+788263a T6: add deterministic ember spotting
+
+diff --git a/.omp/line/context/decisions.md b/.omp/line/context/decisions.md
+index 499154b..9984422 100644
+--- a/.omp/line/context/decisions.md
++++ b/.omp/line/context/decisions.md
+@@ -7,3 +7,4 @@ T3 — require all-provider readiness and 100%-covered USGS 3DEP before simulati
+ T5 — compute fuel/moisture/wind/slope through one Rothermel path with typed 1h/10h/100h percent-dry-mass arrays — removes factorized reference ROS and gives T4 a validated, allocation-free dead-fuel contract.
+ T4 — prepare one fail-closed CONUS gridMET/NBM-Nelson moisture composite and persist exact content-addressed source bytes before readiness — preserves the typed Rothermel hot path and makes explicit same-browser replay independently verifiable.
+ T4 — pin gridMET to the captured fixed `numrecs=0` NCSS layout, Census CB2024 mainland collar, half-cell NBM snap, and canonical time/hash replay ID — rejects structurally plausible source, geography, coordinate, and retained-identity corruption before activation.
++T6 — generate nonlocal embers only as a frozen-frontier proposal phase using Rothermel’s typed Byram output, mandatory LF2024 EVT group eligibility, isolated source-addressed RNG, and a 4,096-event ring — preserves local behavior, deterministic attribution, fail-closed calibration, and bounded auditability.
+diff --git a/.omp/line/runs/T6/decision.md b/.omp/line/runs/T6/decision.md
+new file mode 100644
+index 0000000..05bb740
+--- /dev/null
++++ b/.omp/line/runs/T6/decision.md
+@@ -0,0 +1,34 @@
++# T6 final gate-repair decision
++
++## Decision
++Give every `SimulationEngine` generation ownership of its providers and invoke optional provider `dispose()` hooks whenever the store replaces an engine. The LF2024 EVT provider now owns an `AbortController`, clears its request timeout when the fetch settles, and aborts the request on disposal. The existing live dead-fuel-moisture provider now similarly sends one signal to both source requests and aborts them on disposal.
++
++`storeReadiness.test.ts` now resets the singleton module boundary before each case and uses mocked, synchronous EVT coverage. It disposes the preceding singleton before resetting, so a store test with different provider mocks cannot retain a live external request. Its fixture uses a small bounded view because this test verifies generation/readiness transitions rather than default-grid throughput.
++
++## Tradeoffs
++Cancellation turns a discarded generation's provider result into a rejection; the engine's already-registered, generation-scoped readiness handler absorbs it as stale, so it cannot mutate the current store. Reworking readiness to await EVT was rejected because EVT must fail closed only for spotting while preserving local-spread readiness. Increasing test timeouts or leaving detached requests was rejected because both hide the lifecycle defect.
++
++## Approved FBFM40-to-Albini disclosure rework
++The human approved retaining the existing FBFM40 class selection only as a research-only approximation. `approximateAlbiniSurfaceFuelModelForFbfm40` is now the sole mapping seam and its exported policy disclosure states that Albini (1983) and Scott & Burgan (2005) publish no direct crosswalk and that it is not an operational spotting prediction.
++
++The engine records the selected Albini model as a typed event-ring code and exposes the exact approximation disclosure with each decoded event. Store-backed selected-source details, the spotting legend, and the status bar show that disclosure alongside the unchanged `GROUP-LEVEL ELIGIBILITY` and `RESEARCH-ONLY · SPHERICAL-PROXY` qualifiers. The public-source catalog names the mapping as an approximation rather than presenting it as cited source data.
++
++Keeping the existing class policy avoids silently changing already-approved deterministic spotting behavior. Rejecting every approximate class would contradict the human-approved rework; presenting the selection as a direct crosswalk or operational prediction was rejected because neither source supports that claim.
++
++Focused evidence: `npx vitest run src/engine/__tests__/spotting.test.ts src/engine/__tests__/spottingEngine.test.ts src/ui/__tests__/SimulationPanel.test.ts src/ui/__tests__/Legend.test.ts src/ui/__tests__/StatusBar.test.ts` — 5 files, 22 tests passed. `npm run build` (`tsc --noEmit && vite build`) passed.
++
++## Final reviewer rework
++`rothermelSpreadRateMPerMin` now owns the scalar directional ROS calculation and returns a number on every path, so the per-viable-neighbor local loop cannot construct `RothermelResult`. `rothermelResult` remains the once-per-source spotting API: it reuses scalar ROS and computes Byram's consumed-fuel heat term without an intermediate allocation before constructing its sole typed result.
++
++Keeping a scalar core plus a small Byram heat helper avoids a heap-bearing tuple/out-parameter abstraction in the local hot path. Duplicating the full directional calculation in separate local and spotting functions was rejected because it risks physical drift; changing local behavior to cache or precompute object results was rejected because it would violate disabled/unavailable compatibility.
++
++The focused deterministic suite now pins RandomFront numeric μ/σ vectors; decoded EVT GeoTIFF georeferencing, S16, and nodata rejection; zero-wind/no-ember; hard grid bounds; unreceptive target-state rejection; same-tick `both` attribution with both source rasters and event evidence; exact seed replay; and source/neighbor traversal reordering. The existing explicit `FBFM40→ALBINI APPROXIMATION · NOT AN OPERATIONAL SPOTTING PREDICTION`, `GROUP-LEVEL ELIGIBILITY`, and `RESEARCH-ONLY · SPHERICAL-PROXY` disclosures remain unchanged.
++
++Final evidence: `npx vitest run src/engine/__tests__/spotting.test.ts src/engine/__tests__/spottingEngine.test.ts src/engine/__tests__/landfireEvt.test.ts` — 3 files, 24 tests passed. `npm run build` (`tsc --noEmit && vite build`) passed.
++
++## Landing rebase resolution
++`line/T6` was rebased onto current `main` by preserving main’s explicit verified/degraded gridMET policy, replay provenance, provider-abort lifecycle, and their readiness tests while retaining T6’s EVT provider, spotting control, event diagnostics, and all three research disclosures. The shared store now passes the selected moisture policy to the live provider and adds EVT eligibility; the status bar and simulation panel render both input families rather than treating either as an alternative.
++
++The only semantic tradeoff was additive presentation and controls: neither main’s live-moisture policy nor T6’s non-operational spotting path overrides the other. Choosing either conflict side would have silently removed a fail-closed moisture contract or an accepted spotting/disclosure contract.
++
++Rebase evidence: `npx vitest run src/engine/__tests__/storeReadiness.test.ts src/engine/__tests__/liveDeadFuelMoisture.test.ts src/ui/__tests__/SimulationPanel.test.ts src/ui/__tests__/StatusBar.test.ts src/ui/__tests__/Legend.test.ts` — 5 files, 33 tests passed. `npm run build` (`tsc --noEmit && vite build`) passed.
+diff --git a/.omp/line/runs/T6/handoff.md b/.omp/line/runs/T6/handoff.md
+new file mode 100644
+index 0000000..c38778c
+--- /dev/null
++++ b/.omp/line/runs/T6/handoff.md
+@@ -0,0 +1,10 @@
++# T6 rebased spotting handoff
++
++- EVT remains non-blocking for ordinary local readiness, but failure leaves spotting unavailable and never installs eligibility.
++- Disabled/unavailable spotting deliberately uses the historical sequential `this.rng`; ready spotting uses only its separate source-addressed ember stream.
++- `FactorRegistry.combinedLanding` is the sole nonlocal gate seam; never pass a fake neighbor `DirEntry` to local `SpreadFactor.influence`.
++- `EmberEventRing.push` accepts typed numeric reason, calibration, and Albini-model codes and must remain allocation-free; call `entries()` only for inspection/UI.
++- `grid.localSourceCell` plus `emberSourceCell` preserves both contributors when attribution is `both`.
++- The sole FBFM40-to-Albini selection seam is `approximateAlbiniSurfaceFuelModelForFbfm40`: it is a research-only approximation, never a direct cited crosswalk or operational spotting prediction; retain its exact disclosure in events, source details, legend, and status UI.
++- `rothermelSpreadRateMPerMin` is the object-free local hot path; use `rothermelResult` only once per eligible spotting source when typed Byram intensity is needed.
++- Rebase retained main’s verified/degraded live-moisture policy, replay metadata, and request cancellation together with T6 spotting state/UI/disclosures; focused state/UI/provider tests (33 passed) and `npm run build` passed.
+diff --git a/.omp/line/runs/T6/plan.md b/.omp/line/runs/T6/plan.md
+new file mode 100644
+index 0000000..59a2e13
+--- /dev/null
++++ b/.omp/line/runs/T6/plan.md
+@@ -0,0 +1,6 @@
++# T6 landing rebase plan
++
++1. Rebase `line/T6` onto the current `main`, inspect every conflict in the state and spotting UI paths, and preserve the semantics from both parents rather than choosing a side mechanically.
++2. Resolve `store.ts`, `StatusBar.tsx`, and `SimulationPanel.tsx` by retaining main's live-moisture behavior together with T6's spotting state, controls, provenance, and explicit research/approximation disclosures.
++3. Run focused state/UI tests covering the merged paths plus `npm run build`; record the exact resolution and evidence in the T6 decision and handoff artifacts.
++4. Commit the completed rebase with its updated run artifacts and confirm the worktree is clean.
+diff --git a/.omp/line/runs/T6/task.md b/.omp/line/runs/T6/task.md
+new file mode 100644
+index 0000000..549af60
+--- /dev/null
++++ b/.omp/line/runs/T6/task.md
+@@ -0,0 +1,66 @@
++# T6 — Implement deterministic ember spotting and downwind transport
++
++Status: building
++
++## Goal
++Add a deterministic, nonlocal ember-spotting proposal phase to the surface-fire engine so wind-driven fire can ignite receptive burnable cells beyond the eight-cell neighbourhood. The v1 chain is: the existing Rothermel fuel/moisture/wind path → a typed Byram fireline-intensity result → Wickramasinghe, Khan & Moinuddin (2022) Douglas-fir emission rate → Trucchia et al. (2019) RandomFront 2.3 conditional landing-distance law, capped by Albini (1983) INT-RP-309 maximum potential distance → landing-cell receptivity.
++
++## User value
++A simulation can reproducibly produce and expose downwind spot ignitions across an unburned gap, road, water body, or other local-spread barrier when source fire behaviour and landing conditions support it. Operators can distinguish local spread from spot ignition, see whether a source cell is calibrated, and inspect recent source-to-landing outcomes without retaining unbounded history.
++
++## Acceptance criteria
++
++### Physical and data contracts
++- `rothermel.ts` exposes one explicit, typed Byram fireline-intensity result in SI `MW m⁻¹`; spotting consumes it and does not recalculate Rothermel or introduce a second local-spread model.
++- Implement Albini (1983), *Potential Spotting Distance from Wind-Driven Surface Fires*, USDA FS Research Paper INT-RP-309, for maximum potential transport distance. Code-facing metadata and numerical tests record equations, constants, unit conversions, surface-fire assumptions, and domain limits.
++- Implement the Wickramasinghe, Khan & Moinuddin (2022), *Fire* 5(1), DOI `10.3390/fire5010006`, Douglas-fir single-tree expected emission rate: `3.22 pieces MW⁻¹ s⁻¹`. For a burning source cell, expected candidate count is `λ = 3.22 × I_MW_PER_M × activeFrontLengthM × tickSeconds`; `activeFrontLengthM` is exactly `grid.cellSizeM`. Convert `λ` to an integer count with a documented allocation-free Poisson sampler on the dedicated ember RNG stream.
++- Implement Trucchia et al. (2019), *RandomFront 2.3*, DOI `10.5194/gmd-12-69-2019`, as the conditional along-wind landing law. Use its lognormal parameterization and published constants: `ρa=1.2 kg m⁻³`, `ρf=542 kg m⁻³`, `Cd=0.45`, `zp=0.45`, `g=9.8 m s⁻²`, and `Hc=18.620 MJ kg⁻¹`; derive `μ` and `σ` by its published equations from source intensity and local wind. Use `r=0.002 m`, the radius from the 4 mm mean diameter measured for 5.2 m Douglas-fir trees by Manzello, Maranghides & Mell (2007), *International Journal of Wildland Fire* 16, 458–462, DOI `10.1071/WF06079`.
++- RandomFront treats that radius as spherical even though the cited Douglas-fir firebrands are predominantly cylindrical. This geometry mismatch is never hidden: code-facing provenance, selected-source UI, legend/status text, and recorded diagnostics label the transport path `RESEARCH-ONLY · SPHERICAL-PROXY`.
++- Each candidate samples the **conditional** RandomFront lognormal distribution on `[0, Dmax]` using inverse-CDF truncation, where `Dmax` is the per-source Albini distance. This has no retry loop and no extrapolation beyond Albini. Zero/invalid intensity, no usable local wind, nonpositive `Dmax`, non-finite intermediate, or an out-of-domain source produces no candidate/landing and an explicit diagnostic reason.
++- Obtain source eligibility from a mandatory LANDFIRE LF2024 EVT provider using `https://lfps.usgs.gov/arcgis/rest/services/Landfire_LF2024/LF2024_EVT_CONUS/ImageServer`, paired with the existing LF2024 FBFM40 source. Reuse the project’s ArcGIS `exportImage` GeoTIFF/georeferencing convention; require documented `30 m` native resolution, `S16` thematic values, nodata `-9999`, valid georeferencing/content type, and complete coverage for every burnable simulation cell. EVT fetch/decode/coverage failure makes spotting unavailable; it must never fall back to an inferred eligibility map.
++- Commit a versioned immutable LF2024 EVT eligibility table containing code, official class name, official description/source URL, and citation. A code is eligible only if that official description names Douglas-fir as a dominant or co-dominant. The UI calls this `GROUP-LEVEL ELIGIBILITY`, never direct per-pixel species observation. Every other EVT/FBFM40 source class produces exactly zero candidates and is `UNCALIBRATED`; no nearest-class or fuel-group approximation is allowed.
++
++### Determinism, proposal semantics, and ignition
++- Derive a dedicated ember RNG stream solely from the simulation seed. Results are invariant to burning-array order, neighbour iteration order, render timing, and unrelated random streams.
++- At each tick, snapshot the tick-start burning frontier. Evaluate local eight-neighbour spread and nonlocal ember proposals from that frozen frontier in separate phases. Commit each target once after both phases. New ignitions cannot spread until the next tick.
++- Record same-tick success attribution as `local`, `ember`, or `both`; no mechanism wins because of traversal or phase ordering. For `both`, preserve the successful local and ember diagnostic evidence.
++- Keep ember generation/proposal work outside the existing per-neighbour Rothermel hot path. Existing local spread remains allocation-free and unchanged when spotting is disabled or unavailable.
++- A trajectory may overfly roads, water, developed/barren terrain, and unburned gaps. A candidate can ignite only an in-bounds target in `Fuel` state with a burnable fuel model. Burning, burned, water, developed, barren, and out-of-bounds targets reject it.
++- Existing and future road/suppression probability gates apply at the landing cell. Intervening barriers do not block a trajectory.
++
++### Diagnostics and presentation
++- Maintain a per-cell last-ignition attribution/source raster for rendering and a fixed-capacity, allocation-free typed-array ring of **4,096** recent ember events. Each event records tick, source cell, landing cell, downwind distance, Byram intensity, wind, calibration/transport provenance, and rejection or ignition outcome. On capacity overflow, overwrite oldest entries deterministically.
++- Add an independently enableable spotting control. It exposes provider/loading/ready/unavailable status, LF2024 EVT provenance, eligible/uncalibrated coverage, the `GROUP-LEVEL ELIGIBILITY` qualifier, and the `RESEARCH-ONLY · SPHERICAL-PROXY` transport qualifier.
++- Render the attribution raster without breaking existing fire-state precedence or ordinary incremental fire-tick uploads. Provide an inspectable bounded-event diagnostic view/source-to-landing form.
++
++### Required verification
++- Albini maximum-distance reference vectors and unit/tolerance checks.
++- Wickramasinghe rate vectors, including `λ` conversion from `MW m⁻¹ × m` to `MW`, and deterministic Poisson sampler vectors/boundaries.
++- RandomFront `μ`/`σ`, inverse-CDF truncation, zero/invalid parameter, and `Dmax` cap vectors; assertions cover its constants and the Douglas-fir 2 mm spherical proxy disclosure.
++- LF2024 EVT request, GeoTIFF decode/georeferencing, S16/nodata, response failure, coverage failure, valid/invalid official allowlist-code, and uncalibrated-source tests.
++- Zero-wind/no-ember, source-intensity gating, downwind bias, hard geographic bounds, overflight/barrier jumps, target receptivity, landing-cell suppression/road gates, disabled/unavailable fallback behaviour, and ordinary local-spread preservation tests.
++- Same-tick local/ember/both conflict tests, no same-tick cascade, exact fixed-seed replay, invariance under source/neighbor traversal reordering, and 4,096-event ring overwrite tests.
++- Store and UI tests cover readiness/error, control state, qualifiers/provenance, class coverage, attribution rendering, and fire-over-data precedence.
++
++## Constraints
++- Idea shaping is complete; no implementation begins until the human promotes the ready idea.
++- This is a new nonlocal ignition mechanism, not a factor on local Rothermel ROS and not a replacement for Rothermel.
++- Keep simulation deterministic; preserve local-spread behaviour with spotting disabled; avoid allocation in the existing per-neighbour spread-attempt path.
++- The model must not claim operational fire-spotting prediction outside the cited sources’ domains. The emitted rate is Douglas-fir single-tree calibration. EVT eligibility is an ecological-group proxy. RandomFront transport is a disclosed spherical-firebrand research proxy.
++- No API key, mutable runtime calibration service, synthetic/provisional rate, synthetic/provisional distance curve, unbounded diagnostics, or source-eligibility fallback is permitted.
++
++## Pointers
++- `src/engine/rothermel.ts` — typed Byram output from the existing verified Rothermel path.
++- `src/engine/types.ts`, `src/engine/grid.ts`, `src/engine/engine.ts` — fire state, moisture/fuel contracts, proposal phase, deterministic sequencing, attribution, and typed diagnostic storage.
++- `src/engine/data/landfire.ts`, `src/engine/data/providers.ts`, `src/engine/data/sources.ts` — established LANDFIRE ArcGIS requests, provider readiness, source provenance, and GeoTIFF mapping patterns; add EVT beside them rather than a parallel convention.
++- `src/engine/factors.ts` — add a sibling nonlocal proposal seam; do not overload `SpreadFactor`.
++- `src/engine/rng.ts` — derive/isolate the ember stream.
++- `src/state/store.ts`, `src/ui/fireLayer.ts`, `src/ui/Legend.tsx`, `src/ui/StatusBar.tsx`, `src/ui/panels/SimulationPanel.tsx` — toggle, readiness, qualifiers, diagnostics, and layer rendering.
++- `src/engine/__tests__/`, `src/state/__tests__/`, `src/ui/__tests__/` — deterministic physics, data provider, integration, state, and presentation contracts.
++
++## Sources
++- Albini (1983) INT-RP-309: `https://www.frames.gov/documents/behaveplus/publications/Albini_1983_INT-RP-309_ocr.pdf`.
++- Wickramasinghe, Khan & Moinuddin (2022): `https://doi.org/10.3390/fire5010006`.
++- Trucchia et al. (2019): `https://doi.org/10.5194/gmd-12-69-2019`.
++- Manzello, Maranghides & Mell (2007): `https://doi.org/10.1071/WF06079`.
++- LF2024 EVT service: `https://lfps.usgs.gov/arcgis/rest/services/Landfire_LF2024/LF2024_EVT_CONUS/ImageServer`.
+diff --git a/src/engine/__tests__/engine.test.ts b/src/engine/__tests__/engine.test.ts
+index f1c8550..bd662f0 100644
+--- a/src/engine/__tests__/engine.test.ts
++++ b/src/engine/__tests__/engine.test.ts
+@@ -163,6 +163,31 @@ describe('Rothermel input preparation', () => {
+     expect(sim.readiness).toBe('ready');
+   });
+ 
++  it('disposes a background spotting provider exactly once when its generation is replaced', async () => {
++    let resolveRequest!: () => void;
++    let disposeCalls = 0;
++    const request = new Promise<void>((resolve) => { resolveRequest = resolve; });
++    const sim = makeEngine({
++      providers: {
++        ...flatFuel(),
++        spottingEligibility: {
++          id: 'background-evt',
++          source: { name: 'background EVT fixture', mode: 'synthetic' },
++          fill: () => request,
++          dispose() {
++            disposeCalls++;
++            resolveRequest();
++          },
++        },
++      },
++    });
++    await sim.ready;
++    sim.dispose();
++    sim.dispose();
++    expect(disposeCalls).toBe(1);
++    await request;
++  });
++
+   it.each([
+     ['1-hour', 'NaN', Number.NaN, Number.NaN, 7, 8],
+     ['1-hour', 'infinite', Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY, 7, 8],
+diff --git a/src/engine/__tests__/landfireEvt.test.ts b/src/engine/__tests__/landfireEvt.test.ts
+new file mode 100644
+index 0000000..edd155f
+--- /dev/null
++++ b/src/engine/__tests__/landfireEvt.test.ts
+@@ -0,0 +1,121 @@
++import { afterEach, describe, expect, it, vi } from 'vitest';
++
++const geotiff = vi.hoisted(() => ({ image: null as unknown as Record<string, unknown> }));
++vi.mock('geotiff', () => ({
++  fromArrayBuffer: vi.fn(async () => ({ getImage: async () => geotiff.image })),
++}));
++
++import { applyEvtRaster, fetchLf2024Evt, landfireEvt } from '../data/landfireEvt';
++import { SimGrid } from '../grid';
++import { FBFM } from '../types';
++
++const NATIVE_DEGREES = 30 / 111_320;
++
++function decodedGrid(): SimGrid {
++  return new SimGrid({
++    rows: 2, cols: 2, cellSizeM: 30, seed: 1,
++    bbox: { west: 0, south: 0, east: 4 * NATIVE_DEGREES, north: 4 * NATIVE_DEGREES },
++  });
++}
++
++function installDecodedImage(overrides: Record<string, unknown> = {}): void {
++  geotiff.image = {
++    getBoundingBox: () => [0, 0, 4 * NATIVE_DEGREES, 4 * NATIVE_DEGREES],
++    getSampleFormat: () => 2,
++    getBitsPerSample: () => 16,
++    getGDALNoData: () => -9999,
++    getWidth: () => 4,
++    getHeight: () => 4,
++    readRasters: async () => [new Int16Array([
++      7035, 7018, 7027, 7037,
++      7166, 7035, 7018, 7027,
++      7037, 7166, 7035, 7018,
++      7027, 7037, 7166, 7035,
++    ])],
++    ...overrides,
++  };
++}
++
++afterEach(() => {
++  geotiff.image = null as unknown as Record<string, unknown>;
++  vi.unstubAllGlobals();
++});
++
++describe('LF2024 EVT eligibility coverage', () => {
++  it('maps signed thematic cells geographically and fails coverage when a burnable target receives nodata', () => {
++    const grid = new SimGrid({ rows: 2, cols: 2, cellSizeM: 30, seed: 1, bbox: { west: 0, south: 0, east: 2, north: 2 } });
++    grid.fuel.fill(FBFM.GR2);
++    const uncovered = applyEvtRaster(grid, {
++      data: new Int16Array([2011, -9999, 2033, 2034]), width: 2, height: 2, west: 0, north: 2, dLng: 1, dLat: 1, nodata: -9999,
++    });
++    expect(uncovered).toBe(1);
++    expect([...grid.evt]).toEqual([2011, -9999, 2033, 2034]);
++  });
++
++  it('decodes a georeferenced S16 GeoTIFF with the mandatory nodata sentinel', async () => {
++    installDecodedImage();
++    vi.stubGlobal('fetch', vi.fn(async () => new Response(new ArrayBuffer(8), {
++      status: 200, headers: { 'content-type': 'image/tiff' },
++    })));
++    const raster = await fetchLf2024Evt(decodedGrid());
++    expect(raster).toMatchObject({
++      data: expect.any(Int16Array), width: 4, height: 4, west: 0, north: 4 * NATIVE_DEGREES, nodata: -9999,
++    });
++    expect([...raster.data.slice(0, 4)]).toEqual([7035, 7018, 7027, 7037]);
++  });
++
++  it.each([
++    ['invalid georeferencing', { getBoundingBox: () => [0, 0, 0, 4 * NATIVE_DEGREES] }, /missing valid georeferencing/],
++    ['unsigned rather than thematic S16 samples', { getSampleFormat: () => 1 }, /must be thematic S16/],
++    ['incorrect S16 precision', { getBitsPerSample: () => 32 }, /must be thematic S16/],
++    ['an incorrect nodata sentinel', { getGDALNoData: () => -32768 }, /nodata must be -9999/],
++  ])('rejects decoded EVT with %s before it can install eligibility', async (_kind, overrides, message) => {
++    const readRasters = vi.fn(async () => [new Int16Array(16)]);
++    installDecodedImage({ ...overrides, readRasters });
++    vi.stubGlobal('fetch', vi.fn(async () => new Response(new ArrayBuffer(8), {
++      status: 200, headers: { 'content-type': 'image/tiff' },
++    })));
++    await expect(fetchLf2024Evt(decodedGrid())).rejects.toThrow(message);
++    expect(readRasters).not.toHaveBeenCalled();
++  });
++
++  it('requests native 30 m S16 GeoTIFFs and fails closed before installation on content or network failure', async () => {
++    const grid = new SimGrid({ rows: 2, cols: 2, cellSizeM: 30, seed: 1, bbox: { west: -121.00054, south: 39, east: -120.99946, north: 39.00054 } });
++    const fetchMock = vi.fn().mockResolvedValue(new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } }));
++    vi.stubGlobal('fetch', fetchMock);
++    try {
++      await expect(fetchLf2024Evt(grid)).rejects.toThrow('instead of GeoTIFF');
++      const requestUrl = String(fetchMock.mock.calls[0]![0]);
++      expect(requestUrl).toContain('pixelType=S16');
++      expect(requestUrl).toContain('interpolation=RSP_NearestNeighbor');
++      expect(requestUrl).toContain('size=4,3');
++      vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')));
++      await expect(fetchLf2024Evt(grid)).rejects.toThrow('offline');
++    } finally {
++      vi.unstubAllGlobals();
++    }
++  });
++
++  it('aborts and settles an active request when its engine generation is discarded', async () => {
++    let observeAbort!: () => void;
++    const aborted = new Promise<void>((resolve) => { observeAbort = resolve; });
++    vi.stubGlobal('fetch', vi.fn((_url: string, init?: { signal?: AbortSignal }) => new Promise<Response>((_resolve, reject) => {
++      const signal = init?.signal;
++      if (!signal) throw new Error('EVT request did not receive an abort signal');
++      signal.addEventListener('abort', () => {
++        observeAbort();
++        reject(signal.reason ?? new DOMException('EVT request aborted', 'AbortError'));
++      }, { once: true });
++    })));
++    const provider = landfireEvt();
++    const grid = new SimGrid({ rows: 2, cols: 2, cellSizeM: 30, seed: 1, bbox: { west: -121.00054, south: 39, east: -120.99946, north: 39.00054 } });
++    const work = provider.fill(grid);
++    provider.dispose?.();
++    try {
++      await aborted;
++      await expect(work).rejects.toThrow();
++    } finally {
++      vi.unstubAllGlobals();
++    }
++  });
++});
+diff --git a/src/engine/__tests__/liveDeadFuelMoisture.test.ts b/src/engine/__tests__/liveDeadFuelMoisture.test.ts
+index 9ec00d5..64d8c7e 100644
+--- a/src/engine/__tests__/liveDeadFuelMoisture.test.ts
++++ b/src/engine/__tests__/liveDeadFuelMoisture.test.ts
+@@ -34,6 +34,26 @@ describe('live dead-fuel moisture complete provider behavior', () => {
+     expect(Date.parse(url.searchParams.get('time_start')!)).toBe(VALID - 3 * DAY);
+     expect(Date.parse(url.searchParams.get('time_end')!)).toBe(VALID + DAY);
+   });
++  it('aborts both live source requests when a replaced engine disposes its provider', async () => {
++    let aborts = 0;
++    let observeBothAborts!: () => void;
++    const bothAborted = new Promise<void>((resolve) => { observeBothAborts = resolve; });
++    const fetch = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
++      const signal = init?.signal;
++      if (!signal) throw new Error('moisture request did not receive an abort signal');
++      signal.addEventListener('abort', () => {
++        aborts++;
++        if (aborts === 2) observeBothAborts();
++        reject(signal.reason ?? new DOMException('moisture request aborted', 'AbortError'));
++      }, { once: true });
++    }));
++    const provider = liveDeadFuelMoisture({ validHourMs: VALID, now: () => VALID + HOUR, fetch, storage: new MemoryMoistureSnapshotStore() });
++    const work = provider.fill(simulationGrid());
++    provider.dispose?.();
++    await bothAborted;
++    await expect(work).rejects.toThrow();
++    expect(fetch).toHaveBeenCalledTimes(2);
++  });
+   it('prepares the live provider from the exact captured gridMET NCSS fixed-variable layout', async () => {
+     const bbox = { west: -105.07, east: -105.04, south: 39.73, north: 39.76 };
+     const valid = Date.UTC(2026, 6, 10);
+diff --git a/src/engine/__tests__/spotting.test.ts b/src/engine/__tests__/spotting.test.ts
+new file mode 100644
+index 0000000..b88a0a1
+--- /dev/null
++++ b/src/engine/__tests__/spotting.test.ts
+@@ -0,0 +1,114 @@
++import { describe, expect, it } from 'vitest';
++import { mulberry32 } from '../rng';
++import { rothermelResult, rothermelSpreadRateMPerMin } from '../rothermel';
++import { FBFM } from '../types';
++import {
++  ALBINI_SURFACE_FUEL_METADATA,
++  DOUGLAS_FIR_EMISSION_PIECES_PER_MW_S,
++  FBFM40_ALBINI_APPROXIMATION_DISCLOSURE,
++  EMBER_EVENT_CAPACITY,
++  EmberCalibrationProvenanceCode,
++  EmberDiagnosticReasonCode,
++  EmberAlbiniModelCode,
++  EmberEventOutcome,
++  EmberEventRing,
++  RANDOM_FRONT,
++  SPHERICAL_PROXY_DISCLOSURE,
++  albiniMaximumDistanceM,
++  approximateAlbiniSurfaceFuelModelForFbfm40,
++  expectedEmberCandidates,
++  isDouglasFirEligibleEvt,
++  randomFrontParameters,
++  sampleConditionalRandomFrontDistanceM,
++  samplePoisson,
++} from '../spotting';
++
++describe('research-only deterministic ember contracts', () => {
++  it('uses the cited Douglas-fir emission rate and stable Poisson draws across zero, small, and large lambda', () => {
++    expect(DOUGLAS_FIR_EMISSION_PIECES_PER_MW_S).toBe(3.22);
++    expect(expectedEmberCandidates(2, 30, 10)).toBeCloseTo(1932, 12);
++    expect(expectedEmberCandidates(0, 30, 10)).toBe(0);
++    expect(samplePoisson(0, mulberry32(1))).toBe(0);
++    expect(samplePoisson(3.22, mulberry32(9))).toBe(samplePoisson(3.22, mulberry32(9)));
++    const large = samplePoisson(1932, mulberry32(73));
++    expect(large).toBeGreaterThan(1700);
++    expect(large).toBeLessThan(2200);
++    expect(large).not.toBe(1_000_000);
++  });
++
++  it('exposes Byram intensity from the same typed Rothermel result as directional ROS', () => {
++    const result = rothermelResult(FBFM.GR2, 6, 7, 8, 1, 1, 0, 0, 0, 1, 1, 0);
++    expect(result.byramFirelineIntensityMWPerM).toBeGreaterThan(0);
++    expect(result.spreadRateMPerMin).toBeCloseTo(rothermelSpreadRateMPerMin(FBFM.GR2, 6, 7, 8, 1, 1, 0, 0, 0, 1, 1, 0), 12);
++  });
++
++  it('uses selected Albini Table-4 surface-fire coefficients, source-domain rejection, and conditional RandomFront caps', () => {
++    expect(ALBINI_SURFACE_FUEL_METADATA['short-grass']).toMatchObject({ coefficientASeconds: 162, exponentB: -1.456 });
++    expect(ALBINI_SURFACE_FUEL_METADATA['mature-chaparral']).toMatchObject({ coefficientASeconds: 83.9, exponentB: -1.04 });
++    // Albini worked examples: short grass ≈0.26 km; chaparral ≈1.90 km.
++    expect(albiniMaximumDistanceM(2, 5, 'short-grass')).toBeCloseTo(260, -1);
++    expect(albiniMaximumDistanceM(50, 20, 'mature-chaparral')).toBeCloseTo(1900, -2);
++    expect(albiniMaximumDistanceM(2, 4.99, 'short-grass')).toBe(0);
++    expect(albiniMaximumDistanceM(2, 30.01, 'short-grass')).toBe(0);
++    expect(RANDOM_FRONT).toMatchObject({ rhoAirKgM3: 1.2, rhoFuelKgM3: 542, dragCoefficient: .45, percentileZ: .45, gravityMps2: 9.8, heatCombustionMJkg: 18.620, radiusM: .002 });
++    expect(SPHERICAL_PROXY_DISCLOSURE).toBe('RESEARCH-ONLY · SPHERICAL-PROXY');
++    const parameters = randomFrontParameters(1000, 15);
++    expect(parameters).not.toBeNull();
++    const dmax = albiniMaximumDistanceM(1000, 15);
++    for (let i = 0; i < 16; i++) {
++      const distance = sampleConditionalRandomFrontDistanceM(parameters!, dmax, mulberry32(i + 1));
++      expect(distance).not.toBeNull();
++      expect(distance!).toBeGreaterThanOrEqual(0);
++      expect(distance!).toBeLessThanOrEqual(dmax);
++    }
++    expect(sampleConditionalRandomFrontDistanceM(parameters!, 0, mulberry32(1))).toBeNull();
++    expect(randomFrontParameters(0, 15)).toBeNull();
++    expect(randomFrontParameters(20, 0)).toBeNull();
++  });
++
++  it('retains the existing FBFM40 selection only as a non-operational Albini approximation', () => {
++    expect(FBFM40_ALBINI_APPROXIMATION_DISCLOSURE).toBe('FBFM40→ALBINI APPROXIMATION · NOT AN OPERATIONAL SPOTTING PREDICTION');
++    expect(approximateAlbiniSurfaceFuelModelForFbfm40(FBFM.GR2)).toMatchObject({
++      model: 'short-grass',
++      modelCode: EmberAlbiniModelCode.ShortGrass,
++      disclosure: FBFM40_ALBINI_APPROXIMATION_DISCLOSURE,
++    });
++    expect(approximateAlbiniSurfaceFuelModelForFbfm40(FBFM.SB4)).toMatchObject({
++      model: 'medium-conifer-slash',
++      modelCode: EmberAlbiniModelCode.MediumConiferSlash,
++      disclosure: FBFM40_ALBINI_APPROXIMATION_DISCLOSURE,
++    });
++    expect(approximateAlbiniSurfaceFuelModelForFbfm40(FBFM.TU1)).toBeNull();
++  });
++
++  it('matches published RandomFront μ/σ vectors before truncating each conditional landing sample', () => {
++    const low = randomFrontParameters(10, 5);
++    const high = randomFrontParameters(100, 8);
++    expect(low).toMatchObject({
++      loftableRadiusM: expect.closeTo(.014499403804966633, 14),
++      loftHeightM: expect.closeTo(414.75225081163063, 10),
++      muM: expect.closeTo(16.033621152628697, 12),
++      sigma: expect.closeTo(7.945668375126518, 12),
++    });
++    expect(high).toMatchObject({
++      loftableRadiusM: expect.closeTo(.06730027079517577, 14),
++      loftHeightM: expect.closeTo(19251.09416083032, 9),
++      muM: expect.closeTo(744.2147690441903, 10),
++      sigma: expect.closeTo(8.990120884561485, 12),
++    });
++    expect(randomFrontParameters(.1, 5)).toBeNull();
++    expect(randomFrontParameters(10, Number.NaN)).toBeNull();
++  });
++
++  it('retains typed EVT provenance and overwrites the fixed ring oldest-first without per-write lookup storage', () => {
++    expect(isDouglasFirEligibleEvt(7018)).toBe(true);
++    expect(isDouglasFirEligibleEvt(9999)).toBe(false);
++    const events = new EmberEventRing();
++    for (let tick = 0; tick <= EMBER_EVENT_CAPACITY; tick++) {
++      events.push(tick, tick, tick + 1, tick, 1, 2, 7035, EmberCalibrationProvenanceCode.GroupLevelEligibility, EmberEventOutcome.Ignited, EmberDiagnosticReasonCode.Ignited, EmberAlbiniModelCode.MediumConiferSlash);
++    }
++    expect(events.size).toBe(EMBER_EVENT_CAPACITY);
++    expect(events.entries()[0]).toMatchObject({ tick: 1, evtCode: 7035, provenance: 'GROUP-LEVEL ELIGIBILITY', reason: 'ignited', albiniModel: 'medium-conifer-slash', albiniMapping: FBFM40_ALBINI_APPROXIMATION_DISCLOSURE });
++    expect(events.entries().at(-1)).toMatchObject({ tick: EMBER_EVENT_CAPACITY, transport: SPHERICAL_PROXY_DISCLOSURE, albiniMapping: FBFM40_ALBINI_APPROXIMATION_DISCLOSURE });
++  });
++});
+diff --git a/src/engine/__tests__/spottingEngine.test.ts b/src/engine/__tests__/spottingEngine.test.ts
+new file mode 100644
+index 0000000..e3e2841
+--- /dev/null
++++ b/src/engine/__tests__/spottingEngine.test.ts
+@@ -0,0 +1,151 @@
++import { describe, expect, it } from 'vitest';
++import { SimulationEngine } from '../engine';
++import { bboxFromCenter, gridConfigFromBBox } from '../grid';
++import { benchmarkDeadFuelMoisture, uniformElevation, uniformFuel } from '../data/synthetic';
++import { CellState, FBFM, ConstantEnvironmentField, DEFAULT_ENV } from '../types';
++import type { SpreadFactor } from '../factors';
++import { FBFM40_ALBINI_APPROXIMATION_DISCLOSURE } from '../spotting';
++
++function engine(spottingEnabled: boolean, withEvt: boolean, evtCode = 9999, factors: SpreadFactor[] = [], targetCols = 8, fuelCode = FBFM.GR2, spreadScale = 1000, windSpeedMps = 8, seed = 73, cellSizeM = 60): SimulationEngine {
++  return new SimulationEngine({
++    grid: gridConfigFromBBox(bboxFromCenter(39.76, -121.6, targetCols * cellSizeM), seed, targetCols),
++    factors,
++    environmentField: new ConstantEnvironmentField({ ...DEFAULT_ENV, windSpeedMps, windFromDeg: 270 }),
++    tuning: { spreadScale, maxSpreadProb: 1 },
++    spottingEnabled,
++    providers: {
++      elevation: uniformElevation(500), fuel: uniformFuel(fuelCode), deadFuelMoisture: benchmarkDeadFuelMoisture,
++      ...(withEvt ? { spottingEligibility: { id: 'evt-fixture', source: { name: 'LF2024 EVT fixture', mode: 'synthetic' as const }, fill(grid: SimulationEngine['grid']) { grid.evt.fill(evtCode); } } } : {}),
++    },
++  });
++}
++function fireState(sim: SimulationEngine): number[] { return [...sim.grid.state]; }
++
++describe('spotting proposal integration', () => {
++  it('preserves the pre-T6 sequential local stream when spotting is disabled or mandatory EVT is unavailable', () => {
++    const disabled = engine(false, false);
++    const unavailable = engine(true, false);
++    expect(disabled.spottingStatus).toBe('unavailable');
++    expect(unavailable.spottingStatus).toBe('unavailable');
++    expect(disabled.ignite(4, 4)).toBe(true);
++    expect(unavailable.ignite(4, 4)).toBe(true);
++    disabled.step(); unavailable.step();
++    // Fixed legacy scenario: all eight local neighbors ignite on the first max-p step.
++    expect([...disabled.burningCells].sort((a, b) => a - b)).toEqual([27, 28, 29, 35, 36, 37, 43, 44, 45]);
++    expect(fireState(unavailable)).toEqual(fireState(disabled));
++    expect(unavailable.grid.ignitionAttribution).toEqual(disabled.grid.ignitionAttribution);
++  });
++
++  it('keeps a seeded, non-saturated pre-T6 local replay unchanged while spotting is inert', () => {
++    const disabled = engine(false, false, 9999, [], 8, FBFM.GR2, 100);
++    const unavailable = engine(true, false, 9999, [], 8, FBFM.GR2, 100);
++    disabled.ignite(4, 4); unavailable.ignite(4, 4);
++    disabled.step(); unavailable.step();
++    disabled.step(); unavailable.step();
++    expect([...disabled.burningCells].slice(0, 7)).toEqual([36, 28, 29, 37, 45, 22, 30]);
++    expect([...unavailable.grid.state]).toEqual([...disabled.grid.state]);
++    expect([...unavailable.grid.ignitionTick]).toEqual([...disabled.grid.ignitionTick]);
++  });
++
++  it('uses a true eligible EVT source, records calibrated provenance, and keeps no same-tick cascade', async () => {
++    const sim = engine(true, true, 7035);
++    await sim.ready;
++    expect(sim.spottingStatus).toBe('ready');
++    expect(sim.ignite(4, 4)).toBe(true);
++    sim.step();
++    const events = sim.emberEvents.entries();
++    expect(events.length).toBeGreaterThan(0);
++    expect(events.some((event) => event.provenance === 'GROUP-LEVEL ELIGIBILITY' && event.evtCode === 7035)).toBe(true);
++    expect(events.some((event) => event.albiniModel === 'short-grass' && event.albiniMapping === FBFM40_ALBINI_APPROXIMATION_DISCLOSURE)).toBe(true);
++    const ignited = [...sim.grid.ignitionTick].filter((tick) => tick === 0).length;
++    expect(ignited).toBe(sim.stats().ignitedThisTick + 1);
++    // New ignition cells belong to the next frontier; only the original source made events this tick.
++    expect(new Set(events.map((event) => event.sourceCell))).toEqual(new Set([36]));
++  });
++
++  it('uses a sibling landing gate at the target without treating intervening terrain as a barrier', async () => {
++    const landingGate: SpreadFactor = {
++      id: 'landing-road', label: 'Landing road', description: 'Blocks one landing cell only', source: { name: 'test', mode: 'manual' }, defaultWeight: 1,
++      influence: () => 1,
++      landingInfluence: (ctx, _from, to) => ctx.grid.colOf(to) > 4 ? 0 : 1,
++    };
++    const sim = engine(true, true, 7035, [landingGate], 40, FBFM.GR8);
++    await sim.ready;
++    expect(sim.ignite(20, 20)).toBe(true);
++    sim.step();
++    expect(sim.emberEvents.entries().some((event) => event.reason === 'landing-gate-rejected')).toBe(true);
++  });
++
++  it('produces no ember proposal when an eligible source has zero wind', async () => {
++    const sim = engine(true, true, 7035, [], 8, FBFM.GR2, 1000, 0);
++    await sim.ready;
++    expect(sim.ignite(4, 4)).toBe(true);
++    sim.step();
++    expect(sim.emberEvents.entries()).toEqual([expect.objectContaining({
++      sourceCell: sim.grid.idx(4, 4), reason: 'no-usable-wind', outcome: 0,
++    })]);
++  });
++
++  it('rejects every downwind proposal beyond the grid instead of clamping geographic landing coordinates', async () => {
++    const sim = engine(true, true, 7035, [], 40, FBFM.GR8);
++    await sim.ready;
++    expect(sim.ignite(20, 39)).toBe(true);
++    sim.step();
++    const events = sim.emberEvents.entries();
++    expect(events.some((event) => event.reason === 'outside-grid')).toBe(true);
++    expect(events.every((event) => event.landingCell < sim.grid.size)).toBe(true);
++  });
++
++  it('rejects an in-bounds ember landing whose target state is not receptive fuel', async () => {
++    const sim = engine(true, true, 7035, [], 40, FBFM.GR8);
++    await sim.ready;
++    const source = sim.grid.idx(20, 20);
++    expect(sim.ignite(20, 20)).toBe(true);
++    sim.grid.state.fill(CellState.Burned);
++    sim.grid.state[source] = CellState.Burning;
++    sim.step();
++    expect(sim.emberEvents.entries().some((event) => event.reason === 'unreceptive-target' && event.landingCell >= 0)).toBe(true);
++  });
++
++  it('commits a same-tick local-and-ember landing as both and retains each source evidence', async () => {
++    const sim = engine(true, true, 7035, [], 8, FBFM.GR8, 1000, 8, 73, 400);
++    await sim.ready;
++    const source = sim.grid.idx(4, 4);
++    expect(sim.ignite(4, 4)).toBe(true);
++    sim.step();
++    const target = [...sim.grid.ignitionAttribution].findIndex((attribution) => attribution === 3);
++    expect(target).toBeGreaterThanOrEqual(0);
++    expect(sim.grid.localSourceCell[target]).toBe(source);
++    expect(sim.grid.emberSourceCell[target]).toBe(source);
++    expect(sim.emberEvents.entries().some((event) => event.landingCell === target && event.outcome === 1)).toBe(true);
++  });
++
++  it('replays a fixed seed exactly, including ignition attribution and ember evidence', async () => {
++    const first = engine(true, true, 7035, [], 40, FBFM.GR8, 1000, 8, 991);
++    const second = engine(true, true, 7035, [], 40, FBFM.GR8, 1000, 8, 991);
++    await Promise.all([first.ready, second.ready]);
++    expect(first.ignite(20, 10)).toBe(true);
++    expect(second.ignite(20, 10)).toBe(true);
++    first.step(); second.step();
++    first.step(); second.step();
++    expect([...second.grid.state]).toEqual([...first.grid.state]);
++    expect([...second.grid.ignitionTick]).toEqual([...first.grid.ignitionTick]);
++    expect([...second.grid.ignitionAttribution]).toEqual([...first.grid.ignitionAttribution]);
++    expect(second.emberEvents.entries()).toEqual(first.emberEvents.entries());
++  });
++
++  it('keeps active spotting invariant when source and neighbor traversal are reordered', async () => {
++    const ordered = engine(true, true, 7035, [], 40, FBFM.GR8, 1000, 8, 307);
++    const reordered = engine(true, true, 7035, [], 40, FBFM.GR8, 1000, 8, 307);
++    await Promise.all([ordered.ready, reordered.ready]);
++    expect(ordered.ignite(20, 10)).toBe(true);
++    expect(ordered.ignite(20, 20)).toBe(true);
++    expect(reordered.ignite(20, 20)).toBe(true);
++    expect(reordered.ignite(20, 10)).toBe(true);
++    Object.defineProperty(reordered.grid, 'dirs', { value: [...reordered.grid.dirs].reverse() });
++    ordered.step(); reordered.step();
++    expect([...reordered.grid.state]).toEqual([...ordered.grid.state]);
++    expect([...reordered.grid.ignitionAttribution]).toEqual([...ordered.grid.ignitionAttribution]);
++    expect(reordered.emberEvents.entries()).toEqual(ordered.emberEvents.entries());
++  });
++});
+diff --git a/src/engine/__tests__/storeReadiness.test.ts b/src/engine/__tests__/storeReadiness.test.ts
+index 167f081..bb597ac 100644
+--- a/src/engine/__tests__/storeReadiness.test.ts
++++ b/src/engine/__tests__/storeReadiness.test.ts
+@@ -1,4 +1,7 @@
+ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
++import type { getEngine as GetEngine, useSimStore as UseSimStore } from '../../state/store';
++import type { simEvents as SimEvents } from '../../state/events';
++import type { FireRasterLayer as FireRasterLayerClass } from '../../ui/fireLayer';
+ 
+ interface Deferred {
+   promise: Promise<void>;
+@@ -17,8 +20,11 @@ const controls = vi.hoisted(() => ({
+   fuel: [] as Deferred[],
+   moistureFactoryCalls: 0,
+   moisturePolicies: [] as ('verified' | 'degraded')[],
++  evtFactoryCalls: 0,
+ }));
+ 
++const TEST_VIEW_BBOX = { west: -121.61, south: 39.75, east: -121.60, north: 39.7501 };
++
+ vi.mock('../data/usgs3dep', () => ({
+   usgs3depElevation: (onStatus?: (status: { mode: 'loading' | 'ready' | 'error'; detail: string }) => void) => ({
+     id: 'elevation-test',
+@@ -83,9 +89,24 @@ vi.mock('../data/liveDeadFuelMoisture', () => ({
+   },
+ }));
+ 
+-import { getEngine, useSimStore } from '../../state/store';
+-import { simEvents } from '../../state/events';
+-import { FireRasterLayer } from '../../ui/fireLayer';
++vi.mock('../data/landfireEvt', () => ({
++  landfireEvt: (onStatus?: (status: { mode: 'loading' | 'ready' | 'unavailable'; detail: string; eligibleCells: number; uncalibratedCells: number }) => void) => {
++    controls.evtFactoryCalls++;
++    return {
++      id: 'evt-test',
++      source: { name: 'EVT test', mode: 'synthetic' },
++      fill(grid: { evt: Int16Array }) {
++        grid.evt.fill(-9999);
++        onStatus?.({ mode: 'ready', detail: '100% uncalibrated test coverage', eligibleCells: 0, uncalibratedCells: 0 });
++      },
++    };
++  },
++}));
++
++let getEngine: typeof GetEngine;
++let useSimStore: typeof UseSimStore;
++let simEvents: typeof SimEvents;
++let FireRasterLayer: typeof FireRasterLayerClass;
+ 
+ async function settle(): Promise<void> {
+   await Promise.resolve();
+@@ -93,10 +114,20 @@ async function settle(): Promise<void> {
+ }
+ 
+ beforeEach(async () => {
++  // Store tests use different provider mocks in the same Vitest worker. A
++  // static import would retain the prior singleton and its live requests.
++  const previousStore = await import('../../state/store');
++  previousStore.useSimStore.getState().pause();
++  previousStore.getEngine().dispose();
++  vi.resetModules();
++  ({ getEngine, useSimStore } = await import('../../state/store'));
++  ({ simEvents } = await import('../../state/events'));
++  ({ FireRasterLayer } = await import('../../ui/fireLayer'));
+   controls.elevation.length = 0;
+   controls.fuel.length = 0;
+   useSimStore.getState().pause();
+   if (useSimStore.getState().moistureLivePolicy !== 'verified') useSimStore.getState().setMoistureLivePolicy('verified');
++  useSimStore.getState().setViewBbox(TEST_VIEW_BBOX);
+   useSimStore.getState().retryElevation();
+   await getEngine().ready;
+   await settle();
+@@ -105,12 +136,14 @@ beforeEach(async () => {
+ 
+ afterEach(() => {
+   useSimStore.getState().pause();
++  getEngine().dispose();
+   vi.unstubAllGlobals();
+ });
+ 
+ describe('generation-scoped all-provider readiness', () => {
+-  it('wires every production store generation through only liveDeadFuelMoisture', () => {
++  it('wires every production store generation through live moisture and EVT eligibility providers', () => {
+     expect(controls.moistureFactoryCalls).toBeGreaterThan(0);
++    expect(controls.evtFactoryCalls).toBeGreaterThan(0);
+     expect(getEngine().grid.deadFuelMoisture1hPct[0]).toBe(6);
+     expect(getEngine().grid.deadFuelMoisture10hPct[0]).toBe(7);
+     expect(getEngine().grid.deadFuelMoisture100hPct[0]).toBe(8);
+diff --git a/src/engine/__tests__/storeWeather.test.ts b/src/engine/__tests__/storeWeather.test.ts
+index 9ee7281..0a95108 100644
+--- a/src/engine/__tests__/storeWeather.test.ts
++++ b/src/engine/__tests__/storeWeather.test.ts
+@@ -1,4 +1,4 @@
+-import { beforeEach, describe, expect, it, vi } from 'vitest';
++import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+ import { FBFM, type EnvironmentField, type EnvironmentState } from '../types';
+ 
+ const mocks = vi.hoisted(() => ({ fetchWeather: vi.fn() }));
+@@ -60,6 +60,10 @@ describe('weather store transitions', () => {
+     state.setEnvField({ windSpeedMps: 6, windFromDeg: 240, relHumidityPct: 28, airTempC: 31 });
+   });
+ 
++  afterEach(() => {
++    getEngine().dispose();
++  });
++
+   it('activates LIVE atomically, freezes displayed values on edit, and preserves state on failure', async () => {
+     const first = new TrackingField();
+     mocks.fetchWeather.mockResolvedValueOnce(first);
+diff --git a/src/engine/data/landfireEvt.ts b/src/engine/data/landfireEvt.ts
+new file mode 100644
+index 0000000..c9b5973
+--- /dev/null
++++ b/src/engine/data/landfireEvt.ts
+@@ -0,0 +1,135 @@
++import { fromArrayBuffer } from 'geotiff';
++import { FUEL_BURNABLE } from '../types';
++import type { SimGrid } from '../grid';
++import { isDouglasFirEligibleEvt } from '../spotting';
++import type { LayerProvider } from './providers';
++
++export const LF2024_EVT_IMAGE_SERVER = 'https://lfps.usgs.gov/arcgis/rest/services/Landfire_LF2024/LF2024_EVT_CONUS/ImageServer';
++const FETCH_TIMEOUT_MS = 20_000;
++const MAX_REQUEST_SIZE = 2048;
++const EVT_NODATA = -9999;
++const NATIVE_RESOLUTION_M = 30;
++const NATIVE_RESOLUTION_TOLERANCE_M = .5;
++
++export interface EvtDataStatus {
++  mode: 'loading' | 'ready' | 'unavailable';
++  detail: string;
++  eligibleCells: number;
++  uncalibratedCells: number;
++}
++
++export interface EvtRaster {
++  data: Int16Array;
++  width: number;
++  height: number;
++  west: number;
++  north: number;
++  dLng: number;
++  dLat: number;
++  nodata: number;
++}
++
++/** Georeferenced nearest-neighbour EVT resampling; returns burnable cells without valid coverage. */
++export function applyEvtRaster(grid: SimGrid, raster: EvtRaster): number {
++  const dLngGrid = (grid.bbox.east - grid.bbox.west) / grid.cols;
++  const dLatGrid = (grid.bbox.north - grid.bbox.south) / grid.rows;
++  let uncoveredBurnable = 0;
++  for (let r = 0; r < grid.rows; r++) {
++    const lat = grid.bbox.north - (r + .5) * dLatGrid;
++    const sourceRow = Math.floor((raster.north - lat) / raster.dLat);
++    for (let c = 0; c < grid.cols; c++) {
++      const lng = grid.bbox.west + (c + .5) * dLngGrid;
++      const sourceCol = Math.floor((lng - raster.west) / raster.dLng);
++      const i = r * grid.cols + c;
++      const valid = sourceRow >= 0 && sourceRow < raster.height && sourceCol >= 0 && sourceCol < raster.width;
++      const value = valid ? raster.data[sourceRow * raster.width + sourceCol] : raster.nodata;
++      grid.evt[i] = value;
++      if (FUEL_BURNABLE[grid.fuel[i]] !== 0 && value === raster.nodata) uncoveredBurnable++;
++    }
++  }
++  return uncoveredBurnable;
++}
++
++export async function fetchLf2024Evt(grid: SimGrid, abortSignal?: AbortSignal): Promise<EvtRaster> {
++  const { west, south, east, north } = grid.bbox;
++  const widthM = (east - west) * 111_320 * Math.cos((((north + south) / 2) * Math.PI) / 180);
++  const heightM = (north - south) * 111_320;
++  const requestWidth = Math.ceil(widthM / NATIVE_RESOLUTION_M);
++  const requestHeight = Math.ceil(heightM / NATIVE_RESOLUTION_M);
++  if (requestWidth > MAX_REQUEST_SIZE || requestHeight > MAX_REQUEST_SIZE) {
++    throw new Error(`LF2024 EVT request exceeds ${MAX_REQUEST_SIZE}px native-30-m limit`);
++  }
++  const url = `${LF2024_EVT_IMAGE_SERVER}/exportImage?bbox=${west},${south},${east},${north}` +
++    `&bboxSR=4326&imageSR=4326&size=${requestWidth},${requestHeight}&format=tiff&pixelType=S16&interpolation=RSP_NearestNeighbor&f=image`;
++  const request = new AbortController();
++  const abortRequest = () => request.abort();
++  if (abortSignal?.aborted) abortRequest();
++  else abortSignal?.addEventListener('abort', abortRequest, { once: true });
++  const timeout = globalThis.setTimeout(abortRequest, FETCH_TIMEOUT_MS);
++  try {
++    const response = await fetch(url, { signal: request.signal });
++    const contentType = response.headers.get('content-type') ?? '';
++    if (!response.ok) throw new Error(`LF2024 EVT HTTP ${response.status}`);
++    if (!contentType.includes('tiff')) throw new Error(`LF2024 EVT returned ${contentType || 'unknown content'} instead of GeoTIFF`);
++    const tiff = await fromArrayBuffer(await response.arrayBuffer());
++    const image = await tiff.getImage();
++    const [westEdge, southEdge, eastEdge, northEdge] = image.getBoundingBox();
++    if (!(eastEdge > westEdge) || !(northEdge > southEdge)) throw new Error('LF2024 EVT GeoTIFF is missing valid georeferencing');
++    if (image.getSampleFormat(0) !== 2 || image.getBitsPerSample(0) !== 16) throw new Error('LF2024 EVT GeoTIFF must be thematic S16');
++    const nodata = Number(image.getGDALNoData());
++    if (nodata !== EVT_NODATA) throw new Error(`LF2024 EVT GeoTIFF nodata must be ${EVT_NODATA}`);
++    const values = (await image.readRasters())[0];
++    if (!(values instanceof Int16Array)) throw new Error('LF2024 EVT GeoTIFF did not decode S16 values');
++    const width = image.getWidth(); const height = image.getHeight();
++    if (values.length !== width * height) throw new Error('LF2024 EVT GeoTIFF sample size does not match georeferencing');
++    const raster = { data: values, width, height, west: westEdge, north: northEdge, dLng: (eastEdge - westEdge) / width, dLat: (northEdge - southEdge) / height, nodata };
++    const centerLatRad = ((northEdge + southEdge) * .5 * Math.PI) / 180;
++    const nativeX = raster.dLng * 111_320 * Math.cos(centerLatRad);
++    const nativeY = raster.dLat * 111_320;
++    if (Math.abs(nativeX - NATIVE_RESOLUTION_M) > NATIVE_RESOLUTION_TOLERANCE_M || Math.abs(nativeY - NATIVE_RESOLUTION_M) > NATIVE_RESOLUTION_TOLERANCE_M) {
++      throw new Error(`LF2024 EVT requires native 30 m pixels; received ${nativeX.toFixed(2)} × ${nativeY.toFixed(2)} m`);
++    }
++    return raster;
++  } finally {
++    globalThis.clearTimeout(timeout);
++    abortSignal?.removeEventListener('abort', abortRequest);
++  }
++}
++
++/** Mandatory companion to LF2024 FBFM40. Failure disables spotting only; it never invents eligibility. */
++export function landfireEvt(onStatus?: (status: EvtDataStatus) => void): LayerProvider {
++  let activeRequest: AbortController | null = null;
++  const abortActiveRequest = () => {
++    activeRequest?.abort();
++    activeRequest = null;
++  };
++  return {
++    id: 'spotting-evt-landfire',
++    source: { name: 'LANDFIRE LF2024 EVT', mode: 'live', url: LF2024_EVT_IMAGE_SERVER, note: 'Mandatory 30 m S16 thematic eligibility raster for research-only spotting.' },
++    async fill(grid) {
++      abortActiveRequest();
++      const request = new AbortController();
++      activeRequest = request;
++      onStatus?.({ mode: 'loading', detail: 'Fetching mandatory LF2024 EVT eligibility…', eligibleCells: 0, uncalibratedCells: 0 });
++      try {
++        const raster = await fetchLf2024Evt(grid, request.signal);
++        const uncovered = applyEvtRaster(grid, raster);
++        if (uncovered > 0) throw new Error(`LF2024 EVT lacks complete coverage for ${uncovered} burnable cells`);
++        let eligibleCells = 0;
++        let uncalibratedCells = 0;
++        for (let i = 0; i < grid.size; i++) {
++          if (FUEL_BURNABLE[grid.fuel[i]] === 0) continue;
++          if (isDouglasFirEligibleEvt(grid.evt[i])) eligibleCells++;
++          else uncalibratedCells++;
++        }
++        onStatus?.({ mode: 'ready', detail: 'LF2024 EVT · 30 m native · GROUP-LEVEL ELIGIBILITY', eligibleCells, uncalibratedCells });
++      } catch (error) {
++        onStatus?.({ mode: 'unavailable', detail: error instanceof Error ? error.message : String(error), eligibleCells: 0, uncalibratedCells: 0 });
++        throw error;
++      } finally {
++        if (activeRequest === request) activeRequest = null;
++      }
++    },
++    dispose: abortActiveRequest,
++  };
++}
+diff --git a/src/engine/data/liveDeadFuelMoisture.ts b/src/engine/data/liveDeadFuelMoisture.ts
+index 993b683..7fa2466 100644
+--- a/src/engine/data/liveDeadFuelMoisture.ts
++++ b/src/engine/data/liveDeadFuelMoisture.ts
+@@ -146,6 +146,7 @@ export function liveDeadFuelMoisture(options: Options = {}): LayerProvider {
+   const report = options.onStatus ?? (() => undefined);
+   const livePolicy = options.livePolicy ?? 'verified';
+   const gridMetFreshnessLimitMs = livePolicy === 'degraded' ? DEGRADED_GRIDMET_MAX_AGE_MS : GRIDMET_FRESH_MS;
++  let activeRequest: AbortController | null = null;
+   return {
+     id: options.replayId ? `dead-fuel-moisture-replay-${options.replayId}` : 'dead-fuel-moisture-live',
+     source: {
+@@ -154,6 +155,9 @@ export function liveDeadFuelMoisture(options: Options = {}): LayerProvider {
+       url: 'https://thredds.northwestknowledge.net/ · https://api.open-meteo.com/',
+     },
+     async fill(grid) {
++      activeRequest?.abort();
++      const request = new AbortController();
++      activeRequest = request;
+       report({ mode: 'loading', detail: options.replayId ? 'Loading retained exact source bytes…' : livePolicy === 'degraded' ? 'Fetching explicitly requested degraded-live gridMET and NCEP NBM source bytes…' : 'Fetching gridMET and NCEP NBM source bytes…', replay: Boolean(options.replayId), snapshotId: options.replayId ?? null, livePolicy, gridMetFreshnessLimitMs });
+       let known: Partial<MoistureDataStatus> = {};
+       try {
+@@ -181,7 +185,7 @@ export function liveDeadFuelMoisture(options: Options = {}): LayerProvider {
+           requestedMs = options.validHourMs ?? latestCompleteUtcHour(nowMs);
+           gridUrl = gridMetRequestUrl(grid, requestedMs);
+           nbmUrl = buildNbmRequest(grid.bbox, requestedMs).url;
+-          const [gridResponse, nbmResponse] = await Promise.all([fetcher(gridUrl), fetcher(nbmUrl)]);
++          const [gridResponse, nbmResponse] = await Promise.all([fetcher(gridUrl, { signal: request.signal }), fetcher(nbmUrl, { signal: request.signal })]);
+           if (!gridResponse.ok) throw new Error(`gridMET request failed: HTTP ${gridResponse.status}`);
+           if (!nbmResponse.ok) throw new Error(`Open-Meteo NBM request failed: HTTP ${nbmResponse.status}`);
+           [gridBytes, nbmBytes] = await Promise.all([gridResponse.arrayBuffer(), nbmResponse.arrayBuffer()]);
+@@ -266,7 +270,13 @@ export function liveDeadFuelMoisture(options: Options = {}): LayerProvider {
+         const unavailable = replayError instanceof SnapshotUnavailableError;
+         report({ mode: unavailable ? 'replay-unavailable' : 'error', detail: replayError instanceof Error ? replayError.message : String(replayError), replay: Boolean(options.replayId), snapshotId: options.replayId ?? null, ...known });
+         throw replayError;
++      } finally {
++        if (activeRequest === request) activeRequest = null;
+       }
+     },
++    dispose() {
++      activeRequest?.abort();
++      activeRequest = null;
++    },
+   };
+ }
+diff --git a/src/engine/data/providers.ts b/src/engine/data/providers.ts
+index cadb721..1036bf7 100644
+--- a/src/engine/data/providers.ts
++++ b/src/engine/data/providers.ts
+@@ -16,18 +16,26 @@ export interface DataSourceRef {
+  * a synthetic provider with one that fetches a public dataset upgrades the
+  * whole simulation without touching the engine or the factors.
+  *
+- * Contract:
+  * - `fill` MUST be deterministic w.r.t. `grid.seed` + `grid.bbox` (reproducibility).
+- * - May be async (network fetch); the engine awaits all providers in `ready`.
++ * - May be async (network fetch); the engine awaits required providers in `ready`.
++ * - Optional background providers MUST implement `dispose` when they own abortable
++ *   work so a replaced engine cannot retain a request or callback.
+  */
+ export interface LayerProvider {
+   id: string;
+   source: DataSourceRef;
+   fill(grid: SimGrid): void | Promise<void>;
++  dispose?(): void;
+ }
+ 
+ export interface ProviderSet {
+   elevation: LayerProvider;
+   fuel: LayerProvider;
+   deadFuelMoisture: LayerProvider;
++  /**
++   * Mandatory eligibility data when spotting is requested. Its failure is
++   * fail-closed for spotting, but must not make established local spread
++   * unavailable.
++   */
++  spottingEligibility?: LayerProvider;
+ }
+diff --git a/src/engine/data/sources.ts b/src/engine/data/sources.ts
+index e8262c5..693d58c 100644
+--- a/src/engine/data/sources.ts
++++ b/src/engine/data/sources.ts
+@@ -33,8 +33,16 @@ export const PUBLIC_SOURCES: readonly PublicSource[] = [
+     key: 'landfire',
+     name: 'LANDFIRE LF2024 FBFM40',
+     url: 'https://landfire.gov/fuel/fbfm40',
+-    provides: '40 Scott & Burgan fire behavior fuel models (ImageServer GeoTIFF)',
+-    consumer: 'fuel provider → fuel factor (synthetic fallback offline)',
++    provides: '40 Scott & Burgan fire behavior fuel models (ImageServer GeoTIFF); FBFM40→Albini selection is an approximation, not a direct cited crosswalk',
++    consumer: 'fuel provider → fuel factor (synthetic fallback offline); research-only spotting approximation, not an operational prediction',
++    status: 'wired',
++  },
++  {
++    key: 'landfire-evt',
++    name: 'LANDFIRE LF2024 Existing Vegetation Type',
++    url: 'https://lfps.usgs.gov/arcgis/rest/services/Landfire_LF2024/LF2024_EVT_CONUS/ImageServer',
++    provides: '30 m thematic EVT ecological groups; mandatory Douglas-fir GROUP-LEVEL ELIGIBILITY companion to FBFM40; FBFM40→Albini selection is an approximation, not a direct cited crosswalk',
++    consumer: 'research-only spherical-proxy ember spotting eligibility; FBFM40→Albini approximation is not an operational spotting prediction',
+     status: 'wired',
+   },
+   {
+diff --git a/src/engine/engine.ts b/src/engine/engine.ts
+index b8e2d45..91ffe00 100644
+--- a/src/engine/engine.ts
++++ b/src/engine/engine.ts
+@@ -1,6 +1,21 @@
+ import { FactorRegistry, type InfluenceContext, type SpreadFactor } from './factors';
+ import { SimGrid } from './grid';
+-import { mulberry32, deriveSeed, type Rng } from './rng';
++import { mulberry32, mulberry32At, deriveSeed, type Rng } from './rng';
++import {
++  EmberCalibrationProvenanceCode,
++  EmberDiagnosticReasonCode,
++  EmberEventOutcome,
++  EmberEventRing,
++  expectedEmberCandidates,
++  isDouglasFirEligibleEvt,
++  randomFrontParameters,
++  sampleConditionalRandomFrontDistanceM,
++  samplePoisson,
++  albiniMaximumDistanceM,
++  approximateAlbiniSurfaceFuelModelForFbfm40,
++  FBFM40_ALBINI_APPROXIMATION_DISCLOSURE,
++  SPHERICAL_PROXY_DISCLOSURE,
++} from './spotting';
+ import type { ProviderSet } from './data/providers';
+ import { computeRiskScore } from './risk';
+ import {
+@@ -16,7 +31,7 @@ import {
+   type SimTuning,
+   type TickStats,
+ } from './types';
+-import { hasRothermelFuelModel, midflameWindSpeedMps, rothermelSpreadRateMPerMin, type DeadFuelMoisturePct } from './rothermel';
++import { hasRothermelFuelModel, midflameWindSpeedMps, rothermelResult, rothermelSpreadRateMPerMin, type DeadFuelMoisturePct } from './rothermel';
+ 
+ export interface EngineOptions {
+   grid: GridConfig;
+@@ -25,6 +40,8 @@ export interface EngineOptions {
+   /** Complete provider set. Production elevation is mandatory and fail-closed. */
+   providers: ProviderSet;
+   /** Spread factors; defaults come from factors/index.ts at the call site. */
++  /** Independently controlled research-only nonlocal proposal mechanism. */
++  spottingEnabled?: boolean;
+   factors: SpreadFactor[];
+   factorOverrides?: Record<string, { enabled?: boolean; weight?: number }>;
+ }
+@@ -36,6 +53,7 @@ export interface EngineOptions {
+  * than the calibrated pair rate for small p.
+  */
+ const CA_GEOMETRY_FACTOR = 1 + Math.SQRT2;
++const NUMERIC_ASCENDING = (a: number, b: number): number => a - b;
+ 
+ /**
+  * Probabilistic cellular-automaton wildfire engine.
+@@ -48,7 +66,7 @@ export class SimulationEngine {
+   readonly grid: SimGrid;
+   readonly registry = new FactorRegistry();
+   readonly tuning: SimTuning;
+-  /** Settles only after every provider/factor prepare for this engine settles. */
++  /** Settles after required local-spread providers/factors prepare; EVT remains fail-closed for spotting only. */
+   readonly ready: Promise<void>;
+   readiness: 'loading' | 'ready' | 'error' = 'loading';
+   readinessError: Error | null = null;
+@@ -59,8 +77,18 @@ export class SimulationEngine {
+   /** Provenance of the values currently stored in `env`. */
+   representativeSample: 'active-front' | 'grid-center' = 'grid-center';
+   tick = 0;
++  /** Independent toggle; it is inert until the mandatory EVT coverage is ready. */
++  spottingEnabled: boolean;
++  spottingStatus: 'unavailable' | 'loading' | 'ready' = 'unavailable';
++  spottingError: string | null = null;
++  readonly emberEvents = new EmberEventRing();
++  readonly spottingDisclosure = SPHERICAL_PROXY_DISCLOSURE;
++  /** Policy disclosure retained with UI and every inspected ember event. */
++  readonly spottingAlbiniApproximationDisclosure = FBFM40_ALBINI_APPROXIMATION_DISCLOSURE;
++  /** Provider ownership is generation-scoped; dispose aborts replaced async work. */
++  private readonly providers: ProviderSet;
++  private disposed = false;
+ 
+-  private rng: Rng;
+   private burning: number[] = [];
+   private burnedCount = 0;
+   private lastIgnited = 0;
+@@ -69,10 +97,29 @@ export class SimulationEngine {
+   private readonly burnTicksByCode: Uint16Array;
+   /** One caller-owned source-local sample, reused for every burning cell. */
+   private readonly localEnv: EnvironmentState = { ...DEFAULT_ENV };
++  /** Exact per-source samples bridge ordered local proposals to sorted ember proposals without re-sampling. */
++  private readonly sourceWindSpeed: Float64Array;
++  private readonly sourceWindFrom: Float64Array;
++  private readonly sourceHumidity: Float64Array;
++  private readonly sourceAirTemp: Float64Array;
++  private readonly sourceWindTowardE: Float64Array;
++  private readonly sourceWindTowardN: Float64Array;
+   /** Terrain gradient prepared once after elevation loads; indexed per source cell. */
+   private readonly slopeGrade: Float32Array;
+   private readonly slopeTowardE: Float32Array;
+   private readonly slopeTowardN: Float32Array;
++  /** Reused frozen-frontier and proposal storage: no proposal-time allocations. */
++  private readonly frontier: number[] = [];
++  private readonly emberFrontier: number[] = [];
++  private readonly localProposal: Uint8Array;
++  private readonly emberProposal: Uint8Array;
++  private readonly emberSourceProposal: Int32Array;
++  private readonly proposalTargets: number[] = [];
++  private readonly nextBurning: number[] = [];
++  /** Pre-T6 sequential local stream, preserved whenever spotting is inert. */
++  private rng: Rng;
++  /** Successful local source retained independently from ember evidence for `both`. */
++  private readonly localSourceProposal: Int32Array;
+ 
+   constructor(opts: EngineOptions) {
+     this.grid = new SimGrid(opts.grid);
+@@ -84,8 +131,10 @@ export class SimulationEngine {
+       ...opts.tuning,
+     };
+     this.environmentField = opts.environmentField;
++    this.providers = opts.providers;
+     this.environmentField.resolveTick(0);
+     this.sampleGridCenter(this.env);
++    this.spottingEnabled = opts.spottingEnabled ?? false;
+     this.rng = mulberry32(deriveSeed(opts.grid.seed, 0));
+ 
+     // Attack window per fuel: traversal at the documented 6/7/8% benchmark
+@@ -102,8 +151,18 @@ export class SimulationEngine {
+       }
+     }
+     this.slopeGrade = new Float32Array(this.grid.size);
++    this.sourceWindSpeed = new Float64Array(this.grid.size);
++    this.sourceWindFrom = new Float64Array(this.grid.size);
++    this.sourceHumidity = new Float64Array(this.grid.size);
++    this.sourceAirTemp = new Float64Array(this.grid.size);
++    this.sourceWindTowardE = new Float64Array(this.grid.size);
++    this.sourceWindTowardN = new Float64Array(this.grid.size);
+     this.slopeTowardE = new Float32Array(this.grid.size);
+     this.slopeTowardN = new Float32Array(this.grid.size);
++    this.localProposal = new Uint8Array(this.grid.size);
++    this.emberProposal = new Uint8Array(this.grid.size);
++    this.emberSourceProposal = new Int32Array(this.grid.size).fill(-1);
++    this.localSourceProposal = new Int32Array(this.grid.size).fill(-1);
+ 
+     for (const f of opts.factors) {
+       this.registry.register(f, opts.factorOverrides?.[f.id]);
+@@ -132,6 +191,30 @@ export class SimulationEngine {
+     if (rasterPrerequisites.length === 0) enqueue(() => opts.providers.deadFuelMoisture.fill(this.grid));
+     else pending.push(Promise.all(rasterPrerequisites).then(() => opts.providers.deadFuelMoisture.fill(this.grid)));
+     for (const slot of this.registry.list()) enqueue(() => slot.factor.prepare?.({ grid: this.grid, env: this.env }));
++    if (opts.providers.spottingEligibility) {
++      this.spottingStatus = 'loading';
++      const markUnavailable = (error: unknown) => {
++        this.spottingStatus = 'unavailable';
++        this.spottingError = error instanceof Error ? error.message : String(error);
++      };
++      const prepareSpottingEligibility = () => {
++        try {
++          const work = opts.providers.spottingEligibility!.fill(this.grid);
++          if (work && typeof work.then === 'function') {
++            void work.then(
++              () => { this.spottingStatus = 'ready'; },
++              markUnavailable,
++            );
++          } else this.spottingStatus = 'ready';
++        } catch (error) {
++          markUnavailable(error);
++        }
++      };
++      // EVT is mandatory for spotting but must not hold ordinary local spread
++      // hostage to an external request. Until this settles, spotting is inert.
++      if (rasterPrerequisites.length === 0) prepareSpottingEligibility();
++      else void Promise.all(rasterPrerequisites).then(prepareSpottingEligibility, markUnavailable);
++    }
+     if (pending.length === 0) {
+       try {
+         this.finishPreparation();
+@@ -156,6 +239,19 @@ export class SimulationEngine {
+     }
+   }
+ 
++  /**
++   * Ends provider-owned work for a replaced engine generation. Readiness may
++   * still settle afterward, but stale callbacks cannot retain external work.
++   */
++  dispose(): void {
++    if (this.disposed) return;
++    this.disposed = true;
++    this.providers.elevation.dispose?.();
++    this.providers.fuel.dispose?.();
++    this.providers.deadFuelMoisture.dispose?.();
++    this.providers.spottingEligibility?.dispose?.();
++  }
++
+ 
+   /** Atomically activate a field and refresh its grid-center display sample. */
+   setEnvironmentField(field: EnvironmentField): void {
+@@ -163,6 +259,11 @@ export class SimulationEngine {
+     field.resolveTick(this.tick * this.tuning.minutesPerTick);
+     this.sampleGridCenter(this.env);
+   }
++  /** Enable/disable nonlocal proposals without changing local spread readiness. */
++  setSpottingEnabled(enabled: boolean): void {
++    this.spottingEnabled = enabled;
++    this.emit();
++  }
+ 
+   /** Ticks a cell of this fuel code sustains combustion on this grid (residence ÷ tick duration). */
+   burnTicksFor(code: number): number {
+@@ -190,8 +291,9 @@ export class SimulationEngine {
+   }
+ 
+   /**
+-   * Advance one tick: every burning cell attempts to ignite its 8 neighbors,
+-   * then burns down by one. Newly ignited cells start spreading next tick.
++   * Advance a frozen frontier in two proposal phases. Local and ember results
++   * are committed together, so source/neighbor traversal can never select a
++   * winner and a new ignition cannot spread until the following tick.
+    */
+   step(): TickStats {
+     if (this.readiness !== 'ready') return this.stats();
+@@ -200,92 +302,186 @@ export class SimulationEngine {
+     const dirs = grid.dirs;
+     const field = this.environmentField;
+     field.resolveTick(this.tick * tuning.minutesPerTick);
+-    const ctx: InfluenceContext = {
+-      grid,
+-      env: this.localEnv,
+-      tick: this.tick,
+-      windTowardE: 0,
+-      windTowardN: 1,
+-    };
+-
++    const ctx: InfluenceContext = { grid, env: this.localEnv, tick: this.tick, windTowardE: 0, windTowardN: 1 };
+     if (this.burning.length === 0) {
+       this.sampleGridCenter(this.env);
+       this.lastIgnited = 0;
+       return this.stats();
+     }
+ 
++    this.frontier.length = 0;
++    for (const source of this.burning) this.frontier.push(source);
++    this.emberFrontier.length = 0;
++    for (const source of this.frontier) this.emberFrontier.push(source);
++    this.emberFrontier.sort(NUMERIC_ASCENDING);
++    this.localProposal.fill(0);
++    this.emberProposal.fill(0);
++    this.emberSourceProposal.fill(-1);
++    this.localSourceProposal.fill(-1);
++    this.proposalTargets.length = 0;
+     let representativeRisk = -1;
+-    const ignited: number[] = [];
+-    for (const from of this.burning) {
++    let representativeSource = -1;
++    const spottingActive = this.spottingEnabled && this.spottingStatus === 'ready';
++
++    // Preserve the established active-front sampling sequence for local spread.
++    // Cache every source once so the deterministic ember phase can use its
++    // sorted frozen frontier without a second environment-field read.
++    for (const from of this.frontier) {
+       const row = grid.rowOf(from);
+       const col = grid.colOf(from);
+-      const lat = grid.bbox.north - ((row + 0.5) / grid.rows) * (grid.bbox.north - grid.bbox.south);
+-      const lng = grid.bbox.west + ((col + 0.5) / grid.cols) * (grid.bbox.east - grid.bbox.west);
++      const lat = grid.bbox.north - ((row + .5) / grid.rows) * (grid.bbox.north - grid.bbox.south);
++      const lng = grid.bbox.west + ((col + .5) / grid.cols) * (grid.bbox.east - grid.bbox.west);
+       field.sampleInto(lat, lng, this.localEnv);
+       this.prepareSourceWind(ctx);
++      this.sourceWindSpeed[from] = this.localEnv.windSpeedMps;
++      this.sourceWindFrom[from] = this.localEnv.windFromDeg;
++      this.sourceHumidity[from] = this.localEnv.relHumidityPct;
++      this.sourceAirTemp[from] = this.localEnv.airTempC;
++      this.sourceWindTowardE[from] = ctx.windTowardE;
++      this.sourceWindTowardN[from] = ctx.windTowardN;
+       const sourceRisk = computeRiskScore(this.localEnv);
+-      if (sourceRisk > representativeRisk) {
++      if (sourceRisk > representativeRisk || (sourceRisk === representativeRisk && (representativeSource < 0 || from < representativeSource))) {
+         representativeRisk = sourceRisk;
++        representativeSource = from;
+         this.copyEnvironment(this.localEnv, this.env);
+         this.representativeSample = 'active-front';
+       }
+-      for (let d = 0; d < 8; d++) {
+-        const dir = dirs[d];
++
++      // Phase 1: all ordinary eight-neighbor proposals from the tick-start state.
++      for (let d = 0; d < dirs.length; d++) {
++        const dir = dirs[d]!;
+         const nr = row + dir.dr;
+         const nc = col + dir.dc;
+         if (!grid.inBounds(nr, nc)) continue;
+         const to = nr * grid.cols + nc;
+-        if (state[to] !== CellState.Fuel) continue;
+-        if (FUEL_BURNABLE[fuel[to]] === 0) continue;
+-
+-        // Rothermel ROS is evaluated exactly once for this receiving fuel bed.
+-        // Custom extension factors may still gate probability (for example a
+-        // road firebreak), but fuel, moisture, wind, and slope have one path.
++        if (state[to] !== CellState.Fuel || FUEL_BURNABLE[fuel[to]] === 0) continue;
+         const rosEff = rothermelSpreadRateMPerMin(
+           fuel[to],
+           grid.deadFuelMoisture1hPct[to] as DeadFuelMoisturePct,
+           grid.deadFuelMoisture10hPct[to] as DeadFuelMoisturePct,
+           grid.deadFuelMoisture100hPct[to] as DeadFuelMoisturePct,
+           midflameWindSpeedMps(fuel[to], this.localEnv.windSpeedMps),
+-          ctx.windTowardE,
+-          ctx.windTowardN,
+-          this.slopeGrade[from],
+-          this.slopeTowardE[from],
+-          this.slopeTowardN[from],
+-          dir.ue,
+-          dir.un,
++          ctx.windTowardE, ctx.windTowardN, this.slopeGrade[from], this.slopeTowardE[from], this.slopeTowardN[from], dir.ue, dir.un,
+         );
+-        if (rosEff <= 0) continue;
+-        let p =
+-          (tuning.spreadScale * tuning.minutesPerTick * rosEff * this.registry.combined(ctx, from, to, dir)) /
+-          (dir.distM * CA_GEOMETRY_FACTOR);
+-        if (p > tuning.maxSpreadProb) p = tuning.maxSpreadProb;
++        if (!(rosEff > 0)) continue;
++        let probability = (tuning.spreadScale * tuning.minutesPerTick * rosEff * this.registry.combined(ctx, from, to, dir)) / (dir.distM * CA_GEOMETRY_FACTOR);
++        if (probability > tuning.maxSpreadProb) probability = tuning.maxSpreadProb;
++        // Disabled/unavailable spotting must remain byte-for-byte on the pre-T6
++        // sequential local stream. Active spotting uses addressed values so its
++        // frozen two-phase result is independent of frontier/neighbor ordering.
++        const localRandom = spottingActive
++          ? mulberry32At(deriveSeed(deriveSeed(grid.seed, this.tick + 1), (from * grid.size + to) >>> 0))
++          : this.rng();
++        if (localRandom < probability) {
++          if (this.localProposal[to] === 0 && this.emberProposal[to] === 0) this.proposalTargets.push(to);
++          this.localProposal[to] = 1;
++          if (this.localSourceProposal[to] < 0 || from < this.localSourceProposal[to]) this.localSourceProposal[to] = from;
++        }
++      }
++    }
+ 
+-        if (this.rng() < p) {
+-          state[to] = CellState.Burning;
+-          burnTimer[to] = this.burnTicksByCode[fuel[to]];
+-          ignitionTick[to] = this.tick;
+-          ignited.push(to);
++    // Phase 2: research-only nonlocal candidates. A sorted, frozen source
++    // order and source-addressed ember stream make this independent of local
++    // traversal while using the exact local sample captured above.
++    if (spottingActive) for (const from of this.emberFrontier) {
++      const row = grid.rowOf(from);
++      const col = grid.colOf(from);
++      this.localEnv.windSpeedMps = this.sourceWindSpeed[from]!;
++      this.localEnv.windFromDeg = this.sourceWindFrom[from]!;
++      this.localEnv.relHumidityPct = this.sourceHumidity[from]!;
++      this.localEnv.airTempC = this.sourceAirTemp[from]!;
++      ctx.windTowardE = this.sourceWindTowardE[from]!;
++      ctx.windTowardN = this.sourceWindTowardN[from]!;
++      if (!isDouglasFirEligibleEvt(grid.evt[from])) {
++        this.emberEvents.push(this.tick, from, -1, 0, 0, this.localEnv.windSpeedMps, grid.evt[from]!, EmberCalibrationProvenanceCode.Uncalibrated, EmberEventOutcome.Rejected, EmberDiagnosticReasonCode.UncalibratedSource);
++        continue;
++      }
++      const windMps = this.localEnv.windSpeedMps;
++      if (!(windMps > .01) || !Number.isFinite(windMps)) {
++        this.emberEvents.push(this.tick, from, -1, 0, 0, windMps, grid.evt[from]!, EmberCalibrationProvenanceCode.GroupLevelEligibility, EmberEventOutcome.Rejected, EmberDiagnosticReasonCode.NoUsableWind);
++        continue;
++      }
++      const sourceResult = rothermelResult(
++        fuel[from],
++        grid.deadFuelMoisture1hPct[from] as DeadFuelMoisturePct,
++        grid.deadFuelMoisture10hPct[from] as DeadFuelMoisturePct,
++        grid.deadFuelMoisture100hPct[from] as DeadFuelMoisturePct,
++        midflameWindSpeedMps(fuel[from], windMps),
++        ctx.windTowardE, ctx.windTowardN, this.slopeGrade[from], this.slopeTowardE[from], this.slopeTowardN[from], ctx.windTowardE, ctx.windTowardN,
++      );
++      const intensity = sourceResult.byramFirelineIntensityMWPerM;
++      if (!(intensity > 0) || !Number.isFinite(intensity)) {
++        this.emberEvents.push(this.tick, from, -1, 0, intensity, windMps, grid.evt[from]!, EmberCalibrationProvenanceCode.GroupLevelEligibility, EmberEventOutcome.Rejected, EmberDiagnosticReasonCode.InvalidIntensity);
++        continue;
++      }
++      const albiniApproximation = approximateAlbiniSurfaceFuelModelForFbfm40(fuel[from]);
++      if (!albiniApproximation) {
++        this.emberEvents.push(this.tick, from, -1, 0, intensity, windMps, grid.evt[from]!, EmberCalibrationProvenanceCode.GroupLevelEligibility, EmberEventOutcome.Rejected, EmberDiagnosticReasonCode.AlbiniOutsideDomain);
++        continue;
++      }
++      const dmaxM = albiniMaximumDistanceM(intensity, windMps, albiniApproximation.model);
++      if (!(dmaxM > 0) || !Number.isFinite(dmaxM)) {
++        this.emberEvents.push(this.tick, from, -1, 0, intensity, windMps, grid.evt[from]!, EmberCalibrationProvenanceCode.GroupLevelEligibility, EmberEventOutcome.Rejected, EmberDiagnosticReasonCode.InvalidAlbiniDistance, albiniApproximation.modelCode);
++        continue;
++      }
++      const parameters = randomFrontParameters(intensity, windMps);
++      if (!parameters) {
++        this.emberEvents.push(this.tick, from, -1, 0, intensity, windMps, grid.evt[from]!, EmberCalibrationProvenanceCode.GroupLevelEligibility, EmberEventOutcome.Rejected, EmberDiagnosticReasonCode.InvalidRandomFrontParameters, albiniApproximation.modelCode);
++        continue;
++      }
++      const emberRng = mulberry32(deriveSeed(deriveSeed(grid.seed, 0x454d4245), ((this.tick + 1) * grid.size + from) >>> 0));
++      const count = samplePoisson(expectedEmberCandidates(intensity, grid.cellSizeM, tuning.minutesPerTick * 60), emberRng);
++      for (let candidate = 0; candidate < count; candidate++) {
++        const distanceM = sampleConditionalRandomFrontDistanceM(parameters, dmaxM, emberRng);
++        if (distanceM === null) {
++          this.emberEvents.push(this.tick, from, -1, 0, intensity, windMps, grid.evt[from]!, EmberCalibrationProvenanceCode.GroupLevelEligibility, EmberEventOutcome.Rejected, EmberDiagnosticReasonCode.InvalidRandomFrontParameters, albiniApproximation.modelCode);
++          continue;
++        }
++        const landingRow = row - Math.round((distanceM * ctx.windTowardN) / grid.cellSizeM);
++        const landingCol = col + Math.round((distanceM * ctx.windTowardE) / grid.cellSizeM);
++        if (!grid.inBounds(landingRow, landingCol)) {
++          this.emberEvents.push(this.tick, from, -1, distanceM, intensity, windMps, grid.evt[from]!, EmberCalibrationProvenanceCode.GroupLevelEligibility, EmberEventOutcome.Rejected, EmberDiagnosticReasonCode.OutsideGrid, albiniApproximation.modelCode);
++          continue;
++        }
++        const to = grid.idx(landingRow, landingCol);
++        if (state[to] !== CellState.Fuel || FUEL_BURNABLE[fuel[to]] === 0) {
++          this.emberEvents.push(this.tick, from, to, distanceM, intensity, windMps, grid.evt[from]!, EmberCalibrationProvenanceCode.GroupLevelEligibility, EmberEventOutcome.Rejected, EmberDiagnosticReasonCode.UnreceptiveTarget, albiniApproximation.modelCode);
++          continue;
+         }
++        const landingGate = this.registry.combinedLanding(ctx, from, to);
++        if (!(landingGate > 0) || emberRng() >= Math.min(1, landingGate)) {
++          this.emberEvents.push(this.tick, from, to, distanceM, intensity, windMps, grid.evt[from]!, EmberCalibrationProvenanceCode.GroupLevelEligibility, EmberEventOutcome.Rejected, EmberDiagnosticReasonCode.LandingGateRejected, albiniApproximation.modelCode);
++          continue;
++        }
++        if (this.localProposal[to] === 0 && this.emberProposal[to] === 0) this.proposalTargets.push(to);
++        this.emberProposal[to] = 1;
++        if (this.emberSourceProposal[to] < 0 || from < this.emberSourceProposal[to]) this.emberSourceProposal[to] = from;
++        this.emberEvents.push(this.tick, from, to, distanceM, intensity, windMps, grid.evt[from]!, EmberCalibrationProvenanceCode.GroupLevelEligibility, EmberEventOutcome.Ignited, EmberDiagnosticReasonCode.Ignited, albiniApproximation.modelCode);
+       }
+     }
+ 
+-    // Burn down; retire exhausted cells.
+-    const survivors: number[] = [];
+-    for (const i of this.burning) {
+-      if (--burnTimer[i] <= 0) {
+-        state[i] = CellState.Burned;
++    this.proposalTargets.sort(NUMERIC_ASCENDING);
++    this.nextBurning.length = 0;
++    for (const source of this.frontier) {
++      if (--burnTimer[source] <= 0) {
++        state[source] = CellState.Burned;
+         this.burnedCount++;
+-      } else {
+-        survivors.push(i);
+-      }
++      } else this.nextBurning.push(source);
+     }
+-    for (const i of ignited) survivors.push(i);
+-    this.burning = survivors;
+-    this.lastIgnited = ignited.length;
++    for (const to of this.proposalTargets) {
++      if (state[to] !== CellState.Fuel) continue;
++      state[to] = CellState.Burning;
++      burnTimer[to] = this.burnTicksByCode[fuel[to]];
++      ignitionTick[to] = this.tick;
++      grid.ignitionAttribution[to] = this.localProposal[to] | (this.emberProposal[to] << 1);
++      grid.emberSourceCell[to] = this.emberProposal[to] ? this.emberSourceProposal[to] : -1;
++      grid.localSourceCell[to] = this.localProposal[to] ? this.localSourceProposal[to] : -1;
++      this.nextBurning.push(to);
++    }
++    this.burning = this.nextBurning;
++    this.lastIgnited = this.proposalTargets.length;
+     this.tick++;
+     if (this.burning.length === 0) this.sampleGridCenter(this.env);
+-
+     const stats = this.stats();
+     this.emit(stats);
+     return stats;
+@@ -297,6 +493,10 @@ export class SimulationEngine {
+     state.fill(CellState.Fuel);
+     burnTimer.fill(0);
+     ignitionTick.fill(-1);
++    this.grid.ignitionAttribution.fill(0);
++    this.grid.emberSourceCell.fill(-1);
++    this.grid.localSourceCell.fill(-1);
++    this.emberEvents.clear();
+     this.burning = [];
+     this.burnedCount = 0;
+     this.lastIgnited = 0;
+diff --git a/src/engine/factors.ts b/src/engine/factors.ts
+index 6202be9..e64d962 100644
+--- a/src/engine/factors.ts
++++ b/src/engine/factors.ts
+@@ -67,6 +67,13 @@ export interface SpreadFactor {
+   prepare?(ctx: { grid: SimGrid; env: EnvironmentState }): void | Promise<void>;
+   /** Multiplier ≥ 0 on the ignition probability of `toIdx` from `fromIdx`. */
+   influence(ctx: InfluenceContext, fromIdx: number, toIdx: number, dir: DirEntry): number;
++  /**
++   * Optional target-cell gate for nonlocal ember landings. It deliberately has
++   * no neighbor direction: trajectories may overfly any intervening terrain.
++   * A road/suppression factor that should apply at the landing cell implements
++   * this alongside its local `influence` contract.
++   */
++  landingInfluence?(ctx: InfluenceContext, sourceIdx: number, landingIdx: number): number;
+ }
+ 
+ export interface FactorSlot {
+@@ -123,4 +130,16 @@ export class FactorRegistry {
+     }
+     return m;
+   }
++
++  /** Combined target-cell multiplier for nonlocal landings. Hot path, no direction fiction. */
++  combinedLanding(ctx: InfluenceContext, sourceIdx: number, landingIdx: number): number {
++    let m = 1;
++    for (const s of this.slots) {
++      if (!s.enabled || s.weight === 0 || !s.factor.landingInfluence) continue;
++      const v = s.factor.landingInfluence(ctx, sourceIdx, landingIdx);
++      m *= s.weight === 1 ? v : Math.pow(v, s.weight);
++      if (m === 0) return 0;
++    }
++    return m;
++  }
+ }
+diff --git a/src/engine/grid.ts b/src/engine/grid.ts
+index ffee5df..910b481 100644
+--- a/src/engine/grid.ts
++++ b/src/engine/grid.ts
+@@ -46,6 +46,14 @@ export class SimGrid {
+   readonly fuel: Uint8Array;
+   /** Elevation in meters. */
+   readonly elevation: Float32Array;
++  /** LF2024 EVT thematic code; -9999 means unavailable/nodata. */
++  readonly evt: Int16Array;
++  /** Last ignition mechanism: 0 none, 1 local, 2 ember, 3 both. */
++  readonly ignitionAttribution: Uint8Array;
++  /** Source cell for the last ember ignition; -1 when none. */
++  readonly emberSourceCell: Int32Array;
++  /** Source cell for the last local ignition; -1 when none. */
++  readonly localSourceCell: Int32Array;
+   /** Dead-fuel moisture, percent of oven-dry mass, by time-lag class. */
+   readonly deadFuelMoisture1hPct: Float32Array;
+   readonly deadFuelMoisture10hPct: Float32Array;
+@@ -74,6 +82,10 @@ export class SimGrid {
+     this.deadFuelMoisture100hPct = new Float32Array(this.size);
+     this.burnTimer = new Uint16Array(this.size);
+     this.ignitionTick = new Int32Array(this.size).fill(-1);
++    this.evt = new Int16Array(this.size).fill(-9999);
++    this.ignitionAttribution = new Uint8Array(this.size);
++    this.emberSourceCell = new Int32Array(this.size).fill(-1);
++    this.localSourceCell = new Int32Array(this.size).fill(-1);
+ 
+     const dirs: DirEntry[] = [];
+     for (let dr = -1; dr <= 1; dr++) {
+diff --git a/src/engine/rng.ts b/src/engine/rng.ts
+index 4e1666a..b402572 100644
+--- a/src/engine/rng.ts
++++ b/src/engine/rng.ts
+@@ -16,6 +16,13 @@ export function mulberry32(seed: number): Rng {
+     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+   };
+ }
++/** One deterministic Mulberry output addressed by a seed, without allocating a stream closure. */
++export function mulberry32At(seed: number): number {
++  let a = ((seed >>> 0) + 0x6d2b79f5) | 0;
++  let t = Math.imul(a ^ (a >>> 15), 1 | a);
++  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
++  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
++}
+ 
+ /** Derive an independent stream from a seed (e.g. terrain vs. simulation). */
+ export function deriveSeed(seed: number, streamId: number): number {
+diff --git a/src/engine/rothermel.ts b/src/engine/rothermel.ts
+index 32ae3e4..4f89fcd 100644
+--- a/src/engine/rothermel.ts
++++ b/src/engine/rothermel.ts
+@@ -269,9 +269,12 @@ function fuelMoistureDamping(fuelMoistureFraction: number, extinctionFraction: n
+   return ratio >= 1 ? 0 : 1 - 2.59*ratio + 5.11*ratio*ratio - 3.52*ratio*ratio*ratio;
+ }
+ 
++
+ /**
+- * Allocation-free directional surface ROS. Direction vectors use east/north
+- * components; `slopeGrade` is rise/run and points upslope.
++ * Scalar-only directional surface ROS for the per-neighbor spread hot path.
++ * Direction vectors use east/north components; `slopeGrade` is rise/run and
++ * points upslope. This function deliberately does not construct a result
++ * object: local spread needs only a number.
+  */
+ export function rothermelSpreadRateMPerMin(
+   fuelCode: number,
+@@ -327,12 +330,77 @@ export function rothermelSpreadRateMPerMin(
+     phiMagnitude = limitedPhi;
+   }
+   const maxRosFtMin = baseRosFtMin*(1+phiMagnitude);
+-  if (phiMagnitude <= EPSILON) return maxRosFtMin*FT_TO_M;
++  if (phiMagnitude <= EPSILON) return maxRosFtMin * FT_TO_M;
+   const maxE = phiE/phiMagnitude;
+   const maxN = phiN/phiMagnitude;
+   const cosOffset = Math.max(-1, Math.min(1, maxE*spreadTowardE + maxN*spreadTowardN));
+   const effectiveWindMph = effectiveWindFtMin*FT_PER_MIN_TO_MPH;
+   const lengthToWidth = 1 + .25*effectiveWindMph;
+   const eccentricity = Math.sqrt(lengthToWidth*lengthToWidth-1)/lengthToWidth;
+-  return maxRosFtMin*((1-eccentricity)/(1-eccentricity*cosOffset))*FT_TO_M;
++  return maxRosFtMin*((1-eccentricity)/(1-eccentricity*cosOffset)) * FT_TO_M;
++}
++
++/**
++ * Result of one directional Rothermel evaluation for once-per-source
++ * spotting. `byramFirelineIntensityMWPerM` is Byram's $I = H w R$: heat
++ * released per unit area (Btu ft⁻²) multiplied by directional ROS (ft min⁻¹),
++ * converted once with 1 Btu = 1.055056 kJ and 1 ft = 0.3048 m.
++ */
++export interface RothermelResult {
++  readonly spreadRateMPerMin: number;
++  readonly byramFirelineIntensityMWPerM: number;
++}
++
++const BTU_PER_FT_MIN_TO_MW_PER_M = 1.055056 / (60 * FT_TO_M) / 1000;
++
++/** Computes Byram's consumed-fuel heat term without creating an intermediate object. */
++function byramHeatPerAreaBtuFt2(
++  fuelCode: number,
++  deadFuelMoisture1hPct: DeadFuelMoisturePct,
++  deadFuelMoisture10hPct: DeadFuelMoisturePct,
++  deadFuelMoisture100hPct: DeadFuelMoisturePct,
++): number {
++  const m = PREPARED[fuelCode];
++  if (!m) return 0;
++  const m1 = deadFuelMoisture1hPct * .01;
++  const m10 = deadFuelMoisture10hPct * .01;
++  const m100 = deadFuelMoisture100hPct * .01;
++  const deadWeighted = m.f1h*m1 + m.f10h*m10 + m.f100h*m100 + m.fDeadHerb*m1;
++  const deadEta = fuelMoistureDamping(deadWeighted, m.deadExtinction);
++  const deadMoistureFactor = m1*m.deadLoading1h + m10*m.deadLoading10h + m100*m.deadLoading100h;
++  const liveExtinction = m.deadLoadingFactor > EPSILON && m.liveLoadingFactor > EPSILON
++    ? Math.max(m.deadExtinction, 2.9*(m.deadLoadingFactor/m.liveLoadingFactor)*(1-(deadMoistureFactor/m.deadLoadingFactor)/m.deadExtinction)-.226)
++    : m.deadExtinction;
++  const liveWeighted = m.fLiveHerb*LIVE_HERB_MOISTURE + m.fLiveWoody*LIVE_WOODY_MOISTURE;
++  const liveEta = fuelMoistureDamping(liveWeighted, liveExtinction);
++  return Math.max(0, m.heatBtuPerLb * (m.deadNetLoad * deadEta + m.liveNetLoad * liveEta));
++}
++
++/** Typed Byram result for the once-per-source spotting phase. */
++export function rothermelResult(
++  fuelCode: number,
++  deadFuelMoisture1hPct: DeadFuelMoisturePct,
++  deadFuelMoisture10hPct: DeadFuelMoisturePct,
++  deadFuelMoisture100hPct: DeadFuelMoisturePct,
++  midflameWindSpeedMps: number,
++  windTowardE: number,
++  windTowardN: number,
++  slopeGrade: number,
++  slopeTowardE: number,
++  slopeTowardN: number,
++  spreadTowardE: number,
++  spreadTowardN: number,
++): RothermelResult {
++  const spreadRateMPerMin = rothermelSpreadRateMPerMin(
++    fuelCode, deadFuelMoisture1hPct, deadFuelMoisture10hPct, deadFuelMoisture100hPct,
++    midflameWindSpeedMps, windTowardE, windTowardN, slopeGrade, slopeTowardE, slopeTowardN,
++    spreadTowardE, spreadTowardN,
++  );
++  const heatPerAreaBtuFt2 = byramHeatPerAreaBtuFt2(
++    fuelCode, deadFuelMoisture1hPct, deadFuelMoisture10hPct, deadFuelMoisture100hPct,
++  );
++  return {
++    spreadRateMPerMin,
++    byramFirelineIntensityMWPerM: Math.max(0, heatPerAreaBtuFt2 * (spreadRateMPerMin / FT_TO_M) * BTU_PER_FT_MIN_TO_MW_PER_M),
++  };
+ }
+diff --git a/src/engine/spotting.ts b/src/engine/spotting.ts
+new file mode 100644
+index 0000000..6293ec4
+--- /dev/null
++++ b/src/engine/spotting.ts
+@@ -0,0 +1,226 @@
++import type { Rng } from './rng';
++
++/**
++ * Research-only ember transport constants and equations.
++ *
++ * Emission: Wickramasinghe, Khan & Moinuddin (2022), Fire 5(1),
++ * doi:10.3390/fire5010006, Douglas-fir single-tree mean 3.22 pieces MW⁻¹ s⁻¹.
++ * Transport: Trucchia et al. (2019), RandomFront 2.3, doi:10.5194/gmd-12-69-2019,
++ * Eqs. (5)–(12). Firebrands measured by Manzello, Maranghides & Mell (2007),
++ * doi:10.1071/WF06079, have 4 mm mean diameter. RandomFront's spherical 2 mm
++ * radius is therefore a research proxy for predominantly cylindrical brands.
++ */
++export const SPHERICAL_PROXY_DISCLOSURE = 'RESEARCH-ONLY · SPHERICAL-PROXY' as const;
++export const GROUP_ELIGIBILITY_DISCLOSURE = 'GROUP-LEVEL ELIGIBILITY' as const;
++/**
++ * Application-policy disclosure for the deliberately approximate FBFM40
++ * selection below. Albini (1983) and Scott & Burgan (2005) do not publish a
++ * direct FBFM40-to-Albini crosswalk. This research-only approximation MUST NOT
++ * be interpreted or used as an operational spotting prediction.
++ */
++export const FBFM40_ALBINI_APPROXIMATION_DISCLOSURE = 'FBFM40→ALBINI APPROXIMATION · NOT AN OPERATIONAL SPOTTING PREDICTION' as const;
++export const DOUGLAS_FIR_EMISSION_PIECES_PER_MW_S = 3.22;
++export const RANDOM_FRONT = Object.freeze({
++  rhoAirKgM3: 1.2, rhoFuelKgM3: 542, dragCoefficient: 0.45, percentileZ: 0.45,
++  gravityMps2: 9.8, heatCombustionMJkg: 18.620, radiusM: 0.002,
++});
++
++export type EmberDiagnosticReason =
++  | 'emitted' | 'uncalibrated-source' | 'invalid-intensity' | 'no-usable-wind'
++  | 'invalid-albini-distance' | 'albini-outside-domain' | 'invalid-randomfront-parameters'
++  | 'outside-grid' | 'unreceptive-target' | 'landing-gate-rejected' | 'ignited';
++
++/** Immutable decode table; `EmberEventRing.push` receives a numeric code, not strings/arrays. */
++export const EMBER_DIAGNOSTIC_REASONS = Object.freeze([
++  'emitted', 'uncalibrated-source', 'invalid-intensity', 'no-usable-wind',
++  'invalid-albini-distance', 'albini-outside-domain', 'invalid-randomfront-parameters',
++  'outside-grid', 'unreceptive-target', 'landing-gate-rejected', 'ignited',
++] as const satisfies readonly EmberDiagnosticReason[]);
++export const EmberDiagnosticReasonCode = Object.freeze({
++  Emitted: 0, UncalibratedSource: 1, InvalidIntensity: 2, NoUsableWind: 3,
++  InvalidAlbiniDistance: 4, AlbiniOutsideDomain: 5, InvalidRandomFrontParameters: 6,
++  OutsideGrid: 7, UnreceptiveTarget: 8, LandingGateRejected: 9, Ignited: 10,
++} as const);
++export type EmberDiagnosticReasonCode = (typeof EmberDiagnosticReasonCode)[keyof typeof EmberDiagnosticReasonCode];
++
++export const EMBER_CALIBRATION_PROVENANCE = Object.freeze([
++  'UNCALIBRATED', 'GROUP-LEVEL ELIGIBILITY',
++] as const);
++export const EmberCalibrationProvenanceCode = Object.freeze({ Uncalibrated: 0, GroupLevelEligibility: 1 } as const);
++export type EmberCalibrationProvenanceCode = (typeof EmberCalibrationProvenanceCode)[keyof typeof EmberCalibrationProvenanceCode];
++
++export interface RandomFrontParameters { readonly muM: number; readonly sigma: number; readonly loftableRadiusM: number; readonly loftHeightM: number; }
++
++/**
++ * Deterministic Poisson sampler. λ < 30 uses Knuth's product method; λ ≥ 30
++ * uses Hörmann's PTRS transformed rejection algorithm (1993), evaluated in
++ * log-space with Lanczos log Γ. Both are exact acceptance-rejection samplers,
++ * allocation-free, and deliberately have no arbitrary count cap. Supported λ
++ * is every finite non-negative IEEE-754 value for which an integer result is
++ * representable; hostile/infinite inputs fail closed to zero at the caller.
++ */
++export function samplePoisson(lambda: number, rng: Rng): number {
++  if (!(lambda > 0) || !Number.isFinite(lambda)) return 0;
++  if (lambda < 30) {
++    const threshold = Math.exp(-lambda);
++    let product = 1;
++    let count = 0;
++    do { count++; product *= rng(); } while (product > threshold);
++    return count - 1;
++  }
++  const sqrtLambda = Math.sqrt(lambda);
++  const b = 0.931 + 2.53 * sqrtLambda;
++  const a = -0.059 + 0.02483 * b;
++  const inverseAlpha = 1.1239 + 1.1328 / (b - 3.4);
++  const vr = 0.9277 - 3.6224 / (b - 2);
++  const logLambda = Math.log(lambda);
++  for (;;) {
++    const u = rng() - .5;
++    const v = rng();
++    const absU = .5 - Math.abs(u);
++    const count = Math.floor((2 * a / absU + b) * u + lambda + .43);
++    if (absU >= .07 && v <= vr) return count;
++    if (count < 0 || (absU < .013 && v > absU)) continue;
++    const lhs = Math.log(v * inverseAlpha / (a / (absU * absU) + b));
++    const rhs = -lambda + count * logLambda - logGamma(count + 1);
++    if (lhs <= rhs) return count;
++  }
++}
++
++/** Lanczos approximation of log Γ(x), valid for positive x without tables/allocations. */
++function logGamma(x: number): number {
++  const z = x - 1;
++  const p = 0.99999999999980993 + 676.5203681218851 / (z + 1) - 1259.1392167224028 / (z + 2)
++    + 771.32342877765313 / (z + 3) - 176.61502916214059 / (z + 4) + 12.507343278686905 / (z + 5)
++    - .13857109526572012 / (z + 6) + 9.9843695780195716e-6 / (z + 7) + 1.5056327351493116e-7 / (z + 8);
++  const t = z + 7.5;
++  return .9189385332046727 + (z + .5) * Math.log(t) - t + Math.log(p);
++}
++
++export function expectedEmberCandidates(intensityMWPerM: number, activeFrontLengthM: number, tickSeconds: number): number {
++  const lambda = DOUGLAS_FIR_EMISSION_PIECES_PER_MW_S * intensityMWPerM * activeFrontLengthM * tickSeconds;
++  return Number.isFinite(lambda) && lambda > 0 ? lambda : 0;
++}
++
++/** Albini Table-4 model names; any FBFM40 selection is an explicit application approximation, never a direct source crosswalk. */
++export type AlbiniSurfaceFuelModel = 'short-grass' | 'grassy-understory' | 'tall-grass' | 'hardwood-litter' | 'mature-chaparral' | 'young-chaparral' | 'dormant-brush' | 'southern-rough' | 'overgrown-slash' | 'light-conifer-slash' | 'medium-conifer-slash' | 'heavy-conifer-slash';
++export const EmberAlbiniModelCode = Object.freeze({
++  None: 0,
++  ShortGrass: 1,
++  GrassyUnderstory: 2,
++  MatureChaparral: 3,
++  MediumConiferSlash: 4,
++} as const);
++export type EmberAlbiniModelCode = (typeof EmberAlbiniModelCode)[keyof typeof EmberAlbiniModelCode];
++const EMBER_ALBINI_MODELS: readonly (AlbiniSurfaceFuelModel | null)[] = Object.freeze([
++  null, 'short-grass', 'grassy-understory', 'mature-chaparral', 'medium-conifer-slash',
++]);
++export interface Fbfm40AlbiniApproximation {
++  readonly model: AlbiniSurfaceFuelModel;
++  readonly modelCode: EmberAlbiniModelCode;
++  readonly disclosure: typeof FBFM40_ALBINI_APPROXIMATION_DISCLOSURE;
++}
++/**
++ * Deliberate application approximation, not a cited FBFM40-to-Albini crosswalk.
++ * It preserves the original class selection solely for research-only transport;
++ * callers MUST surface `disclosure` and MUST NOT use it operationally.
++ */
++export function approximateAlbiniSurfaceFuelModelForFbfm40(fuelCode: number): Fbfm40AlbiniApproximation | null {
++  if (fuelCode >= 101 && fuelCode <= 109) {
++    return { model: 'short-grass', modelCode: EmberAlbiniModelCode.ShortGrass, disclosure: FBFM40_ALBINI_APPROXIMATION_DISCLOSURE };
++  }
++  if (fuelCode >= 121 && fuelCode <= 124) {
++    return { model: 'grassy-understory', modelCode: EmberAlbiniModelCode.GrassyUnderstory, disclosure: FBFM40_ALBINI_APPROXIMATION_DISCLOSURE };
++  }
++  if (fuelCode === 145) {
++    return { model: 'mature-chaparral', modelCode: EmberAlbiniModelCode.MatureChaparral, disclosure: FBFM40_ALBINI_APPROXIMATION_DISCLOSURE };
++  }
++  if (fuelCode >= 201 && fuelCode <= 204) {
++    return { model: 'medium-conifer-slash', modelCode: EmberAlbiniModelCode.MediumConiferSlash, disclosure: FBFM40_ALBINI_APPROXIMATION_DISCLOSURE };
++  }
++  return null;
++}
++export interface AlbiniSurfaceFuelMetadata { readonly model: AlbiniSurfaceFuelModel; readonly coefficientASeconds: number; readonly exponentB: number; readonly source: string; }
++/** INT-RP-309 Table 4, E/I=A U^B, U at 10 m in m s⁻¹. */
++export const ALBINI_SURFACE_FUEL_METADATA: Readonly<Record<AlbiniSurfaceFuelModel, AlbiniSurfaceFuelMetadata>> = Object.freeze({
++  'short-grass': { model: 'short-grass', coefficientASeconds: 162, exponentB: -1.456, source: 'Albini (1983) INT-RP-309 Table 4, fuel model 1' },
++  'grassy-understory': { model: 'grassy-understory', coefficientASeconds: 166, exponentB: -1.282, source: 'Albini (1983) INT-RP-309 Table 4, fuel model 2' },
++  'tall-grass': { model: 'tall-grass', coefficientASeconds: 129, exponentB: -1.238, source: 'Albini (1983) INT-RP-309 Table 4, fuel model 3' },
++  'hardwood-litter': { model: 'hardwood-litter', coefficientASeconds: 154, exponentB: -1.151, source: 'Albini (1983) INT-RP-309 Table 4, fuel model 9' },
++  'mature-chaparral': { model: 'mature-chaparral', coefficientASeconds: 83.9, exponentB: -1.04, source: 'Albini (1983) INT-RP-309 Table 4, fuel model 4' },
++  'young-chaparral': { model: 'young-chaparral', coefficientASeconds: 94.4, exponentB: -.881, source: 'Albini (1983) INT-RP-309 Table 4, fuel model 5' },
++  'dormant-brush': { model: 'dormant-brush', coefficientASeconds: 74.1, exponentB: -.906, source: 'Albini (1983) INT-RP-309 Table 4, fuel model 6' },
++  'southern-rough': { model: 'southern-rough', coefficientASeconds: 75.1, exponentB: -.884, source: 'Albini (1983) INT-RP-309 Table 4, fuel model 7' },
++  'overgrown-slash': { model: 'overgrown-slash', coefficientASeconds: 66.1, exponentB: -.810, source: 'Albini (1983) INT-RP-309 Table 4, fuel model 10' },
++  'light-conifer-slash': { model: 'light-conifer-slash', coefficientASeconds: 63.6, exponentB: -.776, source: 'Albini (1983) INT-RP-309 Table 4, fuel model 11' },
++  'medium-conifer-slash': { model: 'medium-conifer-slash', coefficientASeconds: 69.6, exponentB: -.818, source: 'Albini (1983) INT-RP-309 Table 4, fuel model 12' },
++  'heavy-conifer-slash': { model: 'heavy-conifer-slash', coefficientASeconds: 69.6, exponentB: -.835, source: 'Albini (1983) INT-RP-309 Table 4, fuel model 13' },
++});
++/**
++ * Albini Eqs. (2)–(4), (7)–(8) and the cited Chase (1981) flat-terrain fall
++ * transport. Inputs are Byram intensity in MW m⁻¹ (converted to kW m⁻¹) and
++ * 10-m wind in m s⁻¹. Applies only to Table-4 no-timber surface models and
++ * 5–30 m s⁻¹, the winds tabulated by Albini; callers reject all other cases.
++ */
++export function albiniMaximumDistanceM(intensityMWPerM: number, tenMeterWindMps: number, model: AlbiniSurfaceFuelModel = 'short-grass'): number {
++  const metadata = ALBINI_SURFACE_FUEL_METADATA[model];
++  if (!metadata || !(intensityMWPerM > 0) || !(tenMeterWindMps >= 5 && tenMeterWindMps <= 30) || !Number.isFinite(intensityMWPerM) || !Number.isFinite(tenMeterWindMps)) return 0;
++  const thermalEnergyKJPerM = intensityMWPerM * 1000 * metadata.coefficientASeconds * Math.pow(tenMeterWindMps, metadata.exponentB);
++  const heightM = .173 * Math.sqrt(thermalEnergyKJPerM);
++  if (!(heightM > 0) || !Number.isFinite(heightM)) return 0;
++  const windAtHeight = tenMeterWindMps * Math.pow(heightM / 10, 1 / 7);
++  const loftDriftM = 2.78 * windAtHeight * Math.sqrt(heightM);
++  // Chase's flat-terrain relation uses the effective cover height selected in
++  // Albini's examples: short grass's 1.93 m cover gives 1.86, while the
++  // chaparral example's surface cover gives 2.17. Never borrow chaparral's
++  // coefficient for unrelated FBFM40 timber fuels.
++  const fallCoefficient = model === 'mature-chaparral' ? 2.17 : 1.86;
++  const windAt6KmH = tenMeterWindMps * Math.pow(.6, 1 / 7) * 3.6;
++  const fallDistanceM = fallCoefficient * windAt6KmH * Math.sqrt(heightM);
++  const distance = loftDriftM + fallDistanceM;
++  return Number.isFinite(distance) && distance > 0 ? distance : 0;
++}
++
++/** RandomFront 2.3 Eqs. (5)–(12), SI inputs (I in MW m⁻¹, Hc in MJ kg⁻¹). */
++export function randomFrontParameters(intensityMWPerM: number, windMps: number): RandomFrontParameters | null {
++  const c = RANDOM_FRONT;
++  if (!(intensityMWPerM > 0) || !(windMps > 0) || !Number.isFinite(intensityMWPerM) || !Number.isFinite(windMps)) return null;
++  const gasVelocity = 9.35 * Math.cbrt((intensityMWPerM * 1000) / (c.heatCombustionMJkg * 1000));
++  const loftableRadiusM = (c.rhoAirKgM3 * gasVelocity * gasVelocity) / (2 * c.dragCoefficient * c.rhoFuelKgM3 * c.gravityMps2);
++  if (!(loftableRadiusM >= c.radiusM) || !Number.isFinite(loftableRadiusM)) return null;
++  const loftHeightM = 1.46 * (c.rhoFuelKgM3 / c.rhoAirKgM3) * (Math.pow(loftableRadiusM, 2.5) / (c.dragCoefficient * Math.pow(c.radiusM, 1.5)));
++  const muM = loftHeightM * Math.sqrt((3 * c.rhoAirKgM3 * c.dragCoefficient) / (2 * c.rhoFuelKgM3));
++  const sigma = Math.log((windMps * windMps) / (c.radiusM * c.gravityMps2)) / (2 * c.percentileZ);
++  return muM > 0 && sigma > 0 && Number.isFinite(muM) && Number.isFinite(sigma) ? { muM, sigma, loftableRadiusM, loftHeightM } : null;
++}
++function normalCdf(x: number): number { const sign = x < 0 ? -1 : 1; const z = Math.abs(x) / Math.SQRT2; const t = 1 / (1 + .3275911 * z); const erf = 1 - (((((1.061405429*t - 1.453152027)*t + 1.421413741)*t - .284496736)*t + .254829592)*t) * Math.exp(-z*z); return .5 * (1 + sign * erf); }
++function inverseNormal(p: number): number { const a0=-39.6968302866538,a1=220.946098424521,a2=-275.928510446969,a3=138.357751867269,a4=-30.6647980661472,a5=2.50662827745924,b0=-54.4760987982241,b1=161.585836858041,b2=-155.698979859887,b3=66.8013118877197,b4=-13.2806815528857,c0=-.00778489400243029,c1=-.322396458041136,c2=-2.40075827716184,c3=-2.54973253934373,c4=4.37466414146497,c5=2.93816398269878,d0=.00778469570904146,d1=.32246712907004,d2=2.445134137143,d3=3.75440866190742; if (!(p>0&&p<1)) return p===0?-Infinity:p===1?Infinity:NaN; if(p<.02425){const q=Math.sqrt(-2*Math.log(p));return (((((c0*q+c1)*q+c2)*q+c3)*q+c4)*q+c5)/((((d0*q+d1)*q+d2)*q+d3)*q+1);} if(p>.97575){const q=Math.sqrt(-2*Math.log(1-p));return -(((((c0*q+c1)*q+c2)*q+c3)*q+c4)*q+c5)/((((d0*q+d1)*q+d2)*q+d3)*q+1);} const q=p-.5,r=q*q;return (((((a0*r+a1)*r+a2)*r+a3)*r+a4)*r+a5)*q/(((((b0*r+b1)*r+b2)*r+b3)*r+b4)*r+1); }
++/** Samples the conditional lognormal q(l | 0 ≤ l ≤ Dmax) by inverse CDF: no retries, no cap extrapolation. */
++export function sampleConditionalRandomFrontDistanceM(parameters: RandomFrontParameters, dmaxM: number, rng: Rng): number | null { if (!(dmaxM > 0) || !(parameters.muM > 0) || !(parameters.sigma > 0)) return null; const upper=normalCdf(Math.log(dmaxM/parameters.muM)/parameters.sigma); if (!(upper>0)||!Number.isFinite(upper)) return null; const p=Math.max(Number.MIN_VALUE,Math.min(1-Number.EPSILON,rng()*upper)); const distance=parameters.muM*Math.exp(parameters.sigma*inverseNormal(p)); return Number.isFinite(distance)&&distance>=0&&distance<=dmaxM?distance:null; }
++
++export interface EvtEligibility { readonly code: number; readonly officialClassName: string; readonly officialDescription: string; readonly sourceUrl: string; readonly citation: string; }
++/** Immutable, versioned transcription of the LF2024 EVT CONUS legend (released 2025-06). */
++export const LF2024_EVT_ELIGIBILITY_LEGEND_VERSION = 'LF2024 EVT CONUS 2025-06-27' as const;
++const LF2024_EVT_LEGEND_URL = 'https://www.landfire.gov/evt.php';
++export const DOUGLAS_FIR_EVT_ELIGIBILITY: readonly EvtEligibility[] = Object.freeze([
++  { code: 7018, officialClassName: 'East Cascades Mesic Montane Mixed-Conifer Forest and Woodland', officialDescription: 'Douglas-fir is a co-dominant with grand fir and white fir.', sourceUrl: LF2024_EVT_LEGEND_URL, citation: 'LANDFIRE LF2024 EVT CONUS legend, 2025-06-27.' },
++  { code: 7027, officialClassName: 'Mediterranean California Dry-Mesic Mixed Conifer Forest and Woodland', officialDescription: 'Douglas-fir is a co-dominant with ponderosa pine and lodgepole pine.', sourceUrl: LF2024_EVT_LEGEND_URL, citation: 'LANDFIRE LF2024 EVT CONUS legend, 2025-06-27.' },
++  { code: 7035, officialClassName: 'North Pacific Dry Douglas-fir-(Madrone) Forest and Woodland', officialDescription: 'Douglas-fir is the dominant tree.', sourceUrl: LF2024_EVT_LEGEND_URL, citation: 'LANDFIRE LF2024 EVT CONUS legend, 2025-06-27.' },
++  { code: 7037, officialClassName: 'North Pacific Maritime Dry-Mesic Douglas-fir-Western Hemlock Forest', officialDescription: 'Douglas-fir and western hemlock are co-dominant.', sourceUrl: LF2024_EVT_LEGEND_URL, citation: 'LANDFIRE LF2024 EVT CONUS legend, 2025-06-27.' },
++  { code: 7166, officialClassName: 'Middle Rocky Mountain Montane Douglas-fir Forest and Woodland', officialDescription: 'Douglas-fir is the dominant tree.', sourceUrl: LF2024_EVT_LEGEND_URL, citation: 'LANDFIRE LF2024 EVT CONUS legend, 2025-06-27.' },
++]);
++export function evtEligibility(code: number): EvtEligibility | null { for (const entry of DOUGLAS_FIR_EVT_ELIGIBILITY) if (entry.code === code) return entry; return null; }
++export function isDouglasFirEligibleEvt(code: number): boolean { return evtEligibility(code) !== null; }
++
++export const EMBER_EVENT_CAPACITY = 4096;
++export const EmberEventOutcome = { Rejected: 0, Ignited: 1 } as const;
++export type EmberAlbiniMapping = typeof FBFM40_ALBINI_APPROXIMATION_DISCLOSURE;
++export interface EmberEvent { readonly tick:number; readonly sourceCell:number; readonly landingCell:number; readonly distanceM:number; readonly intensityMWPerM:number; readonly windMps:number; readonly evtCode:number; readonly provenance: typeof EMBER_CALIBRATION_PROVENANCE[number]; readonly outcome:number; readonly reason: EmberDiagnosticReason; readonly transport: typeof SPHERICAL_PROXY_DISCLOSURE; readonly albiniModel: AlbiniSurfaceFuelModel | null; readonly albiniMapping: EmberAlbiniMapping; }
++/** Fixed typed storage. `push` performs no transient array or object allocation. */
++export class EmberEventRing {
++  readonly tick=new Int32Array(EMBER_EVENT_CAPACITY); readonly sourceCell=new Int32Array(EMBER_EVENT_CAPACITY); readonly landingCell=new Int32Array(EMBER_EVENT_CAPACITY); readonly distanceM=new Float32Array(EMBER_EVENT_CAPACITY); readonly intensityMWPerM=new Float32Array(EMBER_EVENT_CAPACITY); readonly windMps=new Float32Array(EMBER_EVENT_CAPACITY); readonly evtCode=new Int16Array(EMBER_EVENT_CAPACITY); readonly provenance=new Uint8Array(EMBER_EVENT_CAPACITY); readonly outcome=new Uint8Array(EMBER_EVENT_CAPACITY); readonly reason=new Uint8Array(EMBER_EVENT_CAPACITY); private cursor=0; private count=0;
++  readonly albiniModel=new Uint8Array(EMBER_EVENT_CAPACITY);
++  push(tick:number,sourceCell:number,landingCell:number,distanceM:number,intensityMWPerM:number,windMps:number,evtCode:number,provenance:EmberCalibrationProvenanceCode,outcome:number,reason:EmberDiagnosticReasonCode,albiniModel:EmberAlbiniModelCode=EmberAlbiniModelCode.None):void { const i=this.cursor; this.tick[i]=tick;this.sourceCell[i]=sourceCell;this.landingCell[i]=landingCell;this.distanceM[i]=distanceM;this.intensityMWPerM[i]=intensityMWPerM;this.windMps[i]=windMps;this.evtCode[i]=evtCode;this.provenance[i]=provenance;this.outcome[i]=outcome;this.reason[i]=reason;this.albiniModel[i]=albiniModel;this.cursor=(i+1)%EMBER_EVENT_CAPACITY;if(this.count<EMBER_EVENT_CAPACITY)this.count++; }
++  clear():void{this.cursor=0;this.count=0;} get size():number{return this.count;}
++  entries():readonly EmberEvent[]{const out:EmberEvent[]=[];const start=(this.cursor-this.count+EMBER_EVENT_CAPACITY)%EMBER_EVENT_CAPACITY;for(let n=0;n<this.count;n++){const i=(start+n)%EMBER_EVENT_CAPACITY;out.push({tick:this.tick[i],sourceCell:this.sourceCell[i],landingCell:this.landingCell[i],distanceM:this.distanceM[i],intensityMWPerM:this.intensityMWPerM[i],windMps:this.windMps[i],evtCode:this.evtCode[i],provenance:EMBER_CALIBRATION_PROVENANCE[this.provenance[i]]!,outcome:this.outcome[i],reason:EMBER_DIAGNOSTIC_REASONS[this.reason[i]]!,transport:SPHERICAL_PROXY_DISCLOSURE,albiniModel:EMBER_ALBINI_MODELS[this.albiniModel[i]] ?? null,albiniMapping:FBFM40_ALBINI_APPROXIMATION_DISCLOSURE});}return out;}
++}
+diff --git a/src/state/store.ts b/src/state/store.ts
+index b612423..5bffaa2 100644
+--- a/src/state/store.ts
++++ b/src/state/store.ts
+@@ -3,11 +3,13 @@ import { SimulationEngine } from '../engine/engine';
+ import { bboxFromCenter, gridConfigFromBBox } from '../engine/grid';
+ import { computeRisk, type RiskIndex } from '../engine/risk';
+ import { landfireFuel, type FuelDataStatus } from '../engine/data/landfire';
++import { landfireEvt, type EvtDataStatus } from '../engine/data/landfireEvt';
+ import { usgs3depElevation, type ElevationDataStatus } from '../engine/data/usgs3dep';
+ import { liveDeadFuelMoisture, type MoistureDataStatus } from '../engine/data/liveDeadFuelMoisture';
+ import { IndexedDbMoistureSnapshotStore, type MoistureLivePolicy, type MoistureManifest } from '../engine/data/moistureStorage';
+ import { fetchOpenMeteoField } from '../engine/data/openMeteo';
+ import type { SourceMode } from '../engine/data/providers';
++import { FBFM40_ALBINI_APPROXIMATION_DISCLOSURE, type EmberEvent } from '../engine/spotting';
+ import { ConstantEnvironmentField, DEFAULT_ENV, type BBox, type EnvironmentState, type GridConfig, type TickStats } from '../engine/types';
+ import { buildElevationColorScale, type ElevationColorScale } from '../ui/elevationLayer';
+ import type { MoistureClass } from '../ui/moistureLayer';
+@@ -60,6 +62,11 @@ export interface SimStore {
+   moistureData: MoistureDataStatus;
+   moistureLivePolicy: MoistureLivePolicy;
+   moistureSnapshots: readonly MoistureManifest[];
++  spottingEnabled: boolean;
++  spottingData: EvtDataStatus;
++  spottingTransportDisclosure: 'RESEARCH-ONLY · SPHERICAL-PROXY';
++  spottingAlbiniApproximationDisclosure: typeof FBFM40_ALBINI_APPROXIMATION_DISCLOSURE;
++  emberEvents: readonly EmberEvent[];
+   viewBbox: BBox | null;
+ 
+   play(): void;
+@@ -75,6 +82,7 @@ export interface SimStore {
+   setSpreadScale(scale: number): void;
+   setDisplayMode(mode: DisplayMode): void;
+   setMoistureClass(moistureClass: MoistureClass): void;
++  setSpottingEnabled(enabled: boolean): void;
+   refreshMoistureSnapshots(): Promise<void>;
+   replayMoistureSnapshot(id: string): void;
+   setMoistureLivePolicy(policy: MoistureLivePolicy): void;
+@@ -91,6 +99,7 @@ const DEFAULT_CONFIG = gridConfigFromBBox(bboxFromCenter(39.762, -121.605, 12_00
+ const INITIAL_FUEL: FuelDataStatus = { mode: 'loading', detail: 'Fetching LANDFIRE FBFM40…' };
+ const INITIAL_ELEVATION: ElevationDataStatus = { mode: 'loading', detail: 'Fetching mandatory USGS 3DEP Bare Earth elevation…' };
+ const INITIAL_MOISTURE: MoistureDataStatus = { mode: 'loading', detail: 'Fetching mandatory live dead-fuel moisture…', replay: false, snapshotId: null };
++const INITIAL_SPOTTING: EvtDataStatus = { mode: 'loading', detail: 'Fetching mandatory LF2024 EVT eligibility…', eligibleCells: 0, uncalibratedCells: 0 };
+ 
+ let unsubTick: (() => void) | null = null;
+ let timer: number | null = null;
+@@ -99,6 +108,7 @@ let storeCreated = false;
+ let fuelStatus: FuelDataStatus = INITIAL_FUEL;
+ let elevationStatus: ElevationDataStatus = INITIAL_ELEVATION;
+ let moistureStatus: MoistureDataStatus = INITIAL_MOISTURE;
++let spottingStatus: EvtDataStatus = INITIAL_SPOTTING;
+ const moistureStorage = new IndexedDbMoistureSnapshotStore();
+ let weatherToken = 0;
+ let moistureLivePolicy: MoistureLivePolicy = 'verified';
+@@ -143,6 +153,7 @@ function buildEngine(config: GridConfig, previous?: SimulationEngine, replayId?:
+   fuelStatus = INITIAL_FUEL;
+   elevationStatus = INITIAL_ELEVATION;
+   moistureStatus = { ...INITIAL_MOISTURE, replay: Boolean(replayId), snapshotId: replayId ?? null };
++  spottingStatus = INITIAL_SPOTTING;
+   const onFuelStatus = (status: FuelDataStatus) => {
+     if (token !== engineToken) return;
+     fuelStatus = status;
+@@ -161,6 +172,13 @@ function buildEngine(config: GridConfig, previous?: SimulationEngine, replayId?:
+     if (!storeCreated) return;
+     useSimStore.setState({ moistureData: status });
+   };
++  const onSpottingStatus = (status: EvtDataStatus) => {
++    if (token !== engineToken) return;
++    spottingStatus = status;
++    if (!storeCreated) return;
++    useSimStore.setState({ spottingData: status });
++  };
++  previous?.dispose();
+   return new SimulationEngine({
+     grid: config,
+     factors: [],
+@@ -168,12 +186,14 @@ function buildEngine(config: GridConfig, previous?: SimulationEngine, replayId?:
+       elevation: usgs3depElevation(onElevationStatus),
+       fuel: landfireFuel(onFuelStatus),
+       deadFuelMoisture: liveDeadFuelMoisture({ replayId, livePolicy: moistureLivePolicy, storage: moistureStorage, onStatus: onMoistureStatus }),
++      spottingEligibility: landfireEvt(onSpottingStatus),
+     },
+     environmentField: new ConstantEnvironmentField(previous ? { ...previous.env } : DEFAULT_ENV),
+     tuning: previous
+       ? { spreadScale: previous.tuning.spreadScale, maxSpreadProb: previous.tuning.maxSpreadProb }
+       : undefined,
+     factorOverrides: previous ? overrides : undefined,
++    spottingEnabled: previous?.spottingEnabled ?? false,
+   });
+ }
+ 
+@@ -196,6 +216,7 @@ function wireReady(target: SimulationEngine, token: number): void {
+         elevationScale,
+         moistureData: moistureStatus,
+         factors: factorViews(target, useSimStore.getState().environmentMode),
++        spottingData: spottingStatus,
+       });
+       void moistureStorage.list().then((moistureSnapshots) => {
+         if (token === engineToken && target === engine) useSimStore.setState({ moistureSnapshots });
+@@ -215,6 +236,7 @@ function wireReady(target: SimulationEngine, token: number): void {
+           ? { mode: 'error', detail: error instanceof Error ? error.message : String(error), replay: Boolean(moistureStatus.replay), snapshotId: moistureStatus.snapshotId }
+           : moistureStatus,
+         elevationScale: null,
++        spottingData: spottingStatus,
+       });
+       simEvents.emit('invalidate');
+     },
+@@ -260,6 +282,10 @@ export const useSimStore = create<SimStore>()((set, get) => {
+       engineDetail: 'Waiting for elevation, fuel, moisture, and factor preparation…',
+       elevationScale: null,
+       minutesPerTick: engine.tuning.minutesPerTick,
++      spottingEnabled: engine.spottingEnabled,
++      spottingData: spottingStatus,
++      spottingAlbiniApproximationDisclosure: engine.spottingAlbiniApproximationDisclosure,
++      emberEvents: engine.emberEvents.entries(),
+     });
+     // Replay preserves target geometry, so defer its sole full repaint until
+     // retained moisture has been reconstructed. Emitting grid here would upload
+@@ -293,6 +319,11 @@ export const useSimStore = create<SimStore>()((set, get) => {
+     moistureLivePolicy,
+     moistureSnapshots: [],
+     viewBbox: engine.grid.bbox,
++    spottingEnabled: engine.spottingEnabled,
++    spottingData: spottingStatus,
++    spottingTransportDisclosure: engine.spottingDisclosure,
++    spottingAlbiniApproximationDisclosure: engine.spottingAlbiniApproximationDisclosure,
++    emberEvents: engine.emberEvents.entries(),
+ 
+     play() {
+       if (get().engineStatus !== 'ready' || get().running) return;
+@@ -386,6 +417,10 @@ export const useSimStore = create<SimStore>()((set, get) => {
+       set({ moistureLivePolicy: policy });
+       rebuild(gridConfigFromBBox(engine.grid.bbox, engine.grid.seed, engine.grid.cols));
+     },
++    setSpottingEnabled(enabled) {
++      engine.setSpottingEnabled(enabled);
++      set({ spottingEnabled: enabled });
++    },
+     async refreshMoistureSnapshots() {
+       try {
+         set({ moistureSnapshots: await moistureStorage.list() });
+@@ -433,6 +468,7 @@ function wireTick(): void {
+       env,
+       risk: computeRisk(env),
+       weatherSampleLabel: target.representativeSample === 'active-front' ? 'ACTIVE-FRONT MAX' : 'GRID CENTER',
++      emberEvents: target.emberEvents.entries(),
+     });
+     simEvents.emit('paint');
+     const state = useSimStore.getState();
+diff --git a/src/ui/Legend.tsx b/src/ui/Legend.tsx
+index 4273eaa..50b0178 100644
+--- a/src/ui/Legend.tsx
++++ b/src/ui/Legend.tsx
+@@ -2,6 +2,7 @@ import { useSimStore, type DisplayMode } from '../state/store';
+ import { FUEL_GROUPS } from '../engine/types';
+ import { elevationLegendTicks } from './elevationLayer';
+ import { MOISTURE_SCALES, type MoistureClass } from './moistureLayer';
++import { FBFM40_ALBINI_APPROXIMATION_DISCLOSURE } from '../engine/spotting';
+ 
+ const GROUP_ORDER = [
+   'grass', 'grass_shrub', 'shrub', 'timber_understory', 'timber_litter', 'slash', 'water', 'developed', 'barren',
+@@ -22,6 +23,10 @@ export function Legend() {
+   const moistureClass = useSimStore((state) => state.moistureClass);
+   const setMoistureClass = useSimStore((state) => state.setMoistureClass);
+   const moistureData = useSimStore((state) => state.moistureData);
++  const spottingEnabled = useSimStore((state) => state.spottingEnabled);
++  const spottingData = useSimStore((state) => state.spottingData);
++  const spottingTransportDisclosure = useSimStore((state) => state.spottingTransportDisclosure);
++  const spottingAlbiniApproximationDisclosure = useSimStore((state) => state.spottingAlbiniApproximationDisclosure ?? FBFM40_ALBINI_APPROXIMATION_DISCLOSURE);
+   const elevationSelectedButBlocked = displayMode === 'elevation' && engineStatus !== 'ready';
+   const showElevation = displayMode === 'elevation' && engineStatus === 'ready' && elevationScale;
+   const showMoisture = displayMode === 'moisture' && engineStatus === 'ready' && moistureData?.mode === 'ready';
+@@ -70,6 +75,14 @@ export function Legend() {
+           })}
+         </div>
+       )}
++      {spottingEnabled && (
++        <div className="legend-row" aria-label="Ember spotting provenance">
++          <span className="lg-chip">EMBER SPOTTING · {spottingData.mode.toUpperCase()}</span>
++          <span className="lg-chip">GROUP-LEVEL ELIGIBILITY</span>
++          <span className="lg-chip">{spottingTransportDisclosure}</span>
++          <span className="lg-chip">{spottingAlbiniApproximationDisclosure}</span>
++        </div>
++      )}
+       {showElevation && (
+         <div className="elevation-legend" aria-label="Elevation local scale in meters">
+           <span className="elevation-legend-title">ELEVATION · LOCAL SCALE</span>
+diff --git a/src/ui/StatusBar.tsx b/src/ui/StatusBar.tsx
+index 09eaa9b..cfa809b 100644
+--- a/src/ui/StatusBar.tsx
++++ b/src/ui/StatusBar.tsx
+@@ -1,5 +1,7 @@
+ import { useSimStore } from '../state/store';
+ import { formatHa, formatSimTime } from './format';
++import { FBFM40_ALBINI_APPROXIMATION_DISCLOSURE } from '../engine/spotting';
++const UNAVAILABLE_SPOTTING = { mode: 'unavailable' as const, detail: 'LF2024 EVT eligibility unavailable' };
+ 
+ export function StatusBar() {
+   const stats = useSimStore((s) => s.stats);
+@@ -16,6 +18,9 @@ export function StatusBar() {
+     : moistureData?.livePolicy === 'degraded'
+       ? `DEGRADED LIVE · GRIDMET ≤${(moistureData.gridMetFreshnessLimitMs ?? 0) / 3_600_000}H · NOT FOR OPERATIONAL DECISIONS`
+       : `VERIFIED LIVE ${moistureData?.mode === 'ready' ? '· FRESH' : `· ${moistureData?.mode.toUpperCase()}`}`;
++  const spottingEnabled = useSimStore((s) => s.spottingEnabled ?? false);
++  const spottingData = useSimStore((s) => s.spottingData ?? UNAVAILABLE_SPOTTING);
++  const spottingAlbiniApproximationDisclosure = useSimStore((s) => s.spottingAlbiniApproximationDisclosure ?? FBFM40_ALBINI_APPROXIMATION_DISCLOSURE);
+ 
+   return (
+     <header className="statusbar">
+@@ -66,6 +71,12 @@ export function StatusBar() {
+           {moistureData.snapshotId && <span className="metric-label">SNAPSHOT {moistureData.snapshotId}</span>}
+         </div>
+       )}
++      <div className="metric metric-inputs" title={spottingData.detail}>
++        <span className="metric-label">EMBER SPOTTING · {spottingEnabled ? 'ENABLED' : 'DISABLED'}</span>
++        <span className={`metric-value input-${spottingData.mode}`}>
++          LF2024 EVT {spottingData.mode.toUpperCase()} · GROUP-LEVEL ELIGIBILITY · RESEARCH-ONLY · SPHERICAL-PROXY · {spottingAlbiniApproximationDisclosure}
++        </span>
++      </div>
+       <div className="statusbar-spacer" />
+ 
+       <div className="metric metric-risk" title="Heuristic composite of wind, dryness and heat — not an official fire danger rating">
+diff --git a/src/ui/__tests__/Legend.test.ts b/src/ui/__tests__/Legend.test.ts
+index bffa481..401d77d 100644
+--- a/src/ui/__tests__/Legend.test.ts
++++ b/src/ui/__tests__/Legend.test.ts
+@@ -9,6 +9,10 @@ const view = vi.hoisted(() => ({
+     elevationScale: null as null | { minM: number; maxM: number },
+     moistureClass: '1h' as '1h' | '10h' | '100h',
+     moistureData: { mode: 'ready' as 'loading' | 'ready' | 'error' | 'replay-unavailable', replay: false, snapshotId: 'snapshot-a', nbmValidHourMs: Date.UTC(2026, 5, 1, 12), gridMetValidDayMs: Date.UTC(2026, 5, 1), provenance: { oneHour: { kind: 'derived' as const, source: 'PREPARED NBM + PINNED NFDRS4', validTimeMs: Date.UTC(2026, 5, 1, 12), ageMs: 0 }, tenHour: { kind: 'derived' as const, source: 'PREPARED NBM + PINNED NFDRS4', validTimeMs: Date.UTC(2026, 5, 1, 12), ageMs: 0 }, hundredHour: { kind: 'direct' as const, source: 'PREPARED GRIDMET DIRECT', validTimeMs: Date.UTC(2026, 5, 1), ageMs: 0 } } },
++    spottingEnabled: true,
++    spottingData: { mode: 'ready' as const },
++    spottingTransportDisclosure: 'RESEARCH-ONLY · SPHERICAL-PROXY' as const,
++    spottingAlbiniApproximationDisclosure: 'FBFM40→ALBINI APPROXIMATION · NOT AN OPERATIONAL SPOTTING PREDICTION' as const,
+     setDisplayMode: vi.fn(),
+     setMoistureClass: vi.fn(),
+   },
+@@ -83,4 +87,11 @@ describe('exclusive base data legend', () => {
+     expect(markup).toContain('40%'); expect(markup).toContain('DIRECT · PREPARED GRIDMET DIRECT');
+     expect(markup).toContain('REPLAY · snapshot-a');
+   });
++  it('labels the FBFM40-to-Albini policy as a non-operational approximation while retaining EVT and transport qualifiers', () => {
++    view.state.displayMode = 'base';
++    const markup = renderToStaticMarkup(createElement(Legend));
++    expect(markup).toContain('GROUP-LEVEL ELIGIBILITY');
++    expect(markup).toContain('RESEARCH-ONLY · SPHERICAL-PROXY');
++    expect(markup).toContain('FBFM40→ALBINI APPROXIMATION · NOT AN OPERATIONAL SPOTTING PREDICTION');
++  });
+ });
+diff --git a/src/ui/__tests__/SimulationPanel.test.ts b/src/ui/__tests__/SimulationPanel.test.ts
+index 553776b..0bf0714 100644
+--- a/src/ui/__tests__/SimulationPanel.test.ts
++++ b/src/ui/__tests__/SimulationPanel.test.ts
+@@ -23,7 +23,7 @@ const view = vi.hoisted(() => ({
+ vi.mock('../../state/store', () => ({ useSimStore: (selector: (state: typeof view.state) => unknown) => selector(view.state) }));
+ import { SimulationPanel } from '../panels/SimulationPanel';
+ function visit(node: ReactNode, callback: (label: string, click: (() => void) | undefined) => void): void { if (Array.isArray(node)) { node.forEach((child) => visit(child, callback)); return; } if (!isValidElement<{ children?: ReactNode; onClick?: () => void }>(node)) return; const children = node.props.children; const label = typeof children === 'string' ? children : ''; callback(label, node.props.onClick); visit(children, callback); }
+-describe('moisture-input replay and degraded-live controls', () => {
++describe('moisture-input replay, degraded-live, and spotting controls', () => {
+   it('lists local valid time, bbox, identity and behaviorally invokes refresh/replay/delete', () => {
+     actions.refresh.mockReset(); actions.replay.mockReset(); actions.remove.mockReset();
+     const markup = renderToStaticMarkup(createElement(SimulationPanel));
+@@ -55,4 +55,20 @@ describe('moisture-input replay and degraded-live controls', () => {
+     expect(degradedMarkup).toContain('NOT FOR OPERATIONAL DECISIONS');
+     expect(degradedMarkup).toContain('GRIDMET 2026-06-01T00:00:00.000Z · 52.0H old.');
+   });
++
++  it('discloses ready EVT coverage, the spherical proxy, and typed source-class provenance in event inspection', () => {
++    Object.assign(view.state as unknown as Record<string, unknown>, {
++      spottingEnabled: true,
++      spottingData: { mode: 'ready', detail: 'LF2024 EVT · 30 m native', eligibleCells: 3, uncalibratedCells: 2 },
++      spottingTransportDisclosure: 'RESEARCH-ONLY · SPHERICAL-PROXY',
++      spottingAlbiniApproximationDisclosure: 'FBFM40→ALBINI APPROXIMATION · NOT AN OPERATIONAL SPOTTING PREDICTION',
++      emberEvents: [{ tick: 4, sourceCell: 7, landingCell: 12, evtCode: 7035, provenance: 'GROUP-LEVEL ELIGIBILITY', distanceM: 120, reason: 'ignited', transport: 'RESEARCH-ONLY · SPHERICAL-PROXY', albiniModel: 'medium-conifer-slash', albiniMapping: 'FBFM40→ALBINI APPROXIMATION · NOT AN OPERATIONAL SPOTTING PREDICTION' }],
++    });
++    const markup = renderToStaticMarkup(createElement(SimulationPanel));
++    expect(markup).toContain('GROUP-LEVEL ELIGIBILITY');
++    expect(markup).toContain('EVT 7035');
++    expect(markup).toContain('RESEARCH-ONLY · SPHERICAL-PROXY');
++    expect(markup).toContain('FBFM40→ALBINI APPROXIMATION · NOT AN OPERATIONAL SPOTTING PREDICTION');
++    expect(markup).toContain('medium-conifer-slash');
++  });
+ });
+diff --git a/src/ui/__tests__/StatusBar.test.ts b/src/ui/__tests__/StatusBar.test.ts
+index 2b44053..415e721 100644
+--- a/src/ui/__tests__/StatusBar.test.ts
++++ b/src/ui/__tests__/StatusBar.test.ts
+@@ -13,6 +13,9 @@ const view = vi.hoisted(() => ({
+     elevationData: { mode: 'ready' as 'loading' | 'ready' | 'error', detail: '100% coverage' },
+     retryElevation: vi.fn(),
+     moistureData: { mode: 'ready' as 'loading' | 'ready' | 'error' | 'replay-unavailable', detail: 'retained composite', replay: true, snapshotId: 'm3-verified-abc', livePolicy: 'verified' as 'verified' | 'degraded', gridMetFreshnessLimitMs: 172_800_000 as number | undefined, coveragePct: 100 as number | undefined, nbmValidHourMs: Date.UTC(2026, 5, 1, 12) as number | undefined, gridMetValidDayMs: Date.UTC(2026, 5, 1) as number | undefined, nbmAgeMs: 3_600_000 as number | undefined, gridMetAgeMs: 86_400_000 as number | undefined },
++    spottingEnabled: true,
++    spottingData: { mode: 'ready' as const, detail: 'LF2024 EVT ready' },
++    spottingAlbiniApproximationDisclosure: 'FBFM40→ALBINI APPROXIMATION · NOT AN OPERATIONAL SPOTTING PREDICTION' as const,
+   },
+ }));
+ 
+@@ -60,4 +63,10 @@ describe('StatusBar weather provenance', () => {
+     markup = renderToStaticMarkup(createElement(StatusBar)); expect(markup).toContain('DEGRADED LIVE · GRIDMET ≤72H · NOT FOR OPERATIONAL DECISIONS · COVERAGE — · NBM VALID — · NBM AGE — · GRIDMET VALID — · GRIDMET AGE —');
+     view.state.moistureData.mode = 'replay-unavailable'; view.state.moistureData.replay = true; markup = renderToStaticMarkup(createElement(StatusBar)); expect(markup).toContain('DEAD-FUEL MOISTURE · REPLAY-UNAVAILABLE'); expect(markup).toContain('REPLAY · CURRENT-AGE EXEMPT · ORIGINAL DEGRADED LIVE POLICY');
+   });
++  it('discloses the non-operational FBFM40-to-Albini approximation beside the retained EVT and transport qualifiers', () => {
++    const markup = renderToStaticMarkup(createElement(StatusBar));
++    expect(markup).toContain('GROUP-LEVEL ELIGIBILITY');
++    expect(markup).toContain('RESEARCH-ONLY · SPHERICAL-PROXY');
++    expect(markup).toContain('FBFM40→ALBINI APPROXIMATION · NOT AN OPERATIONAL SPOTTING PREDICTION');
++  });
+ });
+diff --git a/src/ui/fireLayer.ts b/src/ui/fireLayer.ts
+index 44e4135..ca4d156 100644
+--- a/src/ui/fireLayer.ts
++++ b/src/ui/fireLayer.ts
+@@ -75,9 +75,12 @@ export function writeRasterCell(
+     }
+     const jitter = (((index * 2654435761) >>> 29) & 7) - 3;
+     const color = EMBER_RAMP[bucket];
++    const attribution = grid.ignitionAttribution[index];
++    // Fire state remains the first branch (and always has opaque precedence);
++    // a cool channel marker makes the persisted ember/both raster inspectable.
+     output[offset] = Math.min(255, color[0] + jitter * 4);
+-    output[offset + 1] = Math.max(0, color[1] + jitter * 3);
+-    output[offset + 2] = color[2];
++    output[offset + 1] = attribution === 2 ? 210 : Math.max(0, color[1] + jitter * 3);
++    output[offset + 2] = attribution === 2 ? 255 : attribution === 3 ? 180 : color[2];
+     output[offset + 3] = 255;
+   } else if (state === CellState.Burned) {
+     output[offset] = 24;
+diff --git a/src/ui/panels/SimulationPanel.tsx b/src/ui/panels/SimulationPanel.tsx
+index 8966c9c..c867f8d 100644
+--- a/src/ui/panels/SimulationPanel.tsx
++++ b/src/ui/panels/SimulationPanel.tsx
+@@ -1,5 +1,7 @@
+ import { useSimStore } from '../../state/store';
+ import { Slider } from '../controls/Slider';
++import { FBFM40_ALBINI_APPROXIMATION_DISCLOSURE } from '../../engine/spotting';
++const UNAVAILABLE_SPOTTING = { mode: 'unavailable' as const, detail: 'LF2024 EVT eligibility unavailable', eligibleCells: 0, uncalibratedCells: 0 };
+ 
+ export function SimulationPanel() {
+   const gridInfo = useSimStore((s) => s.gridInfo);
+@@ -9,6 +11,12 @@ export function SimulationPanel() {
+   const moistureData = useSimStore((s) => s.moistureData);
+   const moistureLivePolicy = useSimStore((s) => s.moistureLivePolicy);
+   const moistureSnapshots = useSimStore((s) => s.moistureSnapshots) ?? [];
++  const spottingEnabled = useSimStore((s) => s.spottingEnabled ?? false);
++  const spottingData = useSimStore((s) => s.spottingData ?? UNAVAILABLE_SPOTTING);
++  const spottingTransportDisclosure = useSimStore((s) => s.spottingTransportDisclosure ?? 'RESEARCH-ONLY · SPHERICAL-PROXY');
++  const spottingAlbiniApproximationDisclosure = useSimStore((s) => s.spottingAlbiniApproximationDisclosure ?? FBFM40_ALBINI_APPROXIMATION_DISCLOSURE);
++  const emberEvents = useSimStore((s) => s.emberEvents ?? []);
++  const setSpottingEnabled = useSimStore((s) => s.setSpottingEnabled ?? (() => undefined));
+   const setSpreadScale = useSimStore((s) => s.setSpreadScale);
+   const rerollSeed = useSimStore((s) => s.rerollSeed);
+   const captureViewArea = useSimStore((s) => s.captureViewArea);
+@@ -71,6 +79,30 @@ export function SimulationPanel() {
+           {moistureData?.gridMetValidDayMs != null && moistureData.gridMetAgeMs != null && ` GRIDMET ${new Date(moistureData.gridMetValidDayMs).toISOString()} · ${(moistureData.gridMetAgeMs / 3_600_000).toFixed(1)}H old.`}
+         </p>
+       )}
++      <div className="ctl-row" title={spottingData.detail}>
++        <span className="ctl-label">EMBER SPOTTING</span>
++        <span className="ctl-value ctl-detail">{spottingData.detail}</span>
++        <label className="switch" title="Enable research-only nonlocal ember proposals">
++          <input type="checkbox" checked={spottingEnabled} disabled={spottingData.mode !== 'ready'} onChange={(event) => setSpottingEnabled(event.target.checked)} />
++          <span>ON</span>
++        </label>
++        <span className={`badge badge-${spottingData.mode}`}>{spottingData.mode.toUpperCase()}</span>
++      </div>
++      <p className="panel-note">
++        LF2024 EVT {spottingData.eligibleCells} eligible / {spottingData.uncalibratedCells} uncalibrated burnable cells · GROUP-LEVEL ELIGIBILITY.
++        Douglas-fir emission and transport are {spottingTransportDisclosure}; {spottingAlbiniApproximationDisclosure}.
++      </p>
++      <div className="ctl-row">
++        <span className="ctl-label">EMBER EVENTS</span>
++        <span className="ctl-value">{emberEvents.length} / 4,096 retained</span>
++      </div>
++      {emberEvents.slice(-8).reverse().map((event, index) => (
++        <div className="ctl-row" key={`${event.tick}-${event.sourceCell}-${event.landingCell}-${index}`}>
++          <span className="ctl-value ctl-detail">
++            T{event.tick} · {event.sourceCell} → {event.landingCell} · EVT {event.evtCode} · {event.provenance} · {event.distanceM.toFixed(0)} M · {event.reason.toUpperCase()} · {event.transport} · {event.albiniModel ?? 'NO ALBINI MODEL'} · {event.albiniMapping ?? spottingAlbiniApproximationDisclosure}
++          </span>
++        </div>
++      ))}
+       <div className="ctl-row">
+         <span className="ctl-label">MOISTURE-INPUT REPLAY</span>
+         <button type="button" className="mini-btn" onClick={() => void refreshMoistureSnapshots?.()}>REFRESH LOCAL</button>
