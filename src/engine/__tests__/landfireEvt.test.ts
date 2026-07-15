@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi, type Mock } from 'vitest';
 
 const geotiff = vi.hoisted(() => ({ image: null as unknown as Record<string, unknown> }));
 vi.mock('geotiff', () => ({
@@ -10,6 +10,26 @@ import { SimGrid } from '../grid';
 import { FBFM } from '../types';
 
 const NATIVE_DEGREES = 30 / 111_320;
+
+const SERVICE_METADATA = {
+  pixelType: 'S16',
+  noDataValue: -9999,
+  noDataValues: [-9999],
+  pixelSizeX: 30,
+  pixelSizeY: 30,
+  serviceDataType: 'esriImageServiceDataTypeThematic',
+};
+
+function installEvtFetch(imageResponse = new Response(new ArrayBuffer(8), {
+  status: 200, headers: { 'content-type': 'image/tiff' },
+}), metadataOverrides: Record<string, unknown> = {}): Mock {
+  const fetchMock = vi.fn(async (url: string) => String(url).includes('?f=pjson')
+    ? new Response(JSON.stringify({ ...SERVICE_METADATA, ...metadataOverrides }), { status: 200, headers: { 'content-type': 'application/json' } })
+    : imageResponse,
+  );
+  vi.stubGlobal('fetch', fetchMock);
+  return fetchMock;
+}
 
 function decodedGrid(): SimGrid {
   return new SimGrid({
@@ -23,7 +43,7 @@ function installDecodedImage(overrides: Record<string, unknown> = {}): void {
     getBoundingBox: () => [0, 0, 4 * NATIVE_DEGREES, 4 * NATIVE_DEGREES],
     getSampleFormat: () => 2,
     getBitsPerSample: () => 16,
-    getGDALNoData: () => -9999,
+    getGDALNoData: () => null,
     getWidth: () => 4,
     getHeight: () => 4,
     readRasters: async () => [new Int16Array([
@@ -52,11 +72,9 @@ describe('LF2024 EVT eligibility coverage', () => {
     expect([...grid.evt]).toEqual([2011, -9999, 2033, 2034]);
   });
 
-  it('decodes a georeferenced S16 GeoTIFF with the mandatory nodata sentinel', async () => {
+  it('accepts an untagged GeoTIFF when authoritative service metadata declares the mandatory nodata sentinel', async () => {
     installDecodedImage();
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(new ArrayBuffer(8), {
-      status: 200, headers: { 'content-type': 'image/tiff' },
-    })));
+    installEvtFetch();
     const raster = await fetchLf2024Evt(decodedGrid());
     expect(raster).toMatchObject({
       data: expect.any(Int16Array), width: 4, height: 4, west: 0, north: 4 * NATIVE_DEGREES, nodata: -9999,
@@ -68,27 +86,26 @@ describe('LF2024 EVT eligibility coverage', () => {
     ['invalid georeferencing', { getBoundingBox: () => [0, 0, 0, 4 * NATIVE_DEGREES] }, /missing valid georeferencing/],
     ['unsigned rather than thematic S16 samples', { getSampleFormat: () => 1 }, /must be thematic S16/],
     ['incorrect S16 precision', { getBitsPerSample: () => 32 }, /must be thematic S16/],
-    ['an incorrect nodata sentinel', { getGDALNoData: () => -32768 }, /nodata must be -9999/],
+    ['a TIFF nodata tag conflicting with service metadata', { getGDALNoData: () => -32768 }, /nodata conflicts with required -9999/],
   ])('rejects decoded EVT with %s before it can install eligibility', async (_kind, overrides, message) => {
     const readRasters = vi.fn(async () => [new Int16Array(16)]);
     installDecodedImage({ ...overrides, readRasters });
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(new ArrayBuffer(8), {
-      status: 200, headers: { 'content-type': 'image/tiff' },
-    })));
+    installEvtFetch();
     await expect(fetchLf2024Evt(decodedGrid())).rejects.toThrow(message);
     expect(readRasters).not.toHaveBeenCalled();
   });
 
-  it('requests native 30 m S16 GeoTIFFs and fails closed before installation on content or network failure', async () => {
+  it('validates service metadata and requests native 30 m S16 GeoTIFFs before installation', async () => {
     const grid = new SimGrid({ rows: 2, cols: 2, cellSizeM: 30, seed: 1, bbox: { west: -121.00054, south: 39, east: -120.99946, north: 39.00054 } });
-    const fetchMock = vi.fn().mockResolvedValue(new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } }));
-    vi.stubGlobal('fetch', fetchMock);
+    const fetchMock = installEvtFetch(new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } }));
     try {
       await expect(fetchLf2024Evt(grid)).rejects.toThrow('instead of GeoTIFF');
-      const requestUrl = String(fetchMock.mock.calls[0]![0]);
+      const requestUrl = String(fetchMock.mock.calls.find(([url]) => String(url).includes('/exportImage'))![0]);
       expect(requestUrl).toContain('pixelType=S16');
       expect(requestUrl).toContain('interpolation=RSP_NearestNeighbor');
       expect(requestUrl).toContain('size=4,3');
+      installEvtFetch(undefined, { noDataValue: -32768 });
+      await expect(fetchLf2024Evt(grid)).rejects.toThrow('service metadata nodata must be -9999');
       vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')));
       await expect(fetchLf2024Evt(grid)).rejects.toThrow('offline');
     } finally {

@@ -5,6 +5,7 @@ import { isDouglasFirEligibleEvt } from '../spotting';
 import type { LayerProvider } from './providers';
 
 export const LF2024_EVT_IMAGE_SERVER = 'https://lfps.usgs.gov/arcgis/rest/services/Landfire_LF2024/LF2024_EVT_CONUS/ImageServer';
+export const LF2024_EVT_METADATA_URL = `${LF2024_EVT_IMAGE_SERVER}?f=pjson`;
 const FETCH_TIMEOUT_MS = 20_000;
 const MAX_REQUEST_SIZE = 2048;
 const EVT_NODATA = -9999;
@@ -27,6 +28,44 @@ export interface EvtRaster {
   dLng: number;
   dLat: number;
   nodata: number;
+}
+
+interface EvtServiceMetadata {
+  readonly pixelType: 'S16';
+  readonly noDataValue: -9999;
+  readonly noDataValues: readonly [-9999];
+  readonly pixelSizeX: number;
+  readonly pixelSizeY: number;
+  readonly serviceDataType: 'esriImageServiceDataTypeThematic';
+}
+
+function record(value: unknown, label: string): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`LF2024 EVT ${label} is malformed`);
+  return value as Record<string, unknown>;
+}
+
+async function fetchLf2024EvtMetadata(abortSignal?: AbortSignal): Promise<EvtServiceMetadata> {
+  const response = await fetch(LF2024_EVT_METADATA_URL, { signal: abortSignal });
+  if (!response.ok) throw new Error(`LF2024 EVT metadata HTTP ${response.status}`);
+  let metadata: Record<string, unknown>;
+  try {
+    metadata = record(await response.json(), 'service metadata');
+  } catch (error) {
+    throw new Error(`LF2024 EVT service metadata is invalid: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (metadata.pixelType !== 'S16' || metadata.serviceDataType !== 'esriImageServiceDataTypeThematic') {
+    throw new Error('LF2024 EVT service metadata must describe thematic S16 data');
+  }
+  if (metadata.noDataValue !== EVT_NODATA || !Array.isArray(metadata.noDataValues) || metadata.noDataValues.length !== 1 || metadata.noDataValues[0] !== EVT_NODATA) {
+    throw new Error(`LF2024 EVT service metadata nodata must be ${EVT_NODATA}`);
+  }
+  const pixelSizeX = metadata.pixelSizeX;
+  const pixelSizeY = metadata.pixelSizeY;
+  if (typeof pixelSizeX !== 'number' || typeof pixelSizeY !== 'number' || !Number.isFinite(pixelSizeX) || !Number.isFinite(pixelSizeY)
+    || Math.abs(pixelSizeX - NATIVE_RESOLUTION_M) > NATIVE_RESOLUTION_TOLERANCE_M || Math.abs(pixelSizeY - NATIVE_RESOLUTION_M) > NATIVE_RESOLUTION_TOLERANCE_M) {
+    throw new Error(`LF2024 EVT service metadata must declare ${NATIVE_RESOLUTION_M} m pixels`);
+  }
+  return { pixelType: 'S16', noDataValue: EVT_NODATA, noDataValues: [EVT_NODATA], pixelSizeX, pixelSizeY, serviceDataType: 'esriImageServiceDataTypeThematic' };
 }
 
 /** Georeferenced nearest-neighbour EVT resampling; returns burnable cells without valid coverage. */
@@ -67,7 +106,7 @@ export async function fetchLf2024Evt(grid: SimGrid, abortSignal?: AbortSignal): 
   else abortSignal?.addEventListener('abort', abortRequest, { once: true });
   const timeout = globalThis.setTimeout(abortRequest, FETCH_TIMEOUT_MS);
   try {
-    const response = await fetch(url, { signal: request.signal });
+    const [, response] = await Promise.all([fetchLf2024EvtMetadata(request.signal), fetch(url, { signal: request.signal })]);
     const contentType = response.headers.get('content-type') ?? '';
     if (!response.ok) throw new Error(`LF2024 EVT HTTP ${response.status}`);
     if (!contentType.includes('tiff')) throw new Error(`LF2024 EVT returned ${contentType || 'unknown content'} instead of GeoTIFF`);
@@ -76,8 +115,11 @@ export async function fetchLf2024Evt(grid: SimGrid, abortSignal?: AbortSignal): 
     const [westEdge, southEdge, eastEdge, northEdge] = image.getBoundingBox();
     if (!(eastEdge > westEdge) || !(northEdge > southEdge)) throw new Error('LF2024 EVT GeoTIFF is missing valid georeferencing');
     if (image.getSampleFormat(0) !== 2 || image.getBitsPerSample(0) !== 16) throw new Error('LF2024 EVT GeoTIFF must be thematic S16');
-    const nodata = Number(image.getGDALNoData());
-    if (nodata !== EVT_NODATA) throw new Error(`LF2024 EVT GeoTIFF nodata must be ${EVT_NODATA}`);
+    const taggedNodata = image.getGDALNoData();
+    if (taggedNodata !== null && taggedNodata !== undefined && Number(taggedNodata) !== EVT_NODATA) {
+      throw new Error(`LF2024 EVT GeoTIFF nodata conflicts with required ${EVT_NODATA}`);
+    }
+    const nodata = EVT_NODATA;
     const values = (await image.readRasters())[0];
     if (!(values instanceof Int16Array)) throw new Error('LF2024 EVT GeoTIFF did not decode S16 values');
     const width = image.getWidth(); const height = image.getHeight();
