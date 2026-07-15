@@ -2,15 +2,15 @@ import { describe, expect, it } from 'vitest';
 import { SimulationEngine } from '../engine';
 import { bboxFromCenter, gridConfigFromBBox } from '../grid';
 import { benchmarkDeadFuelMoisture, uniformElevation, uniformFuel } from '../data/synthetic';
-import { FBFM, ConstantEnvironmentField, DEFAULT_ENV } from '../types';
+import { CellState, FBFM, ConstantEnvironmentField, DEFAULT_ENV } from '../types';
 import type { SpreadFactor } from '../factors';
 import { FBFM40_ALBINI_APPROXIMATION_DISCLOSURE } from '../spotting';
 
-function engine(spottingEnabled: boolean, withEvt: boolean, evtCode = 9999, factors: SpreadFactor[] = [], targetCols = 8, fuelCode = FBFM.GR2, spreadScale = 1000): SimulationEngine {
+function engine(spottingEnabled: boolean, withEvt: boolean, evtCode = 9999, factors: SpreadFactor[] = [], targetCols = 8, fuelCode = FBFM.GR2, spreadScale = 1000, windSpeedMps = 8, seed = 73, cellSizeM = 60): SimulationEngine {
   return new SimulationEngine({
-    grid: gridConfigFromBBox(bboxFromCenter(39.76, -121.6, targetCols * 60), 73, targetCols),
+    grid: gridConfigFromBBox(bboxFromCenter(39.76, -121.6, targetCols * cellSizeM), seed, targetCols),
     factors,
-    environmentField: new ConstantEnvironmentField({ ...DEFAULT_ENV, windSpeedMps: 8, windFromDeg: 270 }),
+    environmentField: new ConstantEnvironmentField({ ...DEFAULT_ENV, windSpeedMps, windFromDeg: 270 }),
     tuning: { spreadScale, maxSpreadProb: 1 },
     spottingEnabled,
     providers: {
@@ -74,5 +74,78 @@ describe('spotting proposal integration', () => {
     expect(sim.ignite(20, 20)).toBe(true);
     sim.step();
     expect(sim.emberEvents.entries().some((event) => event.reason === 'landing-gate-rejected')).toBe(true);
+  });
+
+  it('produces no ember proposal when an eligible source has zero wind', async () => {
+    const sim = engine(true, true, 7035, [], 8, FBFM.GR2, 1000, 0);
+    await sim.ready;
+    expect(sim.ignite(4, 4)).toBe(true);
+    sim.step();
+    expect(sim.emberEvents.entries()).toEqual([expect.objectContaining({
+      sourceCell: sim.grid.idx(4, 4), reason: 'no-usable-wind', outcome: 0,
+    })]);
+  });
+
+  it('rejects every downwind proposal beyond the grid instead of clamping geographic landing coordinates', async () => {
+    const sim = engine(true, true, 7035, [], 40, FBFM.GR8);
+    await sim.ready;
+    expect(sim.ignite(20, 39)).toBe(true);
+    sim.step();
+    const events = sim.emberEvents.entries();
+    expect(events.some((event) => event.reason === 'outside-grid')).toBe(true);
+    expect(events.every((event) => event.landingCell < sim.grid.size)).toBe(true);
+  });
+
+  it('rejects an in-bounds ember landing whose target state is not receptive fuel', async () => {
+    const sim = engine(true, true, 7035, [], 40, FBFM.GR8);
+    await sim.ready;
+    const source = sim.grid.idx(20, 20);
+    expect(sim.ignite(20, 20)).toBe(true);
+    sim.grid.state.fill(CellState.Burned);
+    sim.grid.state[source] = CellState.Burning;
+    sim.step();
+    expect(sim.emberEvents.entries().some((event) => event.reason === 'unreceptive-target' && event.landingCell >= 0)).toBe(true);
+  });
+
+  it('commits a same-tick local-and-ember landing as both and retains each source evidence', async () => {
+    const sim = engine(true, true, 7035, [], 8, FBFM.GR8, 1000, 8, 73, 400);
+    await sim.ready;
+    const source = sim.grid.idx(4, 4);
+    expect(sim.ignite(4, 4)).toBe(true);
+    sim.step();
+    const target = [...sim.grid.ignitionAttribution].findIndex((attribution) => attribution === 3);
+    expect(target).toBeGreaterThanOrEqual(0);
+    expect(sim.grid.localSourceCell[target]).toBe(source);
+    expect(sim.grid.emberSourceCell[target]).toBe(source);
+    expect(sim.emberEvents.entries().some((event) => event.landingCell === target && event.outcome === 1)).toBe(true);
+  });
+
+  it('replays a fixed seed exactly, including ignition attribution and ember evidence', async () => {
+    const first = engine(true, true, 7035, [], 40, FBFM.GR8, 1000, 8, 991);
+    const second = engine(true, true, 7035, [], 40, FBFM.GR8, 1000, 8, 991);
+    await Promise.all([first.ready, second.ready]);
+    expect(first.ignite(20, 10)).toBe(true);
+    expect(second.ignite(20, 10)).toBe(true);
+    first.step(); second.step();
+    first.step(); second.step();
+    expect([...second.grid.state]).toEqual([...first.grid.state]);
+    expect([...second.grid.ignitionTick]).toEqual([...first.grid.ignitionTick]);
+    expect([...second.grid.ignitionAttribution]).toEqual([...first.grid.ignitionAttribution]);
+    expect(second.emberEvents.entries()).toEqual(first.emberEvents.entries());
+  });
+
+  it('keeps active spotting invariant when source and neighbor traversal are reordered', async () => {
+    const ordered = engine(true, true, 7035, [], 40, FBFM.GR8, 1000, 8, 307);
+    const reordered = engine(true, true, 7035, [], 40, FBFM.GR8, 1000, 8, 307);
+    await Promise.all([ordered.ready, reordered.ready]);
+    expect(ordered.ignite(20, 10)).toBe(true);
+    expect(ordered.ignite(20, 20)).toBe(true);
+    expect(reordered.ignite(20, 20)).toBe(true);
+    expect(reordered.ignite(20, 10)).toBe(true);
+    Object.defineProperty(reordered.grid, 'dirs', { value: [...reordered.grid.dirs].reverse() });
+    ordered.step(); reordered.step();
+    expect([...reordered.grid.state]).toEqual([...ordered.grid.state]);
+    expect([...reordered.grid.ignitionAttribution]).toEqual([...ordered.grid.ignitionAttribution]);
+    expect(reordered.emberEvents.entries()).toEqual(ordered.emberEvents.entries());
   });
 });

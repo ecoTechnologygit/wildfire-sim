@@ -16,3 +16,12 @@ The engine records the selected Albini model as a typed event-ring code and expo
 Keeping the existing class policy avoids silently changing already-approved deterministic spotting behavior. Rejecting every approximate class would contradict the human-approved rework; presenting the selection as a direct crosswalk or operational prediction was rejected because neither source supports that claim.
 
 Focused evidence: `npx vitest run src/engine/__tests__/spotting.test.ts src/engine/__tests__/spottingEngine.test.ts src/ui/__tests__/SimulationPanel.test.ts src/ui/__tests__/Legend.test.ts src/ui/__tests__/StatusBar.test.ts` — 5 files, 22 tests passed. `npm run build` (`tsc --noEmit && vite build`) passed.
+
+## Final reviewer rework
+`rothermelSpreadRateMPerMin` now owns the scalar directional ROS calculation and returns a number on every path, so the per-viable-neighbor local loop cannot construct `RothermelResult`. `rothermelResult` remains the once-per-source spotting API: it reuses scalar ROS and computes Byram's consumed-fuel heat term without an intermediate allocation before constructing its sole typed result.
+
+Keeping a scalar core plus a small Byram heat helper avoids a heap-bearing tuple/out-parameter abstraction in the local hot path. Duplicating the full directional calculation in separate local and spotting functions was rejected because it risks physical drift; changing local behavior to cache or precompute object results was rejected because it would violate disabled/unavailable compatibility.
+
+The focused deterministic suite now pins RandomFront numeric μ/σ vectors; decoded EVT GeoTIFF georeferencing, S16, and nodata rejection; zero-wind/no-ember; hard grid bounds; unreceptive target-state rejection; same-tick `both` attribution with both source rasters and event evidence; exact seed replay; and source/neighbor traversal reordering. The existing explicit `FBFM40→ALBINI APPROXIMATION · NOT AN OPERATIONAL SPOTTING PREDICTION`, `GROUP-LEVEL ELIGIBILITY`, and `RESEARCH-ONLY · SPHERICAL-PROXY` disclosures remain unchanged.
+
+Final evidence: `npx vitest run src/engine/__tests__/spotting.test.ts src/engine/__tests__/spottingEngine.test.ts src/engine/__tests__/landfireEvt.test.ts` — 3 files, 24 tests passed. `npm run build` (`tsc --noEmit && vite build`) passed.

@@ -1,7 +1,45 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+const geotiff = vi.hoisted(() => ({ image: null as unknown as Record<string, unknown> }));
+vi.mock('geotiff', () => ({
+  fromArrayBuffer: vi.fn(async () => ({ getImage: async () => geotiff.image })),
+}));
+
 import { applyEvtRaster, fetchLf2024Evt, landfireEvt } from '../data/landfireEvt';
 import { SimGrid } from '../grid';
 import { FBFM } from '../types';
+
+const NATIVE_DEGREES = 30 / 111_320;
+
+function decodedGrid(): SimGrid {
+  return new SimGrid({
+    rows: 2, cols: 2, cellSizeM: 30, seed: 1,
+    bbox: { west: 0, south: 0, east: 4 * NATIVE_DEGREES, north: 4 * NATIVE_DEGREES },
+  });
+}
+
+function installDecodedImage(overrides: Record<string, unknown> = {}): void {
+  geotiff.image = {
+    getBoundingBox: () => [0, 0, 4 * NATIVE_DEGREES, 4 * NATIVE_DEGREES],
+    getSampleFormat: () => 2,
+    getBitsPerSample: () => 16,
+    getGDALNoData: () => -9999,
+    getWidth: () => 4,
+    getHeight: () => 4,
+    readRasters: async () => [new Int16Array([
+      7035, 7018, 7027, 7037,
+      7166, 7035, 7018, 7027,
+      7037, 7166, 7035, 7018,
+      7027, 7037, 7166, 7035,
+    ])],
+    ...overrides,
+  };
+}
+
+afterEach(() => {
+  geotiff.image = null as unknown as Record<string, unknown>;
+  vi.unstubAllGlobals();
+});
 
 describe('LF2024 EVT eligibility coverage', () => {
   it('maps signed thematic cells geographically and fails coverage when a burnable target receives nodata', () => {
@@ -12,6 +50,33 @@ describe('LF2024 EVT eligibility coverage', () => {
     });
     expect(uncovered).toBe(1);
     expect([...grid.evt]).toEqual([2011, -9999, 2033, 2034]);
+  });
+
+  it('decodes a georeferenced S16 GeoTIFF with the mandatory nodata sentinel', async () => {
+    installDecodedImage();
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(new ArrayBuffer(8), {
+      status: 200, headers: { 'content-type': 'image/tiff' },
+    })));
+    const raster = await fetchLf2024Evt(decodedGrid());
+    expect(raster).toMatchObject({
+      data: expect.any(Int16Array), width: 4, height: 4, west: 0, north: 4 * NATIVE_DEGREES, nodata: -9999,
+    });
+    expect([...raster.data.slice(0, 4)]).toEqual([7035, 7018, 7027, 7037]);
+  });
+
+  it.each([
+    ['invalid georeferencing', { getBoundingBox: () => [0, 0, 0, 4 * NATIVE_DEGREES] }, /missing valid georeferencing/],
+    ['unsigned rather than thematic S16 samples', { getSampleFormat: () => 1 }, /must be thematic S16/],
+    ['incorrect S16 precision', { getBitsPerSample: () => 32 }, /must be thematic S16/],
+    ['an incorrect nodata sentinel', { getGDALNoData: () => -32768 }, /nodata must be -9999/],
+  ])('rejects decoded EVT with %s before it can install eligibility', async (_kind, overrides, message) => {
+    const readRasters = vi.fn(async () => [new Int16Array(16)]);
+    installDecodedImage({ ...overrides, readRasters });
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(new ArrayBuffer(8), {
+      status: 200, headers: { 'content-type': 'image/tiff' },
+    })));
+    await expect(fetchLf2024Evt(decodedGrid())).rejects.toThrow(message);
+    expect(readRasters).not.toHaveBeenCalled();
   });
 
   it('requests native 30 m S16 GeoTIFFs and fails closed before installation on content or network failure', async () => {

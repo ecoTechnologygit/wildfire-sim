@@ -81,6 +81,25 @@ describe('research-only deterministic ember contracts', () => {
     expect(approximateAlbiniSurfaceFuelModelForFbfm40(FBFM.TU1)).toBeNull();
   });
 
+  it('matches published RandomFront μ/σ vectors before truncating each conditional landing sample', () => {
+    const low = randomFrontParameters(10, 5);
+    const high = randomFrontParameters(100, 8);
+    expect(low).toMatchObject({
+      loftableRadiusM: expect.closeTo(.014499403804966633, 14),
+      loftHeightM: expect.closeTo(414.75225081163063, 10),
+      muM: expect.closeTo(16.033621152628697, 12),
+      sigma: expect.closeTo(7.945668375126518, 12),
+    });
+    expect(high).toMatchObject({
+      loftableRadiusM: expect.closeTo(.06730027079517577, 14),
+      loftHeightM: expect.closeTo(19251.09416083032, 9),
+      muM: expect.closeTo(744.2147690441903, 10),
+      sigma: expect.closeTo(8.990120884561485, 12),
+    });
+    expect(randomFrontParameters(.1, 5)).toBeNull();
+    expect(randomFrontParameters(10, Number.NaN)).toBeNull();
+  });
+
   it('retains typed EVT provenance and overwrites the fixed ring oldest-first without per-write lookup storage', () => {
     expect(isDouglasFirEligibleEvt(7018)).toBe(true);
     expect(isDouglasFirEligibleEvt(9999)).toBe(false);
