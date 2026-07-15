@@ -33,6 +33,7 @@ describe('live dead-fuel moisture complete provider behavior', () => {
     const url = new URL(calls.find((call) => call.includes('thredds'))!);
     expect(Date.parse(url.searchParams.get('time_start')!)).toBe(VALID - 3 * DAY);
     expect(Date.parse(url.searchParams.get('time_end')!)).toBe(VALID + DAY);
+  });
   it('aborts both live source requests when a replaced engine disposes its provider', async () => {
     let aborts = 0;
     let observeBothAborts!: () => void;

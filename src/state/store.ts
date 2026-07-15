@@ -416,6 +416,7 @@ export const useSimStore = create<SimStore>()((set, get) => {
       moistureLivePolicy = policy;
       set({ moistureLivePolicy: policy });
       rebuild(gridConfigFromBBox(engine.grid.bbox, engine.grid.seed, engine.grid.cols));
+    },
     setSpottingEnabled(enabled) {
       engine.setSpottingEnabled(enabled);
       set({ spottingEnabled: enabled });

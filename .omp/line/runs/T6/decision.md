@@ -25,3 +25,10 @@ Keeping a scalar core plus a small Byram heat helper avoids a heap-bearing tuple
 The focused deterministic suite now pins RandomFront numeric μ/σ vectors; decoded EVT GeoTIFF georeferencing, S16, and nodata rejection; zero-wind/no-ember; hard grid bounds; unreceptive target-state rejection; same-tick `both` attribution with both source rasters and event evidence; exact seed replay; and source/neighbor traversal reordering. The existing explicit `FBFM40→ALBINI APPROXIMATION · NOT AN OPERATIONAL SPOTTING PREDICTION`, `GROUP-LEVEL ELIGIBILITY`, and `RESEARCH-ONLY · SPHERICAL-PROXY` disclosures remain unchanged.
 
 Final evidence: `npx vitest run src/engine/__tests__/spotting.test.ts src/engine/__tests__/spottingEngine.test.ts src/engine/__tests__/landfireEvt.test.ts` — 3 files, 24 tests passed. `npm run build` (`tsc --noEmit && vite build`) passed.
+
+## Landing rebase resolution
+`line/T6` was rebased onto current `main` by preserving main’s explicit verified/degraded gridMET policy, replay provenance, provider-abort lifecycle, and their readiness tests while retaining T6’s EVT provider, spotting control, event diagnostics, and all three research disclosures. The shared store now passes the selected moisture policy to the live provider and adds EVT eligibility; the status bar and simulation panel render both input families rather than treating either as an alternative.
+
+The only semantic tradeoff was additive presentation and controls: neither main’s live-moisture policy nor T6’s non-operational spotting path overrides the other. Choosing either conflict side would have silently removed a fail-closed moisture contract or an accepted spotting/disclosure contract.
+
+Rebase evidence: `npx vitest run src/engine/__tests__/storeReadiness.test.ts src/engine/__tests__/liveDeadFuelMoisture.test.ts src/ui/__tests__/SimulationPanel.test.ts src/ui/__tests__/StatusBar.test.ts src/ui/__tests__/Legend.test.ts` — 5 files, 33 tests passed. `npm run build` (`tsc --noEmit && vite build`) passed.
