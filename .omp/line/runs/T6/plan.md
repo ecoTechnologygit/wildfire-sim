@@ -1,6 +1,6 @@
-# T6 final rework plan
+# T6 landing rebase plan
 
-1. Inspect the current committed T6 implementation and reviewer-rejection evidence, then trace the local Rothermel call graph and existing spotting/provider tests.
-2. Split local ROS computation from typed Byram result construction so per-neighbor local spread remains scalar and allocation-free, while once-per-source spotting retains the typed result.
-3. Add deterministic, behavior-level tests for the reviewer’s missing RandomFront, EVT decoder/rejection, landing, attribution, replay, and traversal-order contracts using the existing Vitest conventions.
-4. Run the focused T6 tests and production build, update decision/handoff artifacts with the completed design and evidence, and commit the complete rework.
+1. Rebase `line/T6` onto the current `main`, inspect every conflict in the state and spotting UI paths, and preserve the semantics from both parents rather than choosing a side mechanically.
+2. Resolve `store.ts`, `StatusBar.tsx`, and `SimulationPanel.tsx` by retaining main's live-moisture behavior together with T6's spotting state, controls, provenance, and explicit research/approximation disclosures.
+3. Run focused state/UI tests covering the merged paths plus `npm run build`; record the exact resolution and evidence in the T6 decision and handoff artifacts.
+4. Commit the completed rebase with its updated run artifacts and confirm the worktree is clean.
