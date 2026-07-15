@@ -9,7 +9,7 @@ import { liveDeadFuelMoisture, type MoistureDataStatus } from '../engine/data/li
 import { IndexedDbMoistureSnapshotStore, type MoistureLivePolicy, type MoistureManifest } from '../engine/data/moistureStorage';
 import { fetchOpenMeteoField } from '../engine/data/openMeteo';
 import type { SourceMode } from '../engine/data/providers';
-import type { EmberEvent } from '../engine/spotting';
+import { FBFM40_ALBINI_APPROXIMATION_DISCLOSURE, type EmberEvent } from '../engine/spotting';
 import { ConstantEnvironmentField, DEFAULT_ENV, type BBox, type EnvironmentState, type GridConfig, type TickStats } from '../engine/types';
 import { buildElevationColorScale, type ElevationColorScale } from '../ui/elevationLayer';
 import type { MoistureClass } from '../ui/moistureLayer';
@@ -65,6 +65,7 @@ export interface SimStore {
   spottingEnabled: boolean;
   spottingData: EvtDataStatus;
   spottingTransportDisclosure: 'RESEARCH-ONLY · SPHERICAL-PROXY';
+  spottingAlbiniApproximationDisclosure: typeof FBFM40_ALBINI_APPROXIMATION_DISCLOSURE;
   emberEvents: readonly EmberEvent[];
   viewBbox: BBox | null;
 
@@ -283,6 +284,7 @@ export const useSimStore = create<SimStore>()((set, get) => {
       minutesPerTick: engine.tuning.minutesPerTick,
       spottingEnabled: engine.spottingEnabled,
       spottingData: spottingStatus,
+      spottingAlbiniApproximationDisclosure: engine.spottingAlbiniApproximationDisclosure,
       emberEvents: engine.emberEvents.entries(),
     });
     // Replay preserves target geometry, so defer its sole full repaint until
@@ -320,6 +322,7 @@ export const useSimStore = create<SimStore>()((set, get) => {
     spottingEnabled: engine.spottingEnabled,
     spottingData: spottingStatus,
     spottingTransportDisclosure: engine.spottingDisclosure,
+    spottingAlbiniApproximationDisclosure: engine.spottingAlbiniApproximationDisclosure,
     emberEvents: engine.emberEvents.entries(),
 
     play() {

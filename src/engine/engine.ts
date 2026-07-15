@@ -12,7 +12,8 @@ import {
   sampleConditionalRandomFrontDistanceM,
   samplePoisson,
   albiniMaximumDistanceM,
-  type AlbiniSurfaceFuelModel,
+  approximateAlbiniSurfaceFuelModelForFbfm40,
+  FBFM40_ALBINI_APPROXIMATION_DISCLOSURE,
   SPHERICAL_PROXY_DISCLOSURE,
 } from './spotting';
 import type { ProviderSet } from './data/providers';
@@ -82,6 +83,8 @@ export class SimulationEngine {
   spottingError: string | null = null;
   readonly emberEvents = new EmberEventRing();
   readonly spottingDisclosure = SPHERICAL_PROXY_DISCLOSURE;
+  /** Policy disclosure retained with UI and every inspected ember event. */
+  readonly spottingAlbiniApproximationDisclosure = FBFM40_ALBINI_APPROXIMATION_DISCLOSURE;
   /** Provider ownership is generation-scoped; dispose aborts replaced async work. */
   private readonly providers: ProviderSet;
   private disposed = false;
@@ -411,19 +414,19 @@ export class SimulationEngine {
         this.emberEvents.push(this.tick, from, -1, 0, intensity, windMps, grid.evt[from]!, EmberCalibrationProvenanceCode.GroupLevelEligibility, EmberEventOutcome.Rejected, EmberDiagnosticReasonCode.InvalidIntensity);
         continue;
       }
-      const albiniModel = this.albiniSurfaceFuelModel(fuel[from]);
-      if (!albiniModel) {
+      const albiniApproximation = approximateAlbiniSurfaceFuelModelForFbfm40(fuel[from]);
+      if (!albiniApproximation) {
         this.emberEvents.push(this.tick, from, -1, 0, intensity, windMps, grid.evt[from]!, EmberCalibrationProvenanceCode.GroupLevelEligibility, EmberEventOutcome.Rejected, EmberDiagnosticReasonCode.AlbiniOutsideDomain);
         continue;
       }
-      const dmaxM = albiniMaximumDistanceM(intensity, windMps, albiniModel);
+      const dmaxM = albiniMaximumDistanceM(intensity, windMps, albiniApproximation.model);
       if (!(dmaxM > 0) || !Number.isFinite(dmaxM)) {
-        this.emberEvents.push(this.tick, from, -1, 0, intensity, windMps, grid.evt[from]!, EmberCalibrationProvenanceCode.GroupLevelEligibility, EmberEventOutcome.Rejected, EmberDiagnosticReasonCode.InvalidAlbiniDistance);
+        this.emberEvents.push(this.tick, from, -1, 0, intensity, windMps, grid.evt[from]!, EmberCalibrationProvenanceCode.GroupLevelEligibility, EmberEventOutcome.Rejected, EmberDiagnosticReasonCode.InvalidAlbiniDistance, albiniApproximation.modelCode);
         continue;
       }
       const parameters = randomFrontParameters(intensity, windMps);
       if (!parameters) {
-        this.emberEvents.push(this.tick, from, -1, 0, intensity, windMps, grid.evt[from]!, EmberCalibrationProvenanceCode.GroupLevelEligibility, EmberEventOutcome.Rejected, EmberDiagnosticReasonCode.InvalidRandomFrontParameters);
+        this.emberEvents.push(this.tick, from, -1, 0, intensity, windMps, grid.evt[from]!, EmberCalibrationProvenanceCode.GroupLevelEligibility, EmberEventOutcome.Rejected, EmberDiagnosticReasonCode.InvalidRandomFrontParameters, albiniApproximation.modelCode);
         continue;
       }
       const emberRng = mulberry32(deriveSeed(deriveSeed(grid.seed, 0x454d4245), ((this.tick + 1) * grid.size + from) >>> 0));
@@ -431,29 +434,29 @@ export class SimulationEngine {
       for (let candidate = 0; candidate < count; candidate++) {
         const distanceM = sampleConditionalRandomFrontDistanceM(parameters, dmaxM, emberRng);
         if (distanceM === null) {
-          this.emberEvents.push(this.tick, from, -1, 0, intensity, windMps, grid.evt[from]!, EmberCalibrationProvenanceCode.GroupLevelEligibility, EmberEventOutcome.Rejected, EmberDiagnosticReasonCode.InvalidRandomFrontParameters);
+          this.emberEvents.push(this.tick, from, -1, 0, intensity, windMps, grid.evt[from]!, EmberCalibrationProvenanceCode.GroupLevelEligibility, EmberEventOutcome.Rejected, EmberDiagnosticReasonCode.InvalidRandomFrontParameters, albiniApproximation.modelCode);
           continue;
         }
         const landingRow = row - Math.round((distanceM * ctx.windTowardN) / grid.cellSizeM);
         const landingCol = col + Math.round((distanceM * ctx.windTowardE) / grid.cellSizeM);
         if (!grid.inBounds(landingRow, landingCol)) {
-          this.emberEvents.push(this.tick, from, -1, distanceM, intensity, windMps, grid.evt[from]!, EmberCalibrationProvenanceCode.GroupLevelEligibility, EmberEventOutcome.Rejected, EmberDiagnosticReasonCode.OutsideGrid);
+          this.emberEvents.push(this.tick, from, -1, distanceM, intensity, windMps, grid.evt[from]!, EmberCalibrationProvenanceCode.GroupLevelEligibility, EmberEventOutcome.Rejected, EmberDiagnosticReasonCode.OutsideGrid, albiniApproximation.modelCode);
           continue;
         }
         const to = grid.idx(landingRow, landingCol);
         if (state[to] !== CellState.Fuel || FUEL_BURNABLE[fuel[to]] === 0) {
-          this.emberEvents.push(this.tick, from, to, distanceM, intensity, windMps, grid.evt[from]!, EmberCalibrationProvenanceCode.GroupLevelEligibility, EmberEventOutcome.Rejected, EmberDiagnosticReasonCode.UnreceptiveTarget);
+          this.emberEvents.push(this.tick, from, to, distanceM, intensity, windMps, grid.evt[from]!, EmberCalibrationProvenanceCode.GroupLevelEligibility, EmberEventOutcome.Rejected, EmberDiagnosticReasonCode.UnreceptiveTarget, albiniApproximation.modelCode);
           continue;
         }
         const landingGate = this.registry.combinedLanding(ctx, from, to);
         if (!(landingGate > 0) || emberRng() >= Math.min(1, landingGate)) {
-          this.emberEvents.push(this.tick, from, to, distanceM, intensity, windMps, grid.evt[from]!, EmberCalibrationProvenanceCode.GroupLevelEligibility, EmberEventOutcome.Rejected, EmberDiagnosticReasonCode.LandingGateRejected);
+          this.emberEvents.push(this.tick, from, to, distanceM, intensity, windMps, grid.evt[from]!, EmberCalibrationProvenanceCode.GroupLevelEligibility, EmberEventOutcome.Rejected, EmberDiagnosticReasonCode.LandingGateRejected, albiniApproximation.modelCode);
           continue;
         }
         if (this.localProposal[to] === 0 && this.emberProposal[to] === 0) this.proposalTargets.push(to);
         this.emberProposal[to] = 1;
         if (this.emberSourceProposal[to] < 0 || from < this.emberSourceProposal[to]) this.emberSourceProposal[to] = from;
-        this.emberEvents.push(this.tick, from, to, distanceM, intensity, windMps, grid.evt[from]!, EmberCalibrationProvenanceCode.GroupLevelEligibility, EmberEventOutcome.Ignited, EmberDiagnosticReasonCode.Ignited);
+        this.emberEvents.push(this.tick, from, to, distanceM, intensity, windMps, grid.evt[from]!, EmberCalibrationProvenanceCode.GroupLevelEligibility, EmberEventOutcome.Ignited, EmberDiagnosticReasonCode.Ignited, albiniApproximation.modelCode);
       }
     }
 
@@ -562,14 +565,6 @@ export class SimulationEngine {
     }
   }
 
-  /** Explicit conservative FBFM40 → Albini Table-4 selection; no timber inference. */
-  private albiniSurfaceFuelModel(fuelCode: number): AlbiniSurfaceFuelModel | null {
-    if (fuelCode >= 101 && fuelCode <= 109) return 'short-grass';
-    if (fuelCode >= 121 && fuelCode <= 124) return 'grassy-understory';
-    if (fuelCode === 145) return 'mature-chaparral';
-    if (fuelCode >= 201 && fuelCode <= 204) return 'medium-conifer-slash';
-    return null;
-  }
   private sampleGridCenter(out: EnvironmentState): void {
     const { bbox } = this.grid;
     this.environmentField.sampleInto(

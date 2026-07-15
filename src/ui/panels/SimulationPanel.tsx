@@ -1,5 +1,6 @@
 import { useSimStore } from '../../state/store';
 import { Slider } from '../controls/Slider';
+import { FBFM40_ALBINI_APPROXIMATION_DISCLOSURE } from '../../engine/spotting';
 const UNAVAILABLE_SPOTTING = { mode: 'unavailable' as const, detail: 'LF2024 EVT eligibility unavailable', eligibleCells: 0, uncalibratedCells: 0 };
 
 export function SimulationPanel() {
@@ -13,6 +14,7 @@ export function SimulationPanel() {
   const spottingEnabled = useSimStore((s) => s.spottingEnabled ?? false);
   const spottingData = useSimStore((s) => s.spottingData ?? UNAVAILABLE_SPOTTING);
   const spottingTransportDisclosure = useSimStore((s) => s.spottingTransportDisclosure ?? 'RESEARCH-ONLY · SPHERICAL-PROXY');
+  const spottingAlbiniApproximationDisclosure = useSimStore((s) => s.spottingAlbiniApproximationDisclosure ?? FBFM40_ALBINI_APPROXIMATION_DISCLOSURE);
   const emberEvents = useSimStore((s) => s.emberEvents ?? []);
   const setSpottingEnabled = useSimStore((s) => s.setSpottingEnabled ?? (() => undefined));
   const setSpreadScale = useSimStore((s) => s.setSpreadScale);
@@ -88,7 +90,7 @@ export function SimulationPanel() {
       </div>
       <p className="panel-note">
         LF2024 EVT {spottingData.eligibleCells} eligible / {spottingData.uncalibratedCells} uncalibrated burnable cells · GROUP-LEVEL ELIGIBILITY.
-        Douglas-fir emission and transport are {spottingTransportDisclosure}; this is not an operational spotting prediction.
+        Douglas-fir emission and transport are {spottingTransportDisclosure}; {spottingAlbiniApproximationDisclosure}.
       </p>
       <div className="ctl-row">
         <span className="ctl-label">EMBER EVENTS</span>
@@ -97,7 +99,7 @@ export function SimulationPanel() {
       {emberEvents.slice(-8).reverse().map((event, index) => (
         <div className="ctl-row" key={`${event.tick}-${event.sourceCell}-${event.landingCell}-${index}`}>
           <span className="ctl-value ctl-detail">
-            T{event.tick} · {event.sourceCell} → {event.landingCell} · EVT {event.evtCode} · {event.provenance} · {event.distanceM.toFixed(0)} M · {event.reason.toUpperCase()} · {event.transport}
+            T{event.tick} · {event.sourceCell} → {event.landingCell} · EVT {event.evtCode} · {event.provenance} · {event.distanceM.toFixed(0)} M · {event.reason.toUpperCase()} · {event.transport} · {event.albiniModel ?? 'NO ALBINI MODEL'} · {event.albiniMapping ?? spottingAlbiniApproximationDisclosure}
           </span>
         </div>
       ))}

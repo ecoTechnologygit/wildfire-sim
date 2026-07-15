@@ -61,11 +61,14 @@ describe('moisture-input replay, degraded-live, and spotting controls', () => {
       spottingEnabled: true,
       spottingData: { mode: 'ready', detail: 'LF2024 EVT · 30 m native', eligibleCells: 3, uncalibratedCells: 2 },
       spottingTransportDisclosure: 'RESEARCH-ONLY · SPHERICAL-PROXY',
-      emberEvents: [{ tick: 4, sourceCell: 7, landingCell: 12, evtCode: 7035, provenance: 'GROUP-LEVEL ELIGIBILITY', distanceM: 120, reason: 'ignited', transport: 'RESEARCH-ONLY · SPHERICAL-PROXY' }],
+      spottingAlbiniApproximationDisclosure: 'FBFM40→ALBINI APPROXIMATION · NOT AN OPERATIONAL SPOTTING PREDICTION',
+      emberEvents: [{ tick: 4, sourceCell: 7, landingCell: 12, evtCode: 7035, provenance: 'GROUP-LEVEL ELIGIBILITY', distanceM: 120, reason: 'ignited', transport: 'RESEARCH-ONLY · SPHERICAL-PROXY', albiniModel: 'medium-conifer-slash', albiniMapping: 'FBFM40→ALBINI APPROXIMATION · NOT AN OPERATIONAL SPOTTING PREDICTION' }],
     });
     const markup = renderToStaticMarkup(createElement(SimulationPanel));
     expect(markup).toContain('GROUP-LEVEL ELIGIBILITY');
     expect(markup).toContain('EVT 7035');
     expect(markup).toContain('RESEARCH-ONLY · SPHERICAL-PROXY');
+    expect(markup).toContain('FBFM40→ALBINI APPROXIMATION · NOT AN OPERATIONAL SPOTTING PREDICTION');
+    expect(markup).toContain('medium-conifer-slash');
   });
 });

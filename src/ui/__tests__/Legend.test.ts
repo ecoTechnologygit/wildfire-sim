@@ -9,6 +9,10 @@ const view = vi.hoisted(() => ({
     elevationScale: null as null | { minM: number; maxM: number },
     moistureClass: '1h' as '1h' | '10h' | '100h',
     moistureData: { mode: 'ready' as 'loading' | 'ready' | 'error' | 'replay-unavailable', replay: false, snapshotId: 'snapshot-a', nbmValidHourMs: Date.UTC(2026, 5, 1, 12), gridMetValidDayMs: Date.UTC(2026, 5, 1), provenance: { oneHour: { kind: 'derived' as const, source: 'PREPARED NBM + PINNED NFDRS4', validTimeMs: Date.UTC(2026, 5, 1, 12), ageMs: 0 }, tenHour: { kind: 'derived' as const, source: 'PREPARED NBM + PINNED NFDRS4', validTimeMs: Date.UTC(2026, 5, 1, 12), ageMs: 0 }, hundredHour: { kind: 'direct' as const, source: 'PREPARED GRIDMET DIRECT', validTimeMs: Date.UTC(2026, 5, 1), ageMs: 0 } } },
+    spottingEnabled: true,
+    spottingData: { mode: 'ready' as const },
+    spottingTransportDisclosure: 'RESEARCH-ONLY · SPHERICAL-PROXY' as const,
+    spottingAlbiniApproximationDisclosure: 'FBFM40→ALBINI APPROXIMATION · NOT AN OPERATIONAL SPOTTING PREDICTION' as const,
     setDisplayMode: vi.fn(),
     setMoistureClass: vi.fn(),
   },
@@ -82,5 +86,12 @@ describe('exclusive base data legend', () => {
     markup = renderToStaticMarkup(createElement(Legend));
     expect(markup).toContain('40%'); expect(markup).toContain('DIRECT · PREPARED GRIDMET DIRECT');
     expect(markup).toContain('REPLAY · snapshot-a');
+  });
+  it('labels the FBFM40-to-Albini policy as a non-operational approximation while retaining EVT and transport qualifiers', () => {
+    view.state.displayMode = 'base';
+    const markup = renderToStaticMarkup(createElement(Legend));
+    expect(markup).toContain('GROUP-LEVEL ELIGIBILITY');
+    expect(markup).toContain('RESEARCH-ONLY · SPHERICAL-PROXY');
+    expect(markup).toContain('FBFM40→ALBINI APPROXIMATION · NOT AN OPERATIONAL SPOTTING PREDICTION');
   });
 });

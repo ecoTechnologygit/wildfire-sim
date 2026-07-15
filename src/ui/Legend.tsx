@@ -2,6 +2,7 @@ import { useSimStore, type DisplayMode } from '../state/store';
 import { FUEL_GROUPS } from '../engine/types';
 import { elevationLegendTicks } from './elevationLayer';
 import { MOISTURE_SCALES, type MoistureClass } from './moistureLayer';
+import { FBFM40_ALBINI_APPROXIMATION_DISCLOSURE } from '../engine/spotting';
 
 const GROUP_ORDER = [
   'grass', 'grass_shrub', 'shrub', 'timber_understory', 'timber_litter', 'slash', 'water', 'developed', 'barren',
@@ -25,6 +26,7 @@ export function Legend() {
   const spottingEnabled = useSimStore((state) => state.spottingEnabled);
   const spottingData = useSimStore((state) => state.spottingData);
   const spottingTransportDisclosure = useSimStore((state) => state.spottingTransportDisclosure);
+  const spottingAlbiniApproximationDisclosure = useSimStore((state) => state.spottingAlbiniApproximationDisclosure ?? FBFM40_ALBINI_APPROXIMATION_DISCLOSURE);
   const elevationSelectedButBlocked = displayMode === 'elevation' && engineStatus !== 'ready';
   const showElevation = displayMode === 'elevation' && engineStatus === 'ready' && elevationScale;
   const showMoisture = displayMode === 'moisture' && engineStatus === 'ready' && moistureData?.mode === 'ready';
@@ -78,6 +80,7 @@ export function Legend() {
           <span className="lg-chip">EMBER SPOTTING · {spottingData.mode.toUpperCase()}</span>
           <span className="lg-chip">GROUP-LEVEL ELIGIBILITY</span>
           <span className="lg-chip">{spottingTransportDisclosure}</span>
+          <span className="lg-chip">{spottingAlbiniApproximationDisclosure}</span>
         </div>
       )}
       {showElevation && (

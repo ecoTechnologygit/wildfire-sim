@@ -13,6 +13,9 @@ const view = vi.hoisted(() => ({
     elevationData: { mode: 'ready' as 'loading' | 'ready' | 'error', detail: '100% coverage' },
     retryElevation: vi.fn(),
     moistureData: { mode: 'ready' as 'loading' | 'ready' | 'error' | 'replay-unavailable', detail: 'retained composite', replay: true, snapshotId: 'm3-verified-abc', livePolicy: 'verified' as 'verified' | 'degraded', gridMetFreshnessLimitMs: 172_800_000 as number | undefined, coveragePct: 100 as number | undefined, nbmValidHourMs: Date.UTC(2026, 5, 1, 12) as number | undefined, gridMetValidDayMs: Date.UTC(2026, 5, 1) as number | undefined, nbmAgeMs: 3_600_000 as number | undefined, gridMetAgeMs: 86_400_000 as number | undefined },
+    spottingEnabled: true,
+    spottingData: { mode: 'ready' as const, detail: 'LF2024 EVT ready' },
+    spottingAlbiniApproximationDisclosure: 'FBFM40→ALBINI APPROXIMATION · NOT AN OPERATIONAL SPOTTING PREDICTION' as const,
   },
 }));
 
@@ -59,5 +62,11 @@ describe('StatusBar weather provenance', () => {
     view.state.moistureData.mode = 'loading'; view.state.moistureData.nbmValidHourMs = undefined; view.state.moistureData.gridMetValidDayMs = undefined; view.state.moistureData.nbmAgeMs = undefined; view.state.moistureData.gridMetAgeMs = undefined; view.state.moistureData.coveragePct = undefined;
     markup = renderToStaticMarkup(createElement(StatusBar)); expect(markup).toContain('DEGRADED LIVE · GRIDMET ≤72H · NOT FOR OPERATIONAL DECISIONS · COVERAGE — · NBM VALID — · NBM AGE — · GRIDMET VALID — · GRIDMET AGE —');
     view.state.moistureData.mode = 'replay-unavailable'; view.state.moistureData.replay = true; markup = renderToStaticMarkup(createElement(StatusBar)); expect(markup).toContain('DEAD-FUEL MOISTURE · REPLAY-UNAVAILABLE'); expect(markup).toContain('REPLAY · CURRENT-AGE EXEMPT · ORIGINAL DEGRADED LIVE POLICY');
+  });
+  it('discloses the non-operational FBFM40-to-Albini approximation beside the retained EVT and transport qualifiers', () => {
+    const markup = renderToStaticMarkup(createElement(StatusBar));
+    expect(markup).toContain('GROUP-LEVEL ELIGIBILITY');
+    expect(markup).toContain('RESEARCH-ONLY · SPHERICAL-PROXY');
+    expect(markup).toContain('FBFM40→ALBINI APPROXIMATION · NOT AN OPERATIONAL SPOTTING PREDICTION');
   });
 });

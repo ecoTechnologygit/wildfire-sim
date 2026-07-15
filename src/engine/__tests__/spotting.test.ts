@@ -5,14 +5,17 @@ import { FBFM } from '../types';
 import {
   ALBINI_SURFACE_FUEL_METADATA,
   DOUGLAS_FIR_EMISSION_PIECES_PER_MW_S,
+  FBFM40_ALBINI_APPROXIMATION_DISCLOSURE,
   EMBER_EVENT_CAPACITY,
   EmberCalibrationProvenanceCode,
   EmberDiagnosticReasonCode,
+  EmberAlbiniModelCode,
   EmberEventOutcome,
   EmberEventRing,
   RANDOM_FRONT,
   SPHERICAL_PROXY_DISCLOSURE,
   albiniMaximumDistanceM,
+  approximateAlbiniSurfaceFuelModelForFbfm40,
   expectedEmberCandidates,
   isDouglasFirEligibleEvt,
   randomFrontParameters,
@@ -63,15 +66,30 @@ describe('research-only deterministic ember contracts', () => {
     expect(randomFrontParameters(20, 0)).toBeNull();
   });
 
+  it('retains the existing FBFM40 selection only as a non-operational Albini approximation', () => {
+    expect(FBFM40_ALBINI_APPROXIMATION_DISCLOSURE).toBe('FBFM40→ALBINI APPROXIMATION · NOT AN OPERATIONAL SPOTTING PREDICTION');
+    expect(approximateAlbiniSurfaceFuelModelForFbfm40(FBFM.GR2)).toMatchObject({
+      model: 'short-grass',
+      modelCode: EmberAlbiniModelCode.ShortGrass,
+      disclosure: FBFM40_ALBINI_APPROXIMATION_DISCLOSURE,
+    });
+    expect(approximateAlbiniSurfaceFuelModelForFbfm40(FBFM.SB4)).toMatchObject({
+      model: 'medium-conifer-slash',
+      modelCode: EmberAlbiniModelCode.MediumConiferSlash,
+      disclosure: FBFM40_ALBINI_APPROXIMATION_DISCLOSURE,
+    });
+    expect(approximateAlbiniSurfaceFuelModelForFbfm40(FBFM.TU1)).toBeNull();
+  });
+
   it('retains typed EVT provenance and overwrites the fixed ring oldest-first without per-write lookup storage', () => {
     expect(isDouglasFirEligibleEvt(7018)).toBe(true);
     expect(isDouglasFirEligibleEvt(9999)).toBe(false);
     const events = new EmberEventRing();
     for (let tick = 0; tick <= EMBER_EVENT_CAPACITY; tick++) {
-      events.push(tick, tick, tick + 1, tick, 1, 2, 7035, EmberCalibrationProvenanceCode.GroupLevelEligibility, EmberEventOutcome.Ignited, EmberDiagnosticReasonCode.Ignited);
+      events.push(tick, tick, tick + 1, tick, 1, 2, 7035, EmberCalibrationProvenanceCode.GroupLevelEligibility, EmberEventOutcome.Ignited, EmberDiagnosticReasonCode.Ignited, EmberAlbiniModelCode.MediumConiferSlash);
     }
     expect(events.size).toBe(EMBER_EVENT_CAPACITY);
-    expect(events.entries()[0]).toMatchObject({ tick: 1, evtCode: 7035, provenance: 'GROUP-LEVEL ELIGIBILITY', reason: 'ignited' });
-    expect(events.entries().at(-1)).toMatchObject({ tick: EMBER_EVENT_CAPACITY, transport: SPHERICAL_PROXY_DISCLOSURE });
+    expect(events.entries()[0]).toMatchObject({ tick: 1, evtCode: 7035, provenance: 'GROUP-LEVEL ELIGIBILITY', reason: 'ignited', albiniModel: 'medium-conifer-slash', albiniMapping: FBFM40_ALBINI_APPROXIMATION_DISCLOSURE });
+    expect(events.entries().at(-1)).toMatchObject({ tick: EMBER_EVENT_CAPACITY, transport: SPHERICAL_PROXY_DISCLOSURE, albiniMapping: FBFM40_ALBINI_APPROXIMATION_DISCLOSURE });
   });
 });

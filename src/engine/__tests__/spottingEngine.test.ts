@@ -4,6 +4,7 @@ import { bboxFromCenter, gridConfigFromBBox } from '../grid';
 import { benchmarkDeadFuelMoisture, uniformElevation, uniformFuel } from '../data/synthetic';
 import { FBFM, ConstantEnvironmentField, DEFAULT_ENV } from '../types';
 import type { SpreadFactor } from '../factors';
+import { FBFM40_ALBINI_APPROXIMATION_DISCLOSURE } from '../spotting';
 
 function engine(spottingEnabled: boolean, withEvt: boolean, evtCode = 9999, factors: SpreadFactor[] = [], targetCols = 8, fuelCode = FBFM.GR2, spreadScale = 1000): SimulationEngine {
   return new SimulationEngine({
@@ -55,6 +56,7 @@ describe('spotting proposal integration', () => {
     const events = sim.emberEvents.entries();
     expect(events.length).toBeGreaterThan(0);
     expect(events.some((event) => event.provenance === 'GROUP-LEVEL ELIGIBILITY' && event.evtCode === 7035)).toBe(true);
+    expect(events.some((event) => event.albiniModel === 'short-grass' && event.albiniMapping === FBFM40_ALBINI_APPROXIMATION_DISCLOSURE)).toBe(true);
     const ignited = [...sim.grid.ignitionTick].filter((tick) => tick === 0).length;
     expect(ignited).toBe(sim.stats().ignitedThisTick + 1);
     // New ignition cells belong to the next frontier; only the original source made events this tick.

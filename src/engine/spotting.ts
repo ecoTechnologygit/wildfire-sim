@@ -12,6 +12,13 @@ import type { Rng } from './rng';
  */
 export const SPHERICAL_PROXY_DISCLOSURE = 'RESEARCH-ONLY · SPHERICAL-PROXY' as const;
 export const GROUP_ELIGIBILITY_DISCLOSURE = 'GROUP-LEVEL ELIGIBILITY' as const;
+/**
+ * Application-policy disclosure for the deliberately approximate FBFM40
+ * selection below. Albini (1983) and Scott & Burgan (2005) do not publish a
+ * direct FBFM40-to-Albini crosswalk. This research-only approximation MUST NOT
+ * be interpreted or used as an operational spotting prediction.
+ */
+export const FBFM40_ALBINI_APPROXIMATION_DISCLOSURE = 'FBFM40→ALBINI APPROXIMATION · NOT AN OPERATIONAL SPOTTING PREDICTION' as const;
 export const DOUGLAS_FIR_EMISSION_PIECES_PER_MW_S = 3.22;
 export const RANDOM_FRONT = Object.freeze({
   rhoAirKgM3: 1.2, rhoFuelKgM3: 542, dragCoefficient: 0.45, percentileZ: 0.45,
@@ -95,8 +102,44 @@ export function expectedEmberCandidates(intensityMWPerM: number, activeFrontLeng
   return Number.isFinite(lambda) && lambda > 0 ? lambda : 0;
 }
 
-/** The twelve fuel models to which Albini Table 4 applies; FBFM40 forest models are intentionally not inferred into these. */
+/** Albini Table-4 model names; any FBFM40 selection is an explicit application approximation, never a direct source crosswalk. */
 export type AlbiniSurfaceFuelModel = 'short-grass' | 'grassy-understory' | 'tall-grass' | 'hardwood-litter' | 'mature-chaparral' | 'young-chaparral' | 'dormant-brush' | 'southern-rough' | 'overgrown-slash' | 'light-conifer-slash' | 'medium-conifer-slash' | 'heavy-conifer-slash';
+export const EmberAlbiniModelCode = Object.freeze({
+  None: 0,
+  ShortGrass: 1,
+  GrassyUnderstory: 2,
+  MatureChaparral: 3,
+  MediumConiferSlash: 4,
+} as const);
+export type EmberAlbiniModelCode = (typeof EmberAlbiniModelCode)[keyof typeof EmberAlbiniModelCode];
+const EMBER_ALBINI_MODELS: readonly (AlbiniSurfaceFuelModel | null)[] = Object.freeze([
+  null, 'short-grass', 'grassy-understory', 'mature-chaparral', 'medium-conifer-slash',
+]);
+export interface Fbfm40AlbiniApproximation {
+  readonly model: AlbiniSurfaceFuelModel;
+  readonly modelCode: EmberAlbiniModelCode;
+  readonly disclosure: typeof FBFM40_ALBINI_APPROXIMATION_DISCLOSURE;
+}
+/**
+ * Deliberate application approximation, not a cited FBFM40-to-Albini crosswalk.
+ * It preserves the original class selection solely for research-only transport;
+ * callers MUST surface `disclosure` and MUST NOT use it operationally.
+ */
+export function approximateAlbiniSurfaceFuelModelForFbfm40(fuelCode: number): Fbfm40AlbiniApproximation | null {
+  if (fuelCode >= 101 && fuelCode <= 109) {
+    return { model: 'short-grass', modelCode: EmberAlbiniModelCode.ShortGrass, disclosure: FBFM40_ALBINI_APPROXIMATION_DISCLOSURE };
+  }
+  if (fuelCode >= 121 && fuelCode <= 124) {
+    return { model: 'grassy-understory', modelCode: EmberAlbiniModelCode.GrassyUnderstory, disclosure: FBFM40_ALBINI_APPROXIMATION_DISCLOSURE };
+  }
+  if (fuelCode === 145) {
+    return { model: 'mature-chaparral', modelCode: EmberAlbiniModelCode.MatureChaparral, disclosure: FBFM40_ALBINI_APPROXIMATION_DISCLOSURE };
+  }
+  if (fuelCode >= 201 && fuelCode <= 204) {
+    return { model: 'medium-conifer-slash', modelCode: EmberAlbiniModelCode.MediumConiferSlash, disclosure: FBFM40_ALBINI_APPROXIMATION_DISCLOSURE };
+  }
+  return null;
+}
 export interface AlbiniSurfaceFuelMetadata { readonly model: AlbiniSurfaceFuelModel; readonly coefficientASeconds: number; readonly exponentB: number; readonly source: string; }
 /** INT-RP-309 Table 4, E/I=A U^B, U at 10 m in m s⁻¹. */
 export const ALBINI_SURFACE_FUEL_METADATA: Readonly<Record<AlbiniSurfaceFuelModel, AlbiniSurfaceFuelMetadata>> = Object.freeze({
@@ -171,11 +214,13 @@ export function isDouglasFirEligibleEvt(code: number): boolean { return evtEligi
 
 export const EMBER_EVENT_CAPACITY = 4096;
 export const EmberEventOutcome = { Rejected: 0, Ignited: 1 } as const;
-export interface EmberEvent { readonly tick:number; readonly sourceCell:number; readonly landingCell:number; readonly distanceM:number; readonly intensityMWPerM:number; readonly windMps:number; readonly evtCode:number; readonly provenance: typeof EMBER_CALIBRATION_PROVENANCE[number]; readonly outcome:number; readonly reason: EmberDiagnosticReason; readonly transport: typeof SPHERICAL_PROXY_DISCLOSURE; }
+export type EmberAlbiniMapping = typeof FBFM40_ALBINI_APPROXIMATION_DISCLOSURE;
+export interface EmberEvent { readonly tick:number; readonly sourceCell:number; readonly landingCell:number; readonly distanceM:number; readonly intensityMWPerM:number; readonly windMps:number; readonly evtCode:number; readonly provenance: typeof EMBER_CALIBRATION_PROVENANCE[number]; readonly outcome:number; readonly reason: EmberDiagnosticReason; readonly transport: typeof SPHERICAL_PROXY_DISCLOSURE; readonly albiniModel: AlbiniSurfaceFuelModel | null; readonly albiniMapping: EmberAlbiniMapping; }
 /** Fixed typed storage. `push` performs no transient array or object allocation. */
 export class EmberEventRing {
   readonly tick=new Int32Array(EMBER_EVENT_CAPACITY); readonly sourceCell=new Int32Array(EMBER_EVENT_CAPACITY); readonly landingCell=new Int32Array(EMBER_EVENT_CAPACITY); readonly distanceM=new Float32Array(EMBER_EVENT_CAPACITY); readonly intensityMWPerM=new Float32Array(EMBER_EVENT_CAPACITY); readonly windMps=new Float32Array(EMBER_EVENT_CAPACITY); readonly evtCode=new Int16Array(EMBER_EVENT_CAPACITY); readonly provenance=new Uint8Array(EMBER_EVENT_CAPACITY); readonly outcome=new Uint8Array(EMBER_EVENT_CAPACITY); readonly reason=new Uint8Array(EMBER_EVENT_CAPACITY); private cursor=0; private count=0;
-  push(tick:number,sourceCell:number,landingCell:number,distanceM:number,intensityMWPerM:number,windMps:number,evtCode:number,provenance:EmberCalibrationProvenanceCode,outcome:number,reason:EmberDiagnosticReasonCode):void { const i=this.cursor; this.tick[i]=tick;this.sourceCell[i]=sourceCell;this.landingCell[i]=landingCell;this.distanceM[i]=distanceM;this.intensityMWPerM[i]=intensityMWPerM;this.windMps[i]=windMps;this.evtCode[i]=evtCode;this.provenance[i]=provenance;this.outcome[i]=outcome;this.reason[i]=reason;this.cursor=(i+1)%EMBER_EVENT_CAPACITY;if(this.count<EMBER_EVENT_CAPACITY)this.count++; }
+  readonly albiniModel=new Uint8Array(EMBER_EVENT_CAPACITY);
+  push(tick:number,sourceCell:number,landingCell:number,distanceM:number,intensityMWPerM:number,windMps:number,evtCode:number,provenance:EmberCalibrationProvenanceCode,outcome:number,reason:EmberDiagnosticReasonCode,albiniModel:EmberAlbiniModelCode=EmberAlbiniModelCode.None):void { const i=this.cursor; this.tick[i]=tick;this.sourceCell[i]=sourceCell;this.landingCell[i]=landingCell;this.distanceM[i]=distanceM;this.intensityMWPerM[i]=intensityMWPerM;this.windMps[i]=windMps;this.evtCode[i]=evtCode;this.provenance[i]=provenance;this.outcome[i]=outcome;this.reason[i]=reason;this.albiniModel[i]=albiniModel;this.cursor=(i+1)%EMBER_EVENT_CAPACITY;if(this.count<EMBER_EVENT_CAPACITY)this.count++; }
   clear():void{this.cursor=0;this.count=0;} get size():number{return this.count;}
-  entries():readonly EmberEvent[]{const out:EmberEvent[]=[];const start=(this.cursor-this.count+EMBER_EVENT_CAPACITY)%EMBER_EVENT_CAPACITY;for(let n=0;n<this.count;n++){const i=(start+n)%EMBER_EVENT_CAPACITY;out.push({tick:this.tick[i],sourceCell:this.sourceCell[i],landingCell:this.landingCell[i],distanceM:this.distanceM[i],intensityMWPerM:this.intensityMWPerM[i],windMps:this.windMps[i],evtCode:this.evtCode[i],provenance:EMBER_CALIBRATION_PROVENANCE[this.provenance[i]]!,outcome:this.outcome[i],reason:EMBER_DIAGNOSTIC_REASONS[this.reason[i]]!,transport:SPHERICAL_PROXY_DISCLOSURE});}return out;}
+  entries():readonly EmberEvent[]{const out:EmberEvent[]=[];const start=(this.cursor-this.count+EMBER_EVENT_CAPACITY)%EMBER_EVENT_CAPACITY;for(let n=0;n<this.count;n++){const i=(start+n)%EMBER_EVENT_CAPACITY;out.push({tick:this.tick[i],sourceCell:this.sourceCell[i],landingCell:this.landingCell[i],distanceM:this.distanceM[i],intensityMWPerM:this.intensityMWPerM[i],windMps:this.windMps[i],evtCode:this.evtCode[i],provenance:EMBER_CALIBRATION_PROVENANCE[this.provenance[i]]!,outcome:this.outcome[i],reason:EMBER_DIAGNOSTIC_REASONS[this.reason[i]]!,transport:SPHERICAL_PROXY_DISCLOSURE,albiniModel:EMBER_ALBINI_MODELS[this.albiniModel[i]] ?? null,albiniMapping:FBFM40_ALBINI_APPROXIMATION_DISCLOSURE});}return out;}
 }
