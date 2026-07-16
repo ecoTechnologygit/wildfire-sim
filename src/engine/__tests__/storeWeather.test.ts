@@ -45,6 +45,16 @@ vi.mock('../data/landfireEvt', () => ({
     },
   }),
 }));
+vi.mock('../data/landfireCbh', () => ({
+  landfireCbh: (onStatus?: (status: { mode: 'ready'; detail: string; coveredBurnableCells: number }) => void) => ({
+    id: 'cbh-test',
+    source: { name: 'test CBH', mode: 'live' },
+    fill(grid: { canopyBaseHeightM: Float32Array }) {
+      grid.canopyBaseHeightM.fill(5);
+      onStatus?.({ mode: 'ready', detail: '100% test coverage · MIXED-VINTAGE', coveredBurnableCells: grid.canopyBaseHeightM.length });
+    },
+  }),
+}));
 
 import { getEngine, useSimStore, waitForGeneration } from '../../state/store';
 

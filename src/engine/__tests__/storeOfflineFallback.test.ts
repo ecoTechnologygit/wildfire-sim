@@ -74,6 +74,17 @@ vi.mock('../data/landfireEvt', () => ({
   }),
 }));
 
+vi.mock('../data/landfireCbh', () => ({
+  landfireCbh: (onStatus?: (status: { mode: 'loading' | 'ready' | 'unavailable'; detail: string; coveredBurnableCells: number }) => void) => ({
+    id: 'cbh-test',
+    source: { name: 'LF2022 CBH test', mode: 'live' as const },
+    fill(grid: { canopyBaseHeightM: Float32Array }) {
+      grid.canopyBaseHeightM.fill(5);
+      onStatus?.({ mode: 'ready', detail: 'LF2022 CBH complete · MIXED-VINTAGE', coveredBurnableCells: grid.canopyBaseHeightM.length });
+    },
+  }),
+}));
+
 vi.mock('../data/openMeteo', async (importOriginal) => {
   const actual = await importOriginal() as ActualOpenMeteoModule;
   return {

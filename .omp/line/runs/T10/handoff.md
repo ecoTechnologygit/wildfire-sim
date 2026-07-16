@@ -6,5 +6,5 @@
 5. Grid crown classification/reason/source/tick arrays and `CrownEventRing` are fixed typed storage; reset clears diagnostics but retains CBH.
 6. Fire rendering only tints crown-initiated burning sources; burning/burned and ember attribution precedence plus O(front) uploads remain intact.
 7. The mandatory labels are `INITIATION DIAGNOSTIC ONLY · NO CROWN SPREAD MODEL` and `MIXED-VINTAGE · LF2022 CBH / LF2024 FUEL-VEGETATION`.
-8. CBH implements T9’s `PreparedProviderResult` from `0cb578f` with raw metadata JSON + GeoTIFF; do not add a normalized replay array.
-9. When T9’s collector lands, register successful `generation.providers.crown.prepared()` under dynamic role `crown`; omit unavailable crown rather than fabricating provenance.
+8. CBH implements landed T9 `PreparedProviderResult` with raw metadata JSON + GeoTIFF, single-owner `takePrepared`/`releasePrepared`, and burnable-cell-domain coverage with `nodata.count = 0`; do not add a normalized replay array.
+9. `manifestFor` registers a successful crown capture under dynamic prepared role `crown` (raw audit artifacts only, excluded from `inputs`); accepted-unavailable crown is omitted, never fabricated, and imported replays publish crown as `unavailable`.

@@ -43,6 +43,16 @@ vi.mock('../data/landfireEvt', () => ({
     };
   },
 }));
+vi.mock('../data/landfireCbh', () => ({
+  landfireCbh: (onStatus?: (status: { mode: 'ready'; detail: string; coveredBurnableCells: number }) => void) => {
+    controls.providerBuilds++;
+    return {
+      id: 'cbh-test', source: { name: 'LF2022 CBH test', mode: 'live' as const, url: 'https://example.test/cbh' },
+      fill(grid: { canopyBaseHeightM: Float32Array }) { grid.canopyBaseHeightM.fill(5); onStatus?.({ mode: 'ready', detail: 'LF2022 CBH complete · MIXED-VINTAGE', coveredBurnableCells: grid.canopyBaseHeightM.length }); },
+      prepared() { const metadata = new TextEncoder().encode('{"name":"Landfire_LF2022/LF2022_CBH_CONUS"}').buffer; const geotiff = new TextEncoder().encode('cbh geotiff raw').buffer; return { providerId: 'landfire-lf2022-cbh-conus', providerVersion: 'LF2022_CBH_CONUS', source: { name: 'LF2022 CBH test', mode: 'live' as const, url: 'https://example.test/cbh' }, requestedAtMs: controls.oldValidTimeMs, retrievedAtMs: controls.oldValidTimeMs + 1, validTimesMs: [], coverage: { coveredCells: 120000, totalCells: 120000, percent: 100 }, resolution: { x: 30, y: 30, unit: 'm' as const }, nodata: { count: 0, value: -9999 }, configurationIdentity: 'cbh-test', rawArtifacts: [{ role: 'service-metadata', contentType: 'application/json', sourceUrl: 'https://example.test/cbh?f=pjson', bytes: metadata }, { role: 'cbh-geotiff', contentType: 'image/tiff', sourceUrl: 'https://example.test/cbh/exportImage', bytes: geotiff }] }; },
+    };
+  },
+}));
 
 import { importRunBundle as verifyBundle } from '../data/runBundle';
 import { getEngine, useSimStore, waitForGeneration } from '../../state/store';
@@ -58,6 +68,13 @@ describe('portable store import lifecycle', () => {
     const originalEngine = getEngine();
     const originalManifest = state.runManifest;
     expect(originalManifest).not.toBeNull();
+    expect(originalManifest!.providers.crown?.providerId).toBe('landfire-lf2022-cbh-conus');
+    expect(originalManifest!.inputs).not.toHaveProperty('crown');
+    expect(originalManifest!.bundleArtifacts.filter((artifact) => artifact.sourceRelationship.sourceRole === 'crown').map((artifact) => [artifact.role, artifact.path])).toEqual([
+      ['raw', 'raw/crown/01-service-metadata.bin'],
+      ['raw', 'raw/crown/02-cbh-geotiff.bin'],
+    ]);
+    expect(originalManifest!.bundleArtifacts.filter((artifact) => artifact.role === 'normalized')).toHaveLength(7);
 
     state.setDisplayMode('base');
     expect(getEngine()).toBe(originalEngine);
@@ -90,6 +107,8 @@ describe('portable store import lifecycle', () => {
     expect(state.engineDetail).toContain('REPLAY — NOT CURRENT CONDITIONS');
     expect(state.runManifest?.id).toBe(originalManifest?.id);
     expect(state.runManifest?.providers.moisture.validTimesMs).toContain(controls.oldValidTimeMs);
+    expect(state.runManifest?.providers.crown?.providerId).toBe('landfire-lf2022-cbh-conus');
+    expect(state.crownData?.mode).toBe('unavailable');
 
     const importedEngine = getEngine();
     const immutableManifest = state.runManifest;

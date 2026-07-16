@@ -231,4 +231,25 @@ describe('official LF2022 CBH provider', () => {
     new Uint8Array(firstBytes)[0] = 0;
     expect(new Uint8Array(provider.prepared!()!.rawArtifacts[0]!.bytes)[0]).not.toBe(0);
   });
+
+  it('transfers capture bytes exactly once and releases them on discard or dispose', async () => {
+    const grid = decodedGrid();
+    installDecodedImage();
+    installCbhFetch();
+    const provider = landfireCbh();
+    await provider.fill(grid);
+    expect(provider.takePrepared?.()).toMatchObject({ providerId: 'landfire-lf2022-cbh-conus' });
+    expect(provider.takePrepared?.()).toBeNull();
+    expect(provider.prepared?.()).toBeNull();
+
+    installCbhFetch();
+    await provider.fill(grid);
+    provider.releasePrepared?.();
+    expect(provider.prepared?.()).toBeNull();
+
+    installCbhFetch();
+    await provider.fill(grid);
+    provider.dispose?.();
+    expect(provider.prepared?.()).toBeNull();
+  });
 });
