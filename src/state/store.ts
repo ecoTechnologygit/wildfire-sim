@@ -437,8 +437,14 @@ async function manifestFor(generation: Generation): Promise<RunManifest> {
   }));
   const solvedWindArtifact = artifacts.find((artifact) => artifact.role === 'raw' && artifact.sourceRelationship.sourceRole === 'windField' && artifact.name === 'solved-series');
   const windSeries = generation.resolvedTerrainWind?.series;
-  const windProvenance = windSeries?.provenance as undefined | { readonly sourceMetadata?: Readonly<Record<string, unknown>>; readonly sourceCellIdentities?: readonly string[]; readonly mapping?: Readonly<Record<string, unknown>> };
-  if (windSeries && solvedWindArtifact && (!windProvenance?.sourceMetadata || !Array.isArray(windProvenance.sourceCellIdentities) || windProvenance.sourceCellIdentities.length === 0 || windProvenance.sourceCellIdentities.some((id) => typeof id !== 'string' || id.length === 0) || !windProvenance.mapping)) throw new Error('Solved terrain wind series lacks bound source metadata/cell identities; refusing unverifiable manifest.');
+  const metadataValue = windSeries?.provenance.sourceMetadata;
+  const cellIdsValue = windSeries?.provenance.sourceCellIdentities;
+  const mappingValue = windSeries?.provenance.mapping;
+  /** Runtime-narrowed plain record; the Record view is what the manifest schema serializes. */
+  const provenanceMetadata = metadataValue && typeof metadataValue === 'object' && !Array.isArray(metadataValue) ? metadataValue as Readonly<Record<string, unknown>> : undefined;
+  const provenanceCellIds: readonly string[] | undefined = Array.isArray(cellIdsValue) && cellIdsValue.length > 0 && cellIdsValue.every((id) => typeof id === 'string' && id.length > 0) ? cellIdsValue : undefined;
+  const provenanceMapping = mappingValue && typeof mappingValue === 'object' && !Array.isArray(mappingValue) ? mappingValue : undefined;
+  if (windSeries && solvedWindArtifact && (!provenanceMetadata || !provenanceCellIds || !provenanceMapping)) throw new Error('Solved terrain wind series lacks bound source metadata/cell identities; refusing unverifiable manifest.');
   const windField = windSeries && solvedWindArtifact ? {
     methodVersion: windSeries.provenance.methodVersion as string,
     selectedWindMode: 'terrain-solved-10m' as const,
@@ -450,9 +456,9 @@ async function manifestFor(generation: Generation): Promise<RunManifest> {
     rawHashes: prepared.windField?.rawArtifacts ? await Promise.all(prepared.windField.rawArtifacts.map(async (artifact) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', artifact.bytes)), (byte) => byte.toString(16).padStart(2, '0')).join(''))) : [],
     normalizedHashes: await Promise.all(windSeries.frames.map(async (frame) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new Uint8Array(frame.eastMps))), (byte) => byte.toString(16).padStart(2, '0')).join(''))),
     /** Actual validated source metadata, cell identities, and mapping data bound by the provider at solve time — never prose placeholders. */
-    sourceMetadata: windProvenance!.sourceMetadata!,
-    sourceCellIdentities: [...windProvenance!.sourceCellIdentities!],
-    mapping: canonicalJson(windProvenance!.mapping),
+    sourceMetadata: provenanceMetadata!,
+    sourceCellIdentities: [...provenanceCellIds!],
+    mapping: canonicalJson(provenanceMapping),
     equations: [windSeries.diagnostics[0]?.equation ?? 'weighted continuity projection'],
     constants: { kappa: 0.4, charnockAlpha: 0.018 },
     mesh: windSeries.diagnostics[0]?.mesh,

@@ -1,9 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { mapNbmFrameToBoundary, type NbmCaptureFrame } from '../data/nbmGrib';
 import { TerrainWindEnvironmentField, buildWindFieldSeries, forestRaupachRoughness, solveWindFrame, type WindSurfaceProperties } from '../data/windField';
-import { preparedWindFieldProvider } from '../data/windFieldProvider';
 import { prepareWindFieldInWorker } from '../workers/windFieldWorker';
-import { SimGrid } from '../grid';
 function mesh(rows = 3, cols = 3) { return { rows, cols, levels: 4, cellSizeM: 30, terrainM: new Float32Array(Array.from({ length: rows * cols }, (_, i) => (i % cols) * 10)), levelFractions: [0, .25, .6, 1] }; }
 function boundary(rows = 3, cols = 3) { return { validTimeMs: 0, rows, cols, eastMps: new Float32Array(rows * cols).fill(5), northMps: new Float32Array(rows * cols).fill(2) }; }
 function sourceFrame(rows: number, cols: number): NbmCaptureFrame {
@@ -75,13 +73,8 @@ describe('T11 clean-room 3-D wind contract', () => {
     expect(series.frames[1].northMps[0]).toBe(0);
     expect(() => buildWindFieldSeries(frames, oneCellMesh, {}, { surfaces: [calm] })).toThrow(/frame count/);
   });
-  it('rejects budgets above hard 128 MiB and incomplete production capture inputs', async () => {
+  it('rejects budgets above the hard 128 MiB worker ceiling', async () => {
     const frames = Array.from({ length: 2 }, (_, i) => ({ ...boundary(), validTimeMs: i + 1 }));
     await expect(prepareWindFieldInWorker(frames, mesh(), { forceInline: true, budget: { maxMemoryBytes: 128 * 1024 * 1024 + 1 } })).rejects.toThrow(/128 MiB/);
-    const series = buildWindFieldSeries(Array.from({ length: 25 }, (_, i) => ({ ...boundary(), validTimeMs: i + 1 })), mesh());
-    const capture = { nbm: { bbox: { west: 0, south: 0, east: 1, north: 1 }, haloCells: 1, cycleTimeMs: 0, frames: [], sourceGrid: { name: 'NBM-CONUS-2.5km', resolutionM: 2500, rows: 6, cols: 6, west: 0, south: 0, east: 6, north: 6, scanOrder: 'west-to-east,north-to-south' } }, lai: {} as never, canopyHeight: {} as never, lifeformClass: ['grass'], waterState: [false] } as const;
-    const provider = preparedWindFieldProvider({ series, capture: capture as never, mesh: mesh() });
-    const grid = new SimGrid({ rows: 3, cols: 3, cellSizeM: 30, bbox: { west: 0, south: 0, east: 1, north: 1 }, seed: 1 });
-    await expect(provider.fill(grid)).rejects.toThrow(/lifeform and water-state/);
   });
 });

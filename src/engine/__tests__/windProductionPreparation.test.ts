@@ -45,10 +45,10 @@ function grid(): SimGrid { return new SimGrid({ rows: 2, cols: 2, cellSizeM: 30,
 describe('T11 production terrain-wind preparation consumes the validators', () => {
   it('validates captures, maps geographically, solves per-frame surfaces, and binds real provenance', async () => {
     let solved: WindFieldSeries | null = null;
-    const provider = preparedWindFieldProvider({ series: previewSeries(), capture: await captureInputs(), mesh: MESH, sourceUrl: 'https://nomads.ncep.noaa.gov/nbm', onSolved: (series) => { solved = series; } });
+    const provider = preparedWindFieldProvider({ series: previewSeries(), capture: await captureInputs(), mesh: MESH, sourceUrl: 'https://nomads.ncep.noaa.gov/nbm', onSolved: (result) => { solved = result; } });
     await provider.fill(grid());
-    expect(solved).not.toBeNull();
-    const series = solved! as WindFieldSeries;
+    if (!solved) throw new Error('onSolved was never invoked');
+    const series: WindFieldSeries = solved;
     expect(series.frames).toHaveLength(25);
     /** Frame 0 is calm across the horizon: zero-wind water Charnock z0=0 is accepted and the whole field is zero. */
     expect(Array.from(series.frames[0].eastMps)).toEqual([0, 0, 0, 0]);
@@ -60,14 +60,18 @@ describe('T11 production terrain-wind preparation consumes the validators', () =
     const charnock = solveCharnock(2);
     const expectedWater10m = (10 / 240) * (charnock.frictionVelocityMps / 0.4) * Math.log(240 / charnock.z0M);
     expect(windy.eastMps[2]).toBeCloseTo(expectedWater10m, 5);
-    /** Real bound source metadata, never prose placeholders. */
-    const provenance = series.provenance as { sourceMetadata: { nbm: { frames: readonly { sha256: string; leadHours: number }[]; haloCells: number; cycleTimeMs: number }; lai: { rawSha256: string; granuleIds: readonly string[] }; canopyHeight: { rawSha256: string; sourceUrl: string } }; sourceCellIdentities: readonly string[]; mapping: { method: string; haloCells: number; source: { rows: number; cols: number } } };
-    expect(provenance.sourceMetadata.nbm.frames).toHaveLength(25);
-    expect(provenance.sourceMetadata.nbm.frames[0].sha256).toMatch(/^[a-f0-9]{64}$/);
-    expect(provenance.sourceMetadata.nbm.cycleTimeMs).toBe(CYCLE);
-    expect(provenance.sourceMetadata.lai.granuleIds).toEqual(['MCD15A2H.A2026185.H09V05']);
-    expect(provenance.sourceCellIdentities).toEqual(['LF2022_CH_CONUS:0', 'MCD15A2H.A2026185.H09V05:0']);
-    expect(provenance.mapping).toMatchObject({ method: 'geographic-bilinear-cell-center', haloCells: 1, source: { rows: 6, cols: 6 } });
+    /** Real bound source metadata, never prose placeholders: assert against the exact fixture-derived identities. */
+    const nbm = await nbmCapture();
+    const frameHashes = await Promise.all(nbm.frames.map((frame) => sha256(frame.rawBytes)));
+    expect(series.provenance).toMatchObject({
+      sourceMetadata: {
+        nbm: { grid: 'NBM-CONUS-2.5km', cycleTimeMs: CYCLE, haloCells: 1, frames: nbm.frames.map((frame, lead) => ({ leadHours: lead, validTimeMs: CYCLE + lead * 3_600_000, sha256: frameHashes[lead], byteLength: frame.byteLength })) },
+        lai: { granuleIds: ['MCD15A2H.A2026185.H09V05'], appEearsTaskId: 'APP-t11', qaGoodCells: 1 },
+        canopyHeight: { dataset: 'LF2022_CH_CONUS', sourceUrl: 'https://landfire.gov/ch' },
+      },
+      sourceCellIdentities: ['LF2022_CH_CONUS:0', 'MCD15A2H.A2026185.H09V05:0'],
+      mapping: { method: 'geographic-bilinear-cell-center', haloCells: 1, source: { rows: 6, cols: 6 }, target: { rows: 2, cols: 2 } },
+    });
     /** Raw artifacts derive from the validated captures with official content types. */
     const prepared = provider.prepared?.();
     expect(prepared?.rawArtifacts).toHaveLength(27);
@@ -96,5 +100,10 @@ describe('T11 production terrain-wind preparation consumes the validators', () =
     const capture = { ...(await captureInputs()), nbm: { ...nbm, bbox: { west: 2, south: 2, east: 4, north: 4.5 } } };
     const provider = preparedWindFieldProvider({ series: previewSeries(), capture, mesh: MESH });
     await expect(provider.fill(grid())).rejects.toThrow(/bbox/);
+  });
+  it('fails closed on incomplete lifeform/water-state arrays', async () => {
+    const capture: TerrainWindCaptureInputs = { ...(await captureInputs()), lifeformClass: ['grass'], waterState: [false] };
+    const provider = preparedWindFieldProvider({ series: previewSeries(), capture, mesh: MESH });
+    await expect(provider.fill(grid())).rejects.toThrow(/lifeform and water-state/);
   });
 });
