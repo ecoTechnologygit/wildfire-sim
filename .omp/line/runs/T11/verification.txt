@@ -1,8 +1,5 @@
-npx vitest run src/engine/__tests__/windField.test.ts src/engine/__tests__/windInputValidation.test.ts
-PASS 2 files, 5 tests
-
-npx vitest run src/engine/__tests__/runBundle.test.ts src/engine/__tests__/completeProfile.test.ts src/engine/__tests__/windIntegration.test.ts src/engine/__tests__/windField.test.ts src/engine/__tests__/windInputValidation.test.ts
-PASS 5 files, 18 tests
+npx vitest run src/engine/__tests__/windField.test.ts src/engine/__tests__/windInputValidation.test.ts src/engine/__tests__/windIntegration.test.ts src/engine/__tests__/runBundle.test.ts src/engine/__tests__/completeProfile.test.ts src/engine/__tests__/storeReadiness.test.ts src/engine/__tests__/storeInitialRecovery.test.ts src/ui/__tests__/StatusBar.test.ts
+PASS 8 files, 35 tests
 
 npm run build
-PASS tsc --noEmit and vite build (Vite 6.4.3; 151 modules transformed)
+PASS tsc --noEmit and vite build (Vite 6.4.3; 152 modules transformed)

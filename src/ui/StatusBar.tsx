@@ -8,6 +8,8 @@ import { WIND_FIELD_DISCLOSURE } from '../engine/data/windField';
 export function StatusBar() {
   const stats = useSimStore((s) => s.stats);
   const risk = useSimStore((s) => s.risk);
+  const windFieldStatus = useSimStore((s) => s.windFieldStatus ?? 'raw-nbm');
+  const windFieldDetail = useSimStore((s) => s.windFieldDetail ?? 'Raw NBM comparison-only; terrain-solved mode unavailable until complete validated import.');
   const weatherSampleLabel = useSimStore((s) => s.weatherSampleLabel);
   const running = useSimStore((s) => s.running);
   const engineStatus = useSimStore((s) => s.engineStatus);
@@ -86,9 +88,9 @@ export function StatusBar() {
           LF2022 CBH · {CROWN_MIXED_VINTAGE_PROVENANCE} · {CROWN_INITIATION_DISCLOSURE}
         </span>
       </div>
-      <div className="metric metric-inputs" title={WIND_FIELD_DISCLOSURE}>
-        <span className="metric-label">WIND FIELD · RAW/SOLVED DISCLOSURE</span>
-        <span className="metric-value input-live">{WIND_FIELD_DISCLOSURE}</span>
+      <div className="metric metric-inputs" title={windFieldDetail}>
+        <span className="metric-label">WIND FIELD · {windFieldStatus.toUpperCase()}</span>
+        <span className={`metric-value input-${windFieldStatus === 'error' ? 'error' : 'live'}`}>{windFieldDetail} · {WIND_FIELD_DISCLOSURE}</span>
       </div>
       <div className="statusbar-spacer" />
 
