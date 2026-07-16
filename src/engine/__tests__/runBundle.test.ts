@@ -148,7 +148,7 @@ describe('canonical run manifest and portable ZIP', () => {
     await expect(importRunBundle(setCompressionMethod(archive, 8))).rejects.toThrow(/unsupported flags or compression/);
   });
 
-  it('rejects SHA tampering, geometry mismatch, incomplete coverage, schema mismatch, and size excess', async () => {
+  it('rejects SHA tampering, geometry, coverage, capture policy, schema, and size violations', async () => {
     const sample = await fixture();
     const corruptedBytes: Record<string, ArrayBuffer> = { ...sample.artifactBytes, 'normalized/fuel.bin': new Uint8Array([9, 9, 9, 9]).buffer };
     const corruptHash = await sha256(corruptedBytes['normalized/fuel.bin']);
@@ -178,6 +178,10 @@ describe('canonical run manifest and portable ZIP', () => {
     const invalidSchema: Record<string, unknown> = { ...sample.manifest, schemaVersion: 2 };
     const schemaEntries = [{ path: 'manifest.json', bytes: encoder.encode(canonicalJson(invalidSchema)) }, ...sample.entries.slice(1)];
     await expect(importRunBundle(createStoredZip(schemaEntries))).rejects.toThrow(/schema version/);
+
+    const incompatiblePolicy = { ...sample.manifest, freshnessPolicy: { ...sample.manifest.freshnessPolicy, currentAgeExemptOnReplay: false } };
+    const policyEntries = [{ path: 'manifest.json', bytes: encoder.encode(canonicalJson(incompatiblePolicy)) }, ...sample.entries.slice(1)];
+    await expect(importRunBundle(createStoredZip(policyEntries))).rejects.toThrow(/freshness policy is incompatible/);
 
     expect(() => createStoredZip([{ path: 'huge.bin', bytes: new Uint8Array(RUN_BUNDLE_LIMITS.entryBytes + 1) }])).toThrow(/size limit/);
   });
