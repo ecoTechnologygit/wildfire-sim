@@ -1,0 +1,2134 @@
+d8f18e7 T10: drop Buffer from the raster byte comparison
+0afd79f T10: compare fallback rasters at memcmp speed to unblock the suite deadline
+00bd609 T10: integrate crown provenance with landed T9 collector
+50ae312 T10: add crown initiation diagnostics
+
+diff --git a/.omp/line/runs/T10/decision.md b/.omp/line/runs/T10/decision.md
+new file mode 100644
+index 0000000..a97a6bf
+--- /dev/null
++++ b/.omp/line/runs/T10/decision.md
+@@ -0,0 +1,29 @@
++# T10 decision record
++
++## Initiation-only physics
++The engine applies the card’s Van Wagner (1977) primary threshold exactly as `Icrit_kW/m = (0.010 × CBH_m)^1.5`. The Rothermel Byram seam remains typed in MW/m and crosses an explicit `× 1,000` unit boundary before comparison. Equality is classified as crown-initiated. Zero/non-finite intensity, non-positive/non-finite CBH, and unavailable canopy data are rejected with distinct typed reason codes. This is diagnostic output only: it is never read by proposal probability, ember transport, burn timers, state transitions, or fuel consumption.
++
++## Frozen-frontier determinism and storage
++Crown evaluation uses the already frozen, numeric-sorted tick-start frontier after ordinary local proposals have consumed their established environment/RNG sequence. One allocation-free scalar Rothermel/Byram computation is retained per source and reused by spotting, preserving ember values while avoiding a second result object. Each evaluated source updates preallocated typed classification/reason/source/tick rasters and a preallocated 4,096-slot structure-of-arrays event ring. Ring insertion overwrites the oldest slot modulo capacity; object allocation occurs only when the UI explicitly asks for decoded entries.
++
++## Provider and failure policy
++The provider uses only the official `LF2022_CBH_CONUS` ImageServer. It validates dataset identity, thematic signed-16-bit encoding, `-9999`, 30 m service and GeoTIFF resolution, content types, sample count/domain, and embedded georeferencing before staging. LANDFIRE’s documented “meters * 10” representation is converted once with `raw / 10`. Installation is atomic and requires valid CBH coverage for every burnable cell. Provider failure makes crown diagnosis unavailable after settling but does not disable ordinary surface simulation.
++
++## Provenance and portable seam
++Every diagnostic exposes `MIXED-VINTAGE · LF2022 CBH / LF2024 FUEL-VEGETATION`; no text implies matched stand vintages. The CBH provider implements the landed T9 `PreparedProviderResult` contract (main `e28eec5`), returns defensive 100%-coverage acquisition identity over the burnable-cell domain, and retains both raw metadata JSON and GeoTIFF responses. T9 owns the portable manifest/ZIP schema; T10 intentionally does not extend the stale T8 RunManifest or normalized six-array replay contract. The follow-on integration registers the successful crown capture in T9’s dynamic prepared-provider collector; unavailable crown state is omitted rather than fabricated.
++
++## Rebase onto landed T9 (main `22de567`)
++`line/T10` was rebased onto main after T9 landed. `providers.ts` conflicts resolved in favor of the landed canonical contract (adds `normalization`/`captureFreshness`, `ownPreparedProviderResult`, `takePrepared`/`releasePrepared`); T10 keeps only its `crown?: LayerProvider` ProviderSet extension. `store.ts` conflicts resolved by grafting T10’s crown status/provider/tick wiring onto T9’s rewritten generation lifecycle (imported-replay branch, `providers` on Generation, `publishState`, capture release).
++
++## Crown collector adapter
++`manifestFor` transfers a successful crown capture (`takePrepared` first, `prepared` fallback, never the test fixture) into the extensible prepared-role registry under dynamic role `crown`. Crown contributes only `raw/crown/01-service-metadata.bin` and `raw/crown/02-cbh-geotiff.bin` audit artifacts plus a `providers.crown` provenance entry with a `none` freshness assertion; it never appears in the fixed five `inputs` roles and adds no normalized artifact (the canonical set stays at seven). Unavailable crown is omitted entirely. To satisfy landed validation (`coverage covered==total, percent==100`; non-fuel `nodata.count == 0`), the provider declares its truthful coverage domain — every burnable cell, guaranteed by the fail-closed complete-coverage guard — with `nodata { count: 0, value: -9999 }` documenting the service sentinel. `releaseGenerationCaptures` also releases crown bytes, and the provider clears its capture on take/release/dispose exactly like the landed providers.
++
++## Rendering and inspection
++Crown-initiated burning sources receive a magenta diagnostic tint inside the existing opaque burning-state branch. Ember/both channel markers and burned-state precedence remain earlier/higher-priority outcomes, and the existing O(front) tick paint/dirty-band upload path is unchanged. A bounded panel shows the newest eight decoded events, provider/error status, equations/units/citation, capacity, scope warning, and mixed-vintage identity; legend and status bar repeat the non-spread qualifier.
++
++## Alternatives rejected
++- A crown ROS multiplier, crown cell state, canopy consumption, or secondary spread model: explicitly outside V1 and scientifically unsupported by initiation alone.
++- Treating CBH failure as a surface-generation failure: contradicts the fail-closed diagnostic/ordinary-surface contract.
++- Guessing or interpolating missing CBH: violates complete official coverage and provenance requirements.
++- Adding CBH to T8’s captured six-array profile or inventing a parallel manifest field: would diverge from T9’s canonical portable contract.
++- Evaluating in insertion order or during local neighbor traversal: would make audit order depend on ignition/source traversal.
+diff --git a/.omp/line/runs/T10/handoff.md b/.omp/line/runs/T10/handoff.md
+new file mode 100644
+index 0000000..e6e0b8f
+--- /dev/null
++++ b/.omp/line/runs/T10/handoff.md
+@@ -0,0 +1,10 @@
++# T10 handoff
++1. Crown V1 is initiation diagnosis only; never feed its typed rasters/events back into ROS, spread, embers, state, or canopy consumption.
++2. LF2022 CBH raw values are official meters × 10; `landfireCbh` validates S16/30 m/-9999/georeferencing/domain and installs `raw / 10` atomically.
++3. Provider failure settles `crownReady`, leaves surface simulation publishable, and produces unavailable/rejected crown diagnostics rather than guessed CBH.
++4. Frozen sources are classified in numeric order; `sourceByramIntensityMWPerM` is reused by spotting so crown evaluation consumes no RNG and changes no ember result.
++5. Grid crown classification/reason/source/tick arrays and `CrownEventRing` are fixed typed storage; reset clears diagnostics but retains CBH.
++6. Fire rendering only tints crown-initiated burning sources; burning/burned and ember attribution precedence plus O(front) uploads remain intact.
++7. The mandatory labels are `INITIATION DIAGNOSTIC ONLY · NO CROWN SPREAD MODEL` and `MIXED-VINTAGE · LF2022 CBH / LF2024 FUEL-VEGETATION`.
++8. CBH implements landed T9 `PreparedProviderResult` with raw metadata JSON + GeoTIFF, single-owner `takePrepared`/`releasePrepared`, and burnable-cell-domain coverage with `nodata.count = 0`; do not add a normalized replay array.
++9. `manifestFor` registers a successful crown capture under dynamic prepared role `crown` (raw audit artifacts only, excluded from `inputs`); accepted-unavailable crown is omitted, never fabricated, and imported replays publish crown as `unavailable`.
+diff --git a/.omp/line/runs/T10/plan.md b/.omp/line/runs/T10/plan.md
+new file mode 100644
+index 0000000..8eafbb4
+--- /dev/null
++++ b/.omp/line/runs/T10/plan.md
+@@ -0,0 +1,18 @@
++# T10 plan
++
++## Approach
++1. Recover and read the full task card, then map the existing T8 generation lifecycle, provider contracts, engine frontier phases, diagnostic storage, renderer precedence, store status, and focused test conventions.
++2. Coordinate all shared manifest/provider provenance fields and shared UI/store touch points with T9; extend its contract rather than defining a second schema.
++3. Add the official LF2022 canopy-base-height provider with fail-closed metadata/content validation, correct source-unit conversion, mixed-vintage identity, and atomic generation integration.
++4. Implement cited Van Wagner crown-initiation intensity diagnostics at the frozen source frontier with explicit MW/m to kW/m conversion, allocation-free per-cell classification/source rasters, and a deterministic 4,096-entry typed event ring. Keep diagnostics observational only.
++5. Add crown-specific rendering, inspection, legend/status labels, and focused provider/physics/determinism/ring/store/UI tests without changing fire precedence, uploads, surface spread, embers, state transitions, or canopy consumption.
++
++## Expected files
++- Crown/provider/engine/grid modules under `src/engine/` and focused `src/engine/__tests__/` tests.
++- Fire-layer/map inspection/legend/status integration under `src/ui/` and focused `src/ui/__tests__/` tests.
++- Shared provider/store/provenance files only at T9-confirmed integration points.
++- T10 run artifacts in `.omp/line/runs/T10/`.
++
++## Focused verification
++- Run only the new/changed Vitest files covering LF2022 validation/conversion, Van Wagner reference vectors and unit boundary, frozen-frontier classification, allocation reuse, ring wrap/overwrite ordering, lifecycle/store readiness, rendering precedence/inspection/labels, and surface/ember/state invariance.
++- Run the repository build after focused tests.
+diff --git a/.omp/line/runs/T10/reference-vectors.json b/.omp/line/runs/T10/reference-vectors.json
+new file mode 100644
+index 0000000..ca3c0b5
+--- /dev/null
++++ b/.omp/line/runs/T10/reference-vectors.json
+@@ -0,0 +1,25 @@
++{
++  "model": "Van Wagner (1977) primary crown-initiation threshold",
++  "scope": "INITIATION DIAGNOSTIC ONLY · NO CROWN SPREAD MODEL",
++  "equation": "Icrit_kW_per_m = (0.010 * CBH_m)^1.5",
++  "sourceIntensityUnit": "Rothermel Byram MW/m",
++  "conversion": "I_kW_per_m = I_MW_per_m * 1000",
++  "canopyInput": {
++    "dataset": "LF2022_CBH_CONUS",
++    "officialService": "https://lfps.usgs.gov/arcgis/rest/services/Landfire_LF2022/LF2022_CBH_CONUS/ImageServer",
++    "officialUnitsSource": "https://www.landfire.gov/fuel/cbh",
++    "rawUnits": "meters * 10 (integer decimeters)",
++    "conversion": "CBH_m = raw / 10",
++    "nodata": -9999,
++    "pixelType": "S16",
++    "nativeResolutionM": 30
++  },
++  "provenance": "MIXED-VINTAGE · LF2022 CBH / LF2024 FUEL-VEGETATION",
++  "citation": "Van Wagner, C.E. (1977), Conditions for the start and spread of crown fire, Canadian Journal of Forest Research 7:23–34.",
++  "vectors": [
++    { "canopyBaseHeightM": 1, "criticalIntensityKWPerM": 0.001, "criticalIntensityMWPerM": 0.000001 },
++    { "canopyBaseHeightM": 5, "criticalIntensityKWPerM": 0.011180339887498949, "criticalIntensityMWPerM": 0.00001118033988749895 },
++    { "canopyBaseHeightM": 10, "criticalIntensityKWPerM": 0.0316227766016838, "criticalIntensityMWPerM": 0.0000316227766016838 }
++  ],
++  "boundaryPolicy": "Byram intensity equal to Icrit is crown-initiated; immediately below is surface-only; invalid or unavailable CBH/intensity is rejected."
++}
+diff --git a/.omp/line/runs/T10/task.md b/.omp/line/runs/T10/task.md
+new file mode 100644
+index 0000000..363f0f9
+--- /dev/null
++++ b/.omp/line/runs/T10/task.md
+@@ -0,0 +1,66 @@
++# T10 — Add Van Wagner crown-fire initiation and crown spread
++
++status: queued · rework: 0 · created: 2026-07-16T01:17:47.280Z
++
++## Spec
++
++## Goal
++Add a deterministic LF2022 canopy-base-height and Van Wagner (1977) crown-fire initiation layer that classifies eligible burning sources as surface-only or crown-initiated without changing their rate of spread.
++
++## User value
++Timber simulations can expose whether source surface intensity and canopy-base height meet a documented crown-initiation threshold, show the data/provenance behind that decision, and avoid representing crown spread as an undocumented multiplier.
++
++## Acceptance criteria
++- Use the official `LF2022_CBH_CONUS` LANDFIRE ImageServer as the mandatory canopy-base-height provider: `https://lfps.usgs.gov/arcgis/rest/services/Landfire_LF2022/LF2022_CBH_CONUS/ImageServer`.
++- Validate documented service metadata and export response: 30 m native resolution, thematic S16, nodata `-9999`, valid georeferencing/content type, complete burnable-cell coverage, and documented CBH unit conversion. Missing/invalid coverage makes crown classification unavailable; it never guesses canopy base height.
++- Pair LF2022 CBH with LF2024 FBFM40/EVT only with explicit `MIXED-VINTAGE · LF2022 CBH / LF2024 FUEL-VEGETATION` provenance in provider status, source inspection, diagnostics, legend/status, and exported records.
++- Implement Van Wagner (1977) primary crown-initiation threshold `Icrit = (0.010 × CBH_m)^1.5` in kW m⁻¹. Convert the typed Rothermel Byram result from MW m⁻¹ explicitly; record equations, constants, units, source citation, and reference vectors.
++- Evaluate each frozen-frontier burning source deterministically. Valid sources are classified as `surface-only` or `crown-initiated`; invalid canopy/intensity inputs emit an explicit diagnostic reason. Classification changes no surface ROS, local spread probability, ember emission, cell-state transition, canopy consumption, or crown spread.
++- Maintain an allocation-free per-cell last-evaluated crown-classification/source raster for rendering/inspection and a fixed-capacity typed-array ring of 4,096 recent crown-threshold events. Each event records tick, source cell, CBH, Byram intensity, critical intensity, classification/rejection reason, and mixed-vintage provenance. Overflow overwrites oldest entries deterministically.
++- Render crown diagnostics without breaking fire-state precedence or ordinary incremental fire-tick uploads. Show an inspectable bounded-event view and prominently label it `INITIATION DIAGNOSTIC ONLY · NO CROWN SPREAD MODEL`.
++- Preserve deterministic frozen-frontier proposal/commit semantics and allocation-free local surface ROS.
++- Add Van Wagner reference/unit vectors, threshold-boundary tests, provider request/GeoTIFF/georeferencing/S16/nodata/coverage tests, deterministic source-order replay, 4,096-ring overwrite tests, surface-only behavior preservation tests, and store/UI provider/error/mixed-vintage/raster-precedence/diagnostic tests.
++
++## Constraints
++- Future-task shaping only; do not implement in this idea.
++- V1 is initiation classification only. It must not change ROS, flame propagation, canopy consumption, ember emission, or implement active/passive crown spread.
++- Van Wagner initiation alone does not define crown-fire spread. A later task requires a named, cited crown-spread model and separate calibration/domain review.
++- Do not create an undocumented crown multiplier or a second Rothermel surface model.
++- Crown classification fails closed for missing/invalid CBH inputs and exposes its research/domain limitations.
++- Mixed LF2022/LF2024 data vintages must never be hidden or presented as temporally matched stand conditions.
++
++## Pointers
++- `src/engine/rothermel.ts:344-405` — typed Byram intensity seam.
++- `src/engine/engine.ts` — frozen-frontier sequencing and source evaluation.
++- `src/engine/grid.ts`, `src/engine/types.ts` — canopy/classification/ring contracts.
++- `src/engine/data/providers.ts`, `src/engine/data/landfireCbh.ts` — new provider lifecycle/provenance convention.
++- `src/state/store.ts` — provider readiness, current crown diagnostics, and toggle/status state.
++- `src/ui/fireLayer.ts`, `src/ui/Legend.tsx`, `src/ui/StatusBar.tsx`, `src/ui/panels/SimulationPanel.tsx` — diagnostic rendering, qualifiers, and inspection.
++- `src/engine/__tests__/`, `src/state/__tests__/`, `src/ui/__tests__/` — physics/provider/state/presentation contracts.
++
++## Evidence
++- Van Wagner (1977), *Conditions for the start and spread of crown fire*, Canadian Journal of Forest Research.
++- `src/engine/rothermel.ts:344-405`
++- `https://lfps.usgs.gov/arcgis/rest/services/Landfire_LF2022/LF2022_CBH_CONUS/ImageServer?f=pjson` — official 30 m S16 CBH service, `-9999` nodata.
++
++_Decisions: v1 is deterministic Van Wagner (1977) initiation classification only; it changes no spread behavior and defers active/passive crown spread. The only required canopy input is LF2022 CBH, explicitly disclosed alongside LF2024 fuel/vegetation inputs. Results persist as a last-evaluated diagnostic raster plus deterministic 4,096-event ring, never a crown-spread cell state._
++
++_Promoted from idea I10._
++
++## Blast radius (predicted)
++
++- src/engine/rothermel.ts
++- src/engine/engine.ts
++- src/engine/grid.ts
++- src/engine/types.ts
++- src/engine/data/providers.ts
++- src/engine/data/landfireCbh.ts
++- src/engine/data/
++- src/state/store.ts
++- src/ui/fireLayer.ts
++- src/ui/Legend.tsx
++- src/ui/StatusBar.tsx
++- src/ui/panels/SimulationPanel.tsx
++- src/engine/__tests__/
++- src/state/__tests__/
++- src/ui/__tests__/
+diff --git a/src/App.tsx b/src/App.tsx
+index edd546f..a34c642 100644
+--- a/src/App.tsx
++++ b/src/App.tsx
+@@ -6,6 +6,7 @@ import { Legend } from './ui/Legend';
+ import { SimulationPanel } from './ui/panels/SimulationPanel';
+ import { EnvironmentPanel } from './ui/panels/EnvironmentPanel';
+ import { FactorsPanel } from './ui/panels/FactorsPanel';
++import { CrownDiagnosticsPanel } from './ui/panels/CrownDiagnosticsPanel';
+ import { useSimStore } from './state/store';
+ 
+ export function App() {
+@@ -49,6 +50,7 @@ export function App() {
+         </div>
+         <aside className="rail">
+           <SimulationPanel />
++          <CrownDiagnosticsPanel />
+           <EnvironmentPanel />
+           <FactorsPanel />
+         </aside>
+diff --git a/src/engine/__tests__/crown.test.ts b/src/engine/__tests__/crown.test.ts
+new file mode 100644
+index 0000000..6c14633
+--- /dev/null
++++ b/src/engine/__tests__/crown.test.ts
+@@ -0,0 +1,93 @@
++import { describe, expect, it } from 'vitest';
++import {
++  CROWN_EVENT_CAPACITY,
++  CROWN_INITIATION_DISCLOSURE,
++  CROWN_MIXED_VINTAGE_PROVENANCE,
++  CrownClassification,
++  CrownDiagnosticReasonCode,
++  CrownEventRing,
++  MW_PER_M_TO_KW_PER_M,
++  byramIntensityKWPerM,
++  classifyCrownInitiation,
++  vanWagnerCriticalIntensityKWPerM,
++} from '../crown';
++
++describe('Van Wagner crown initiation physics', () => {
++  it.each([
++    [1, 0.001],
++    [5, 0.011180339887498949],
++    [10, 0.0316227766016838],
++  ])('matches the cited Icrit reference vector for CBH %s m', (canopyBaseHeightM, expectedKWPerM) => {
++    expect(vanWagnerCriticalIntensityKWPerM(canopyBaseHeightM)).toBeCloseTo(expectedKWPerM, 14);
++  });
++
++  it('converts the typed Rothermel Byram MW/m value explicitly to Van Wagner kW/m', () => {
++    expect(MW_PER_M_TO_KW_PER_M).toBe(1_000);
++    expect(byramIntensityKWPerM(1.234)).toBe(1_234);
++  });
++
++  it('classifies immediately below the threshold as surface-only and equality/above as initiated', () => {
++    const criticalKWPerM = vanWagnerCriticalIntensityKWPerM(5);
++    expect(classifyCrownInitiation(5, (criticalKWPerM - 1e-9) / 1_000)).toMatchObject({
++      classification: CrownClassification.SurfaceOnly,
++      reason: CrownDiagnosticReasonCode.SurfaceOnly,
++    });
++    expect(classifyCrownInitiation(5, criticalKWPerM / 1_000)).toMatchObject({
++      classification: CrownClassification.CrownInitiated,
++      reason: CrownDiagnosticReasonCode.CrownInitiated,
++      intensityKWPerM: criticalKWPerM,
++      criticalIntensityKWPerM: criticalKWPerM,
++    });
++    expect(classifyCrownInitiation(5, (criticalKWPerM + 1e-9) / 1_000).classification)
++      .toBe(CrownClassification.CrownInitiated);
++  });
++
++  it('fails closed with distinct unavailable, invalid-CBH, and invalid-intensity reasons', () => {
++    expect(classifyCrownInitiation(5, 1, false).reason).toBe(CrownDiagnosticReasonCode.CanopyDataUnavailable);
++    expect(classifyCrownInitiation(Number.NaN, 1).reason).toBe(CrownDiagnosticReasonCode.InvalidCanopyBaseHeight);
++    expect(classifyCrownInitiation(0, 1).reason).toBe(CrownDiagnosticReasonCode.InvalidCanopyBaseHeight);
++    expect(classifyCrownInitiation(5, 0).reason).toBe(CrownDiagnosticReasonCode.InvalidByramIntensity);
++    expect(classifyCrownInitiation(5, Number.POSITIVE_INFINITY).reason).toBe(CrownDiagnosticReasonCode.InvalidByramIntensity);
++  });
++});
++
++describe('crown threshold event ring', () => {
++  it('retains exactly 4,096 typed events and deterministically overwrites the oldest', () => {
++    const ring = new CrownEventRing();
++    for (let tick = 0; tick < CROWN_EVENT_CAPACITY + 7; tick++) {
++      ring.push(
++        tick,
++        tick + 100,
++        5,
++        tick / 1_000,
++        0.011180339887498949,
++        CrownClassification.CrownInitiated,
++        CrownDiagnosticReasonCode.CrownInitiated,
++      );
++    }
++    const entries = ring.entries();
++    expect(ring.size).toBe(CROWN_EVENT_CAPACITY);
++    expect(entries).toHaveLength(CROWN_EVENT_CAPACITY);
++    expect(entries[0]).toMatchObject({
++      tick: 7,
++      sourceCell: 107,
++      provenance: CROWN_MIXED_VINTAGE_PROVENANCE,
++      disclosure: CROWN_INITIATION_DISCLOSURE,
++    });
++    expect(entries.at(-1)).toMatchObject({ tick: CROWN_EVENT_CAPACITY + 6, sourceCell: CROWN_EVENT_CAPACITY + 106 });
++    expect(ring.tick).toBeInstanceOf(Int32Array);
++    expect(ring.canopyBaseHeightM).toBeInstanceOf(Float32Array);
++    expect(ring.classification).toBeInstanceOf(Uint8Array);
++    expect(ring.provenance.every((value) => value === 1)).toBe(true);
++  });
++
++  it('clears logical ordering without reallocating typed storage', () => {
++    const ring = new CrownEventRing();
++    const ticks = ring.tick;
++    ring.push(1, 2, 3, 4, 5, CrownClassification.SurfaceOnly, CrownDiagnosticReasonCode.SurfaceOnly);
++    ring.clear();
++    expect(ring.size).toBe(0);
++    expect(ring.entries()).toEqual([]);
++    expect(ring.tick).toBe(ticks);
++  });
++});
+diff --git a/src/engine/__tests__/crownEngine.test.ts b/src/engine/__tests__/crownEngine.test.ts
+new file mode 100644
+index 0000000..bc5c27a
+--- /dev/null
++++ b/src/engine/__tests__/crownEngine.test.ts
+@@ -0,0 +1,155 @@
++import { describe, expect, it } from 'vitest';
++import { CROWN_MIXED_VINTAGE_PROVENANCE, CrownClassification } from '../crown';
++import { benchmarkDeadFuelMoisture, uniformElevation, uniformFuel } from '../data/synthetic';
++import { SimulationEngine } from '../engine';
++import { bboxFromCenter, gridConfigFromBBox } from '../grid';
++import { CellState, ConstantEnvironmentField, DEFAULT_ENV, FBFM } from '../types';
++
++function crownEngine(options: {
++  readonly canopyBaseHeightM?: number;
++  readonly crownFailure?: Error;
++  readonly seed?: number;
++  readonly spreadScale?: number;
++  readonly spotting?: boolean;
++} = {}): SimulationEngine {
++  const canopyBaseHeightM = options.canopyBaseHeightM;
++  const crown = options.crownFailure
++    ? {
++        id: 'cbh-failure',
++        source: { name: 'LF2022 CBH failure fixture', mode: 'synthetic' as const },
++        fill: async () => { throw options.crownFailure; },
++      }
++    : canopyBaseHeightM === undefined
++      ? undefined
++      : {
++          id: 'cbh-fixture',
++          source: { name: 'LF2022 CBH fixture', mode: 'synthetic' as const },
++          fill(grid: SimulationEngine['grid']) { grid.canopyBaseHeightM.fill(canopyBaseHeightM); },
++        };
++  return new SimulationEngine({
++    grid: gridConfigFromBBox(bboxFromCenter(39.76, -121.6, 480), options.seed ?? 73, 8),
++    factors: [],
++    environmentField: new ConstantEnvironmentField({ ...DEFAULT_ENV, windSpeedMps: 8, windFromDeg: 270 }),
++    tuning: { spreadScale: options.spreadScale ?? 100, maxSpreadProb: 1 },
++    spottingEnabled: options.spotting ?? false,
++    providers: {
++      elevation: uniformElevation(500),
++      fuel: uniformFuel(FBFM.TL3),
++      deadFuelMoisture: benchmarkDeadFuelMoisture,
++      ...(crown ? { crown } : {}),
++      ...(options.spotting ? {
++        spottingEligibility: {
++          id: 'evt-fixture',
++          source: { name: 'LF2024 EVT fixture', mode: 'synthetic' as const },
++          fill(grid: SimulationEngine['grid']) { grid.evt.fill(7035); },
++        },
++      } : {}),
++    },
++  });
++}
++
++function stateSnapshot(engine: SimulationEngine) {
++  return {
++    state: [...engine.grid.state],
++    burnTimer: [...engine.grid.burnTimer],
++    ignitionTick: [...engine.grid.ignitionTick],
++    ignitionAttribution: [...engine.grid.ignitionAttribution],
++    localSourceCell: [...engine.grid.localSourceCell],
++    emberSourceCell: [...engine.grid.emberSourceCell],
++    stats: engine.stats(),
++  };
++}
++
++describe('frozen-frontier crown initiation diagnostics', () => {
++  it('classifies each source once in deterministic sorted order and records the source raster', async () => {
++    const forward = crownEngine({ canopyBaseHeightM: 5, spreadScale: 0 });
++    const reverse = crownEngine({ canopyBaseHeightM: 5, spreadScale: 0 });
++    await Promise.all([forward.ready, forward.crownReady, reverse.ready, reverse.crownReady]);
++    expect(forward.ignite(2, 2)).toBe(true);
++    expect(forward.ignite(5, 5)).toBe(true);
++    expect(reverse.ignite(5, 5)).toBe(true);
++    expect(reverse.ignite(2, 2)).toBe(true);
++    forward.step();
++    reverse.step();
++
++    expect(reverse.crownEvents.entries()).toEqual(forward.crownEvents.entries());
++    const events = forward.crownEvents.entries();
++    expect(events.map((event) => event.sourceCell)).toEqual([18, 45]);
++    expect(events.every((event) => event.provenance === CROWN_MIXED_VINTAGE_PROVENANCE)).toBe(true);
++    for (const event of events) {
++      expect(forward.grid.crownSourceCell[event.sourceCell]).toBe(event.sourceCell);
++      expect(forward.grid.crownEvaluationTick[event.sourceCell]).toBe(0);
++      expect(forward.grid.crownClassification[event.sourceCell]).toBe(event.classification);
++    }
++  });
++
++  it('does not evaluate same-tick ignitions until they belong to the next frozen frontier', async () => {
++    const engine = crownEngine({ canopyBaseHeightM: 5, spreadScale: 1_000 });
++    await Promise.all([engine.ready, engine.crownReady]);
++    const originalSource = engine.grid.idx(4, 4);
++    expect(engine.ignite(4, 4)).toBe(true);
++    engine.step();
++    expect(engine.crownEvents.entries().map((event) => event.sourceCell)).toEqual([originalSource]);
++    expect(engine.stats().ignitedThisTick).toBeGreaterThan(0);
++    engine.step();
++    expect(new Set(engine.crownEvents.entries().slice(1).map((event) => event.sourceCell)).size).toBeGreaterThan(1);
++  });
++
++  it('fails crown classification closed when CBH is missing while ordinary surface simulation stays runnable', async () => {
++    const engine = crownEngine({ crownFailure: new Error('CBH offline'), spreadScale: 1_000 });
++    await engine.ready;
++    await expect(engine.crownReady).rejects.toThrow('CBH offline');
++    expect(engine.readiness).toBe('ready');
++    expect(engine.crownStatus).toBe('unavailable');
++    expect(engine.ignite(4, 4)).toBe(true);
++    engine.step();
++    expect(engine.stats().ignitedThisTick).toBeGreaterThan(0);
++    expect(engine.crownEvents.entries()).toEqual([
++      expect.objectContaining({ sourceCell: engine.grid.idx(4, 4), reason: 'canopy-data-unavailable', classification: CrownClassification.Rejected }),
++    ]);
++  });
++
++  it('preserves surface state, probabilities, ember attribution, and transitions byte-for-byte', async () => {
++    const withoutCrown = crownEngine({ seed: 991, spreadScale: 100 });
++    const withCrown = crownEngine({ seed: 991, spreadScale: 100, canopyBaseHeightM: 5 });
++    await Promise.all([withoutCrown.ready, withCrown.ready, withCrown.crownReady]);
++    expect(withoutCrown.ignite(4, 4)).toBe(true);
++    expect(withCrown.ignite(4, 4)).toBe(true);
++    for (let tick = 0; tick < 4; tick++) {
++      withoutCrown.step();
++      withCrown.step();
++      expect(stateSnapshot(withCrown)).toEqual(stateSnapshot(withoutCrown));
++    }
++    expect(withCrown.crownEvents.size).toBeGreaterThan(0);
++    expect([...withCrown.grid.state].some((state) => state === CellState.Burning)).toBe(true);
++  });
++
++  it('preserves active ember proposals and event evidence exactly', async () => {
++    const withoutCrown = crownEngine({ seed: 307, spreadScale: 1_000, spotting: true });
++    const withCrown = crownEngine({ seed: 307, spreadScale: 1_000, spotting: true, canopyBaseHeightM: 5 });
++    await Promise.all([
++      withoutCrown.ready, withoutCrown.spottingReady,
++      withCrown.ready, withCrown.spottingReady, withCrown.crownReady,
++    ]);
++    withoutCrown.ignite(4, 4);
++    withCrown.ignite(4, 4);
++    withoutCrown.step();
++    withCrown.step();
++    expect(stateSnapshot(withCrown)).toEqual(stateSnapshot(withoutCrown));
++    expect(withCrown.emberEvents.entries()).toEqual(withoutCrown.emberEvents.entries());
++  });
++
++  it('clears retained crown source diagnostics without changing provider canopy data', async () => {
++    const engine = crownEngine({ canopyBaseHeightM: 5, spreadScale: 0 });
++    await Promise.all([engine.ready, engine.crownReady]);
++    engine.ignite(4, 4);
++    engine.step();
++    const canopyBeforeReset = [...engine.grid.canopyBaseHeightM];
++    engine.resetFires();
++    expect(engine.crownEvents.size).toBe(0);
++    expect([...engine.grid.crownClassification].every((value) => value === CrownClassification.Unevaluated)).toBe(true);
++    expect([...engine.grid.crownSourceCell].every((value) => value === -1)).toBe(true);
++    expect([...engine.grid.crownEvaluationTick].every((value) => value === -1)).toBe(true);
++    expect([...engine.grid.canopyBaseHeightM]).toEqual(canopyBeforeReset);
++  });
++});
+diff --git a/src/engine/__tests__/landfireCbh.test.ts b/src/engine/__tests__/landfireCbh.test.ts
+new file mode 100644
+index 0000000..fcba6d5
+--- /dev/null
++++ b/src/engine/__tests__/landfireCbh.test.ts
+@@ -0,0 +1,255 @@
++import { afterEach, describe, expect, it, vi, type Mock } from 'vitest';
++
++const geotiff = vi.hoisted(() => ({ image: null as unknown as Record<string, unknown> }));
++vi.mock('geotiff', () => ({
++  fromArrayBuffer: vi.fn(async () => ({ getImage: async () => geotiff.image })),
++}));
++
++import {
++  CROWN_MIXED_VINTAGE_PROVENANCE,
++} from '../crown';
++import {
++  LF2022_CBH_IMAGE_SERVER,
++  LF2022_CBH_RAW_UNITS,
++  applyCbhRaster,
++  fetchLf2022Cbh,
++  landfireCbh,
++} from '../data/landfireCbh';
++import { SimGrid } from '../grid';
++import { FBFM } from '../types';
++
++const NATIVE_DEGREES = 30 / 111_320;
++const SERVICE_METADATA = {
++  name: 'Landfire_LF2022/LF2022_CBH_CONUS',
++  pixelType: 'S16',
++  noDataValue: -9999,
++  noDataValues: [-9999],
++  pixelSizeX: 30,
++  pixelSizeY: 30,
++  serviceDataType: 'esriImageServiceDataTypeThematic',
++  minValues: [0],
++  maxValues: [100],
++};
++
++function installCbhFetch(imageResponse = new Response(new ArrayBuffer(8), {
++  status: 200,
++  headers: { 'content-type': 'image/tiff' },
++}), metadataOverrides: Record<string, unknown> = {}): Mock {
++  const fetchMock = vi.fn(async (url: string) => String(url).includes('?f=pjson')
++    ? new Response(JSON.stringify({ ...SERVICE_METADATA, ...metadataOverrides }), { status: 200, headers: { 'content-type': 'application/json' } })
++    : imageResponse);
++  vi.stubGlobal('fetch', fetchMock);
++  return fetchMock;
++}
++
++function decodedGrid(): SimGrid {
++  const grid = new SimGrid({
++    rows: 2,
++    cols: 2,
++    cellSizeM: 30,
++    seed: 1,
++    bbox: { west: 0, south: 0, east: 4 * NATIVE_DEGREES, north: 4 * NATIVE_DEGREES },
++  });
++  grid.fuel.fill(FBFM.TL3);
++  return grid;
++}
++
++function installDecodedImage(values = new Int16Array([
++  10, 20, 30, 40,
++  50, 60, 70, 80,
++  90, 100, 10, 20,
++  30, 40, 50, 60,
++]), overrides: Record<string, unknown> = {}): void {
++  geotiff.image = {
++    getBoundingBox: () => [0, 0, 4 * NATIVE_DEGREES, 4 * NATIVE_DEGREES],
++    getSampleFormat: () => 2,
++    getBitsPerSample: () => 16,
++    getGDALNoData: () => null,
++    getWidth: () => 4,
++    getHeight: () => 4,
++    readRasters: async () => [values],
++    ...overrides,
++  };
++}
++
++afterEach(() => {
++  geotiff.image = null as unknown as Record<string, unknown>;
++  vi.unstubAllGlobals();
++});
++
++describe('official LF2022 CBH provider', () => {
++  it('converts documented integer decimetres to metres by georeferenced nearest-neighbour sampling', () => {
++    const grid = new SimGrid({ rows: 2, cols: 2, cellSizeM: 30, seed: 1, bbox: { west: 0, south: 0, east: 2, north: 2 } });
++    grid.fuel.fill(FBFM.TL3);
++    const uncovered = applyCbhRaster(grid, {
++      data: new Int16Array([15, 25, 35, 45]),
++      width: 2,
++      height: 2,
++      west: 0,
++      north: 2,
++      dLng: 1,
++      dLat: 1,
++      nodata: -9999,
++    });
++    expect(uncovered).toBe(0);
++    expect([...grid.canopyBaseHeightM]).toEqual([1.5, 2.5, 3.5, 4.5]);
++    expect(LF2022_CBH_RAW_UNITS).toBe('metres × 10 (integer decimetres)');
++  });
++
++  it('counts nodata, out-of-domain values, and missing geography only for burnable-cell coverage', () => {
++    const grid = new SimGrid({ rows: 2, cols: 2, cellSizeM: 30, seed: 1, bbox: { west: 0, south: 0, east: 2, north: 2 } });
++    grid.fuel.set([FBFM.TL3, FBFM.NB9, FBFM.TL3, FBFM.TL3]);
++    const uncovered = applyCbhRaster(grid, {
++      data: new Int16Array([-9999, -9999, 101, 10]),
++      width: 2,
++      height: 2,
++      west: 0,
++      north: 2,
++      dLng: 1,
++      dLat: 1,
++      nodata: -9999,
++    });
++    expect(uncovered).toBe(2);
++    expect(Number.isNaN(grid.canopyBaseHeightM[0])).toBe(true);
++    expect(Number.isNaN(grid.canopyBaseHeightM[1])).toBe(true);
++    expect(Number.isNaN(grid.canopyBaseHeightM[2])).toBe(true);
++    expect(grid.canopyBaseHeightM[3]).toBe(1);
++  });
++
++  it('requests the official native 30 m S16 nearest-neighbour export and validates metadata/content type', async () => {
++    const grid = new SimGrid({ rows: 2, cols: 2, cellSizeM: 30, seed: 1, bbox: { west: -121.00054, south: 39, east: -120.99946, north: 39.00054 } });
++    const fetchMock = installCbhFetch(new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } }));
++    await expect(fetchLf2022Cbh(grid)).rejects.toThrow('instead of GeoTIFF');
++    const exportUrl = String(fetchMock.mock.calls.find(([url]) => String(url).includes('/exportImage'))![0]);
++    expect(exportUrl.startsWith(`${LF2022_CBH_IMAGE_SERVER}/exportImage`)).toBe(true);
++    expect(exportUrl).toContain('pixelType=S16');
++    expect(exportUrl).toContain('interpolation=RSP_NearestNeighbor');
++    expect(exportUrl).toContain('size=4,3');
++
++    installCbhFetch(undefined, { pixelSizeX: 60 });
++    await expect(fetchLf2022Cbh(grid)).rejects.toThrow('must declare 30 m pixels');
++    installCbhFetch(undefined, { noDataValue: -32768 });
++    await expect(fetchLf2022Cbh(grid)).rejects.toThrow('nodata must be -9999');
++    installCbhFetch(undefined, { pixelType: 'U16' });
++    await expect(fetchLf2022Cbh(grid)).rejects.toThrow('thematic S16');
++    installCbhFetch(undefined, { maxValues: [1_000] });
++    await expect(fetchLf2022Cbh(grid)).rejects.toThrow('raw 0–100');
++  });
++
++  it.each([
++    ['invalid georeferencing', { getBoundingBox: () => [0, 0, 0, 4 * NATIVE_DEGREES] }, /missing valid georeferencing/],
++    ['unsigned samples', { getSampleFormat: () => 1 }, /must be thematic S16/],
++    ['incorrect precision', { getBitsPerSample: () => 32 }, /must be thematic S16/],
++    ['conflicting nodata', { getGDALNoData: () => -32768 }, /nodata conflicts with required -9999/],
++  ])('rejects GeoTIFF %s before reading or installing samples', async (_kind, overrides, message) => {
++    const readRasters = vi.fn(async () => [new Int16Array(16)]);
++    installDecodedImage(undefined, { ...overrides, readRasters });
++    installCbhFetch();
++    await expect(fetchLf2022Cbh(decodedGrid())).rejects.toThrow(message);
++    expect(readRasters).not.toHaveBeenCalled();
++  });
++
++  it('rejects a decoded non-Int16 raster, sample-size mismatch, native-resolution mismatch, and raw-domain corruption', async () => {
++    installDecodedImage(undefined, { readRasters: async () => [new Uint16Array(16)] });
++    installCbhFetch();
++    await expect(fetchLf2022Cbh(decodedGrid())).rejects.toThrow('did not decode S16');
++
++    installDecodedImage(new Int16Array(15));
++    installCbhFetch();
++    await expect(fetchLf2022Cbh(decodedGrid())).rejects.toThrow('sample size');
++
++    installDecodedImage(undefined, { getBoundingBox: () => [0, 0, 8 * NATIVE_DEGREES, 4 * NATIVE_DEGREES] });
++    installCbhFetch();
++    await expect(fetchLf2022Cbh(decodedGrid())).rejects.toThrow('requires native 30 m pixels');
++
++    const corrupt = new Int16Array(16).fill(10);
++    corrupt[7] = 101;
++    installDecodedImage(corrupt);
++    installCbhFetch();
++    await expect(fetchLf2022Cbh(decodedGrid())).rejects.toThrow('out-of-domain raw value 101');
++  });
++
++  it('aborts active metadata and raster requests when a private generation is discarded', async () => {
++    let observeAbort!: () => void;
++    const aborted = new Promise<void>((resolve) => { observeAbort = resolve; });
++    let observed = false;
++    vi.stubGlobal('fetch', vi.fn((_url: string, init?: { signal?: AbortSignal }) => new Promise<Response>((_resolve, reject) => {
++      const signal = init?.signal;
++      if (!signal) throw new Error('CBH request did not receive an abort signal');
++      signal.addEventListener('abort', () => {
++        if (!observed) {
++          observed = true;
++          observeAbort();
++        }
++        reject(signal.reason ?? new DOMException('CBH request aborted', 'AbortError'));
++      }, { once: true });
++    })));
++    const provider = landfireCbh();
++    const work = provider.fill(decodedGrid());
++    provider.dispose?.();
++    await aborted;
++    await expect(work).rejects.toThrow();
++    expect(provider.prepared?.()).toBeNull();
++  });
++
++  it('stages complete coverage atomically and reports mixed-vintage provenance on failure', async () => {
++    const grid = decodedGrid();
++    grid.canopyBaseHeightM.fill(7.5);
++    const values = new Int16Array(16).fill(20);
++    values[1] = -9999;
++    installDecodedImage(values);
++    installCbhFetch();
++    const statuses: string[] = [];
++    const provider = landfireCbh((status) => statuses.push(`${status.mode}:${status.detail}`));
++    await expect(provider.fill(grid)).rejects.toThrow('lacks complete coverage');
++    expect([...grid.canopyBaseHeightM]).toEqual([7.5, 7.5, 7.5, 7.5]);
++    expect(statuses.at(-1)).toContain(CROWN_MIXED_VINTAGE_PROVENANCE);
++    expect(provider.prepared?.()).toBeNull();
++  });
++
++  it('commits a complete converted raster and reports the mixed-vintage contract', async () => {
++    const grid = decodedGrid();
++    installDecodedImage();
++    installCbhFetch();
++    const statuses: string[] = [];
++    const provider = landfireCbh((status) => statuses.push(`${status.mode}:${status.detail}`));
++    await provider.fill(grid);
++    expect([...grid.canopyBaseHeightM]).toEqual([2, 4, 4, 6]);
++    expect(statuses.at(-1)).toContain('ready:LF2022 CBH · 30 m native');
++    expect(statuses.at(-1)).toContain(CROWN_MIXED_VINTAGE_PROVENANCE);
++    const prepared = provider.prepared?.();
++    expect(prepared).toMatchObject({
++      providerId: 'landfire-lf2022-cbh-conus',
++      providerVersion: 'LF2022_CBH_CONUS',
++      coverage: { coveredCells: 4, totalCells: 4, percent: 100 },
++      resolution: { x: 30, y: 30, unit: 'm' },
++      nodata: { count: 0, value: -9999 },
++    });
++    expect(prepared?.rawArtifacts.map((artifact) => artifact.role)).toEqual(['service-metadata', 'cbh-geotiff']);
++    expect(prepared?.rawArtifacts.every((artifact) => artifact.bytes.byteLength > 0)).toBe(true);
++    const firstBytes = prepared!.rawArtifacts[0]!.bytes;
++    new Uint8Array(firstBytes)[0] = 0;
++    expect(new Uint8Array(provider.prepared!()!.rawArtifacts[0]!.bytes)[0]).not.toBe(0);
++  });
++
++  it('transfers capture bytes exactly once and releases them on discard or dispose', async () => {
++    const grid = decodedGrid();
++    installDecodedImage();
++    installCbhFetch();
++    const provider = landfireCbh();
++    await provider.fill(grid);
++    expect(provider.takePrepared?.()).toMatchObject({ providerId: 'landfire-lf2022-cbh-conus' });
++    expect(provider.takePrepared?.()).toBeNull();
++    expect(provider.prepared?.()).toBeNull();
++
++    installCbhFetch();
++    await provider.fill(grid);
++    provider.releasePrepared?.();
++    expect(provider.prepared?.()).toBeNull();
++
++    installCbhFetch();
++    await provider.fill(grid);
++    provider.dispose?.();
++    expect(provider.prepared?.()).toBeNull();
++  });
++});
+diff --git a/src/engine/__tests__/storeOfflineFallback.test.ts b/src/engine/__tests__/storeOfflineFallback.test.ts
+index cdf0111..6ab187b 100644
+--- a/src/engine/__tests__/storeOfflineFallback.test.ts
++++ b/src/engine/__tests__/storeOfflineFallback.test.ts
+@@ -74,6 +74,17 @@ vi.mock('../data/landfireEvt', () => ({
+   }),
+ }));
+ 
++vi.mock('../data/landfireCbh', () => ({
++  landfireCbh: (onStatus?: (status: { mode: 'loading' | 'ready' | 'unavailable'; detail: string; coveredBurnableCells: number }) => void) => ({
++    id: 'cbh-test',
++    source: { name: 'LF2022 CBH test', mode: 'live' as const },
++    fill(grid: { canopyBaseHeightM: Float32Array }) {
++      grid.canopyBaseHeightM.fill(5);
++      onStatus?.({ mode: 'ready', detail: 'LF2022 CBH complete · MIXED-VINTAGE', coveredBurnableCells: grid.canopyBaseHeightM.length });
++    },
++  }),
++}));
++
+ vi.mock('../data/openMeteo', async (importOriginal) => {
+   const actual = await importOriginal() as ActualOpenMeteoModule;
+   return {
+@@ -103,6 +114,13 @@ function bytes(view: ArrayBufferView): Uint8Array {
+   return new Uint8Array(view.buffer, view.byteOffset, view.byteLength).slice();
+ }
+ 
++/** Byte-for-byte equality via a plain indexed scan; chai deep-equal over 160k-cell rasters costs seconds. */
++function sameBytes(actual: Uint8Array, expected: Uint8Array): boolean {
++  if (actual.byteLength !== expected.byteLength) return false;
++  for (let index = 0; index < actual.byteLength; index++) if (actual[index] !== expected[index]) return false;
++  return true;
++}
++
+ beforeAll(async () => {
+   Object.defineProperty(globalThis, 'indexedDB', { value: new IDBFactory(), configurable: true });
+   await getEngine().ready;
+@@ -174,12 +192,12 @@ describe('store complete-profile lifecycle', () => {
+     expect(Object.values(fallbackState.runManifest!.providers).every((provider) => provider.source.mode === 'captured')).toBe(true);
+     expect(fallbackState.runManifest?.bundleArtifacts.filter((artifact) => artifact.role === 'raw')).toHaveLength(5);
+     expect(fallbackState.runManifest?.bundleArtifacts.filter((artifact) => artifact.role === 'normalized').every((artifact) => artifact.sourceRelationship.derivedFromPaths.length > 0)).toBe(true);
+-    expect(bytes(fallbackEngine.grid.elevation)).toEqual(capturedBytes.elevation);
+-    expect(bytes(fallbackEngine.grid.fuel)).toEqual(capturedBytes.fuel);
+-    expect(bytes(fallbackEngine.grid.deadFuelMoisture1hPct)).toEqual(capturedBytes.moisture1h);
+-    expect(bytes(fallbackEngine.grid.deadFuelMoisture10hPct)).toEqual(capturedBytes.moisture10h);
+-    expect(bytes(fallbackEngine.grid.deadFuelMoisture100hPct)).toEqual(capturedBytes.moisture100h);
+-    expect(bytes(fallbackEngine.grid.evt)).toEqual(capturedBytes.evt);
++    expect(sameBytes(bytes(fallbackEngine.grid.elevation), capturedBytes.elevation)).toBe(true);
++    expect(sameBytes(bytes(fallbackEngine.grid.fuel), capturedBytes.fuel)).toBe(true);
++    expect(sameBytes(bytes(fallbackEngine.grid.deadFuelMoisture1hPct), capturedBytes.moisture1h)).toBe(true);
++    expect(sameBytes(bytes(fallbackEngine.grid.deadFuelMoisture10hPct), capturedBytes.moisture10h)).toBe(true);
++    expect(sameBytes(bytes(fallbackEngine.grid.deadFuelMoisture100hPct), capturedBytes.moisture100h)).toBe(true);
++    expect(sameBytes(bytes(fallbackEngine.grid.evt), capturedBytes.evt)).toBe(true);
+ 
+     const retainedManifest = fallbackState.runManifest;
+     controls.elevationFailures.push(new Error('changed live replacement unavailable'));
+diff --git a/src/engine/__tests__/storePortableImport.test.ts b/src/engine/__tests__/storePortableImport.test.ts
+index b7077ef..a0f265c 100644
+--- a/src/engine/__tests__/storePortableImport.test.ts
++++ b/src/engine/__tests__/storePortableImport.test.ts
+@@ -43,6 +43,16 @@ vi.mock('../data/landfireEvt', () => ({
+     };
+   },
+ }));
++vi.mock('../data/landfireCbh', () => ({
++  landfireCbh: (onStatus?: (status: { mode: 'ready'; detail: string; coveredBurnableCells: number }) => void) => {
++    controls.providerBuilds++;
++    return {
++      id: 'cbh-test', source: { name: 'LF2022 CBH test', mode: 'live' as const, url: 'https://example.test/cbh' },
++      fill(grid: { canopyBaseHeightM: Float32Array }) { grid.canopyBaseHeightM.fill(5); onStatus?.({ mode: 'ready', detail: 'LF2022 CBH complete · MIXED-VINTAGE', coveredBurnableCells: grid.canopyBaseHeightM.length }); },
++      prepared() { const metadata = new TextEncoder().encode('{"name":"Landfire_LF2022/LF2022_CBH_CONUS"}').buffer; const geotiff = new TextEncoder().encode('cbh geotiff raw').buffer; return { providerId: 'landfire-lf2022-cbh-conus', providerVersion: 'LF2022_CBH_CONUS', source: { name: 'LF2022 CBH test', mode: 'live' as const, url: 'https://example.test/cbh' }, requestedAtMs: controls.oldValidTimeMs, retrievedAtMs: controls.oldValidTimeMs + 1, validTimesMs: [], coverage: { coveredCells: 120000, totalCells: 120000, percent: 100 }, resolution: { x: 30, y: 30, unit: 'm' as const }, nodata: { count: 0, value: -9999 }, configurationIdentity: 'cbh-test', rawArtifacts: [{ role: 'service-metadata', contentType: 'application/json', sourceUrl: 'https://example.test/cbh?f=pjson', bytes: metadata }, { role: 'cbh-geotiff', contentType: 'image/tiff', sourceUrl: 'https://example.test/cbh/exportImage', bytes: geotiff }] }; },
++    };
++  },
++}));
+ 
+ import { importRunBundle as verifyBundle } from '../data/runBundle';
+ import { getEngine, useSimStore, waitForGeneration } from '../../state/store';
+@@ -58,6 +68,13 @@ describe('portable store import lifecycle', () => {
+     const originalEngine = getEngine();
+     const originalManifest = state.runManifest;
+     expect(originalManifest).not.toBeNull();
++    expect(originalManifest!.providers.crown?.providerId).toBe('landfire-lf2022-cbh-conus');
++    expect(originalManifest!.inputs).not.toHaveProperty('crown');
++    expect(originalManifest!.bundleArtifacts.filter((artifact) => artifact.sourceRelationship.sourceRole === 'crown').map((artifact) => [artifact.role, artifact.path])).toEqual([
++      ['raw', 'raw/crown/01-service-metadata.bin'],
++      ['raw', 'raw/crown/02-cbh-geotiff.bin'],
++    ]);
++    expect(originalManifest!.bundleArtifacts.filter((artifact) => artifact.role === 'normalized')).toHaveLength(7);
+ 
+     state.setDisplayMode('base');
+     expect(getEngine()).toBe(originalEngine);
+@@ -90,6 +107,8 @@ describe('portable store import lifecycle', () => {
+     expect(state.engineDetail).toContain('REPLAY — NOT CURRENT CONDITIONS');
+     expect(state.runManifest?.id).toBe(originalManifest?.id);
+     expect(state.runManifest?.providers.moisture.validTimesMs).toContain(controls.oldValidTimeMs);
++    expect(state.runManifest?.providers.crown?.providerId).toBe('landfire-lf2022-cbh-conus');
++    expect(state.crownData?.mode).toBe('unavailable');
+ 
+     const importedEngine = getEngine();
+     const immutableManifest = state.runManifest;
+diff --git a/src/engine/__tests__/storeReadiness.test.ts b/src/engine/__tests__/storeReadiness.test.ts
+index c76015d..f0348ae 100644
+--- a/src/engine/__tests__/storeReadiness.test.ts
++++ b/src/engine/__tests__/storeReadiness.test.ts
+@@ -2,7 +2,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
+ 
+ interface Deferred { promise: Promise<void>; resolve(): void; reject(error: Error): void }
+ function deferred(): Deferred { const { promise, resolve, reject } = Promise.withResolvers<void>(); return { promise, resolve, reject }; }
+-const controls = vi.hoisted(() => ({ elevation: [] as Deferred[], fuel: [] as Deferred[], evt: [] as Deferred[] }));
++const controls = vi.hoisted(() => ({ elevation: [] as Deferred[], fuel: [] as Deferred[], evt: [] as Deferred[], crown: [] as Deferred[] }));
+ const TEST_VIEW_BBOX = { west: -121.61, south: 39.75, east: -121.60, north: 39.7501 };
+ 
+ vi.mock('../data/usgs3dep', () => ({ usgs3depElevation: (onStatus?: (status: { mode: 'loading' | 'ready' | 'error'; detail: string }) => void) => ({ id: 'elevation-test', source: { name: 'USGS test', mode: 'live' as const }, fill(grid: { elevation: Float32Array }) { const control = controls.elevation.shift(); onStatus?.({ mode: 'loading', detail: 'loading elevation' }); if (!control) { grid.elevation.fill(500); onStatus?.({ mode: 'ready', detail: '100% coverage' }); return; } return control.promise.then(() => { grid.elevation.fill(600); onStatus?.({ mode: 'ready', detail: '100% coverage' }); }, (error) => { onStatus?.({ mode: 'error', detail: error.message }); throw error; }); } }) }));
+@@ -10,11 +10,13 @@ vi.mock('../data/landfire', () => ({ landfireFuel: (onStatus?: (status: { mode:
+ vi.mock('../data/liveDeadFuelMoisture', () => ({ liveDeadFuelMoisture: (options?: { onStatus?: (status: unknown) => void }) => ({ id: 'moisture-test', source: { name: 'moisture test', mode: 'live' as const }, fill(grid: { deadFuelMoisture1hPct: Float32Array; deadFuelMoisture10hPct: Float32Array; deadFuelMoisture100hPct: Float32Array }) { grid.deadFuelMoisture1hPct.fill(6); grid.deadFuelMoisture10hPct.fill(7); grid.deadFuelMoisture100hPct.fill(8); options?.onStatus?.({ mode: 'ready', detail: '100% coverage', replay: false, snapshotId: 'test', coveragePct: 100 }); } }) }));
+ vi.mock('../data/landfireEvt', () => ({ landfireEvt: (onStatus?: (status: { mode: 'loading' | 'ready' | 'unavailable'; detail: string; eligibleCells: number; uncalibratedCells: number }) => void) => ({ id: 'evt-test', source: { name: 'EVT test', mode: 'live' as const }, fill(grid: { evt: Int16Array }) { const control = controls.evt.shift(); onStatus?.({ mode: 'loading', detail: 'loading EVT', eligibleCells: 0, uncalibratedCells: 0 }); const complete = () => { grid.evt.fill(7035); onStatus?.({ mode: 'ready', detail: 'EVT complete', eligibleCells: grid.evt.length, uncalibratedCells: 0 }); }; if (!control) { complete(); return; } return control.promise.then(complete, (error) => { onStatus?.({ mode: 'unavailable', detail: error.message, eligibleCells: 0, uncalibratedCells: 0 }); throw error; }); } }) }));
+ 
++vi.mock('../data/landfireCbh', () => ({ landfireCbh: (onStatus?: (status: { mode: 'loading' | 'ready' | 'unavailable'; detail: string; coveredBurnableCells: number }) => void) => ({ id: 'cbh-test', source: { name: 'LF2022 CBH test', mode: 'live' as const }, fill(grid: { canopyBaseHeightM: Float32Array }) { const control = controls.crown.shift(); onStatus?.({ mode: 'loading', detail: 'loading CBH · MIXED-VINTAGE', coveredBurnableCells: 0 }); const complete = () => { grid.canopyBaseHeightM.fill(5); onStatus?.({ mode: 'ready', detail: 'LF2022 CBH complete · MIXED-VINTAGE', coveredBurnableCells: grid.canopyBaseHeightM.length }); }; if (!control) { complete(); return; } return control.promise.then(complete, (error) => { onStatus?.({ mode: 'unavailable', detail: `${error.message} · MIXED-VINTAGE`, coveredBurnableCells: 0 }); throw error; }); } }) }));
++
+ import { getEngine, useSimStore, waitForGeneration } from '../../state/store';
+ import { ConstantEnvironmentField } from '../types';
+ 
+ beforeAll(async () => { await getEngine().ready; await waitForGeneration(); });
+-beforeEach(() => { controls.elevation.length = 0; controls.fuel.length = 0; controls.evt.length = 0; useSimStore.getState().cancelReplacement(); useSimStore.getState().setViewBbox(TEST_VIEW_BBOX); });
++beforeEach(() => { controls.elevation.length = 0; controls.fuel.length = 0; controls.evt.length = 0; controls.crown.length = 0; useSimStore.getState().cancelReplacement(); useSimStore.getState().setViewBbox(TEST_VIEW_BBOX); });
+ afterEach(() => { useSimStore.getState().pause(); });
+ 
+ describe('atomic private-to-published input generations', () => {
+@@ -172,6 +174,41 @@ describe('atomic private-to-published input generations', () => {
+     expect(getEngine().grid.evt).toEqual(firstInputs);
+   });
+ 
++  it('waits for the configured CBH provider to settle before atomically publishing crown status', async () => {
++    const prior = getEngine();
++    const crown = deferred();
++    controls.crown.push(crown);
++    useSimStore.getState().captureViewArea();
++    await Promise.resolve();
++    expect(useSimStore.getState().engineStatus).toBe('superseded');
++    expect(getEngine()).toBe(prior);
++    crown.resolve();
++    await waitForGeneration();
++    expect(useSimStore.getState()).toMatchObject({
++      engineStatus: 'ready',
++      crownData: { mode: 'ready', coveredBurnableCells: expect.any(Number) },
++    });
++    expect(getEngine().crownStatus).toBe('ready');
++  });
++
++  it('publishes ordinary surface simulation with an explicit unavailable crown diagnostic after CBH failure', async () => {
++    const prior = getEngine();
++    const crown = deferred();
++    controls.crown.push(crown);
++    useSimStore.getState().captureViewArea();
++    crown.reject(new Error('LF2022 CBH coverage failure'));
++    await waitForGeneration();
++    expect(getEngine()).not.toBe(prior);
++    expect(useSimStore.getState()).toMatchObject({
++      engineStatus: 'ready',
++      crownData: { mode: 'unavailable', coveredBurnableCells: 0 },
++    });
++    expect(useSimStore.getState().crownData?.detail).toContain('LF2022 CBH coverage failure');
++    expect(getEngine().crownStatus).toBe('unavailable');
++    expect(getEngine().ignite(0, 0)).toBe(true);
++    getEngine().resetFires();
++  });
++
+   it('reports a durable capture storage failure without changing the published generation', async () => {
+     const prior = getEngine();
+     await useSimStore.getState().saveCompleteOfflineProfile();
+diff --git a/src/engine/__tests__/storeWeather.test.ts b/src/engine/__tests__/storeWeather.test.ts
+index 5bba6e6..437f7a4 100644
+--- a/src/engine/__tests__/storeWeather.test.ts
++++ b/src/engine/__tests__/storeWeather.test.ts
+@@ -45,6 +45,16 @@ vi.mock('../data/landfireEvt', () => ({
+     },
+   }),
+ }));
++vi.mock('../data/landfireCbh', () => ({
++  landfireCbh: (onStatus?: (status: { mode: 'ready'; detail: string; coveredBurnableCells: number }) => void) => ({
++    id: 'cbh-test',
++    source: { name: 'test CBH', mode: 'live' },
++    fill(grid: { canopyBaseHeightM: Float32Array }) {
++      grid.canopyBaseHeightM.fill(5);
++      onStatus?.({ mode: 'ready', detail: '100% test coverage · MIXED-VINTAGE', coveredBurnableCells: grid.canopyBaseHeightM.length });
++    },
++  }),
++}));
+ 
+ import { getEngine, useSimStore, waitForGeneration } from '../../state/store';
+ 
+diff --git a/src/engine/crown.ts b/src/engine/crown.ts
+new file mode 100644
+index 0000000..a5a9830
+--- /dev/null
++++ b/src/engine/crown.ts
+@@ -0,0 +1,186 @@
++/**
++ * Van Wagner (1977), "Conditions for the start and spread of crown fire",
++ * Canadian Journal of Forest Research 7(1), 23–34.
++ *
++ * V1 implements initiation diagnosis only. It does not model active/passive
++ * crown spread, consume canopy fuel, or modify the surface fire calculation.
++ */
++export const CROWN_INITIATION_DISCLOSURE = 'INITIATION DIAGNOSTIC ONLY · NO CROWN SPREAD MODEL' as const;
++export const CROWN_MIXED_VINTAGE_PROVENANCE = 'MIXED-VINTAGE · LF2022 CBH / LF2024 FUEL-VEGETATION' as const;
++export const VAN_WAGNER_1977_CITATION = 'Van Wagner, C.E. (1977), Conditions for the start and spread of crown fire, Canadian Journal of Forest Research 7:23–34.' as const;
++export const VAN_WAGNER_CRITICAL_INTENSITY_EQUATION = 'Icrit_kW/m = (0.010 × CBH_m)^1.5' as const;
++export const MW_PER_M_TO_KW_PER_M = 1_000;
++
++export const CrownClassification = Object.freeze({
++  Unevaluated: 0,
++  SurfaceOnly: 1,
++  CrownInitiated: 2,
++  Rejected: 3,
++} as const);
++export type CrownClassificationCode = (typeof CrownClassification)[keyof typeof CrownClassification];
++
++export type CrownDiagnosticReason =
++  | 'surface-only'
++  | 'crown-initiated'
++  | 'canopy-data-unavailable'
++  | 'invalid-canopy-base-height'
++  | 'invalid-byram-intensity';
++
++export const CROWN_DIAGNOSTIC_REASONS = Object.freeze([
++  'surface-only',
++  'crown-initiated',
++  'canopy-data-unavailable',
++  'invalid-canopy-base-height',
++  'invalid-byram-intensity',
++] as const satisfies readonly CrownDiagnosticReason[]);
++
++export const CrownDiagnosticReasonCode = Object.freeze({
++  SurfaceOnly: 0,
++  CrownInitiated: 1,
++  CanopyDataUnavailable: 2,
++  InvalidCanopyBaseHeight: 3,
++  InvalidByramIntensity: 4,
++} as const);
++export type CrownDiagnosticReasonCode = (typeof CrownDiagnosticReasonCode)[keyof typeof CrownDiagnosticReasonCode];
++
++/** Van Wagner primary initiation threshold, with CBH supplied in metres. */
++export function vanWagnerCriticalIntensityKWPerM(canopyBaseHeightM: number): number {
++  if (!(canopyBaseHeightM > 0) || !Number.isFinite(canopyBaseHeightM)) return Number.NaN;
++  return Math.pow(0.010 * canopyBaseHeightM, 1.5);
++}
++
++/** Explicit unit boundary from the typed Rothermel Byram result. */
++export function byramIntensityKWPerM(byramIntensityMWPerM: number): number {
++  return byramIntensityMWPerM * MW_PER_M_TO_KW_PER_M;
++}
++
++export interface CrownThresholdResult {
++  classification: CrownClassificationCode;
++  reason: CrownDiagnosticReasonCode;
++  intensityKWPerM: number;
++  criticalIntensityKWPerM: number;
++}
++
++/** Pure threshold classification; equality initiates crown fire. */
++export function classifyCrownInitiationInto(
++  output: CrownThresholdResult,
++  canopyBaseHeightM: number,
++  sourceIntensityMWPerM: number,
++  canopyDataAvailable = true,
++): void {
++  output.intensityKWPerM = sourceIntensityMWPerM * MW_PER_M_TO_KW_PER_M;
++  if (!canopyDataAvailable) {
++    output.classification = CrownClassification.Rejected;
++    output.reason = CrownDiagnosticReasonCode.CanopyDataUnavailable;
++    output.criticalIntensityKWPerM = Number.NaN;
++    return;
++  }
++  output.criticalIntensityKWPerM = vanWagnerCriticalIntensityKWPerM(canopyBaseHeightM);
++  if (!Number.isFinite(output.criticalIntensityKWPerM)) {
++    output.classification = CrownClassification.Rejected;
++    output.reason = CrownDiagnosticReasonCode.InvalidCanopyBaseHeight;
++    return;
++  }
++  if (!(output.intensityKWPerM > 0) || !Number.isFinite(output.intensityKWPerM)) {
++    output.classification = CrownClassification.Rejected;
++    output.reason = CrownDiagnosticReasonCode.InvalidByramIntensity;
++    return;
++  }
++  const initiated = output.intensityKWPerM >= output.criticalIntensityKWPerM;
++  output.classification = initiated ? CrownClassification.CrownInitiated : CrownClassification.SurfaceOnly;
++  output.reason = initiated ? CrownDiagnosticReasonCode.CrownInitiated : CrownDiagnosticReasonCode.SurfaceOnly;
++}
++
++/** Allocating convenience API for reference calculations and inspection. */
++export function classifyCrownInitiation(
++  canopyBaseHeightM: number,
++  byramIntensityMWPerM: number,
++  canopyDataAvailable = true,
++): CrownThresholdResult {
++  const output: CrownThresholdResult = {
++    classification: CrownClassification.Unevaluated,
++    reason: CrownDiagnosticReasonCode.SurfaceOnly,
++    intensityKWPerM: Number.NaN,
++    criticalIntensityKWPerM: Number.NaN,
++  };
++  classifyCrownInitiationInto(output, canopyBaseHeightM, byramIntensityMWPerM, canopyDataAvailable);
++  return output;
++}
++
++export const CROWN_EVENT_CAPACITY = 4096;
++export interface CrownThresholdEvent {
++  readonly tick: number;
++  readonly sourceCell: number;
++  readonly canopyBaseHeightM: number;
++  readonly byramIntensityMWPerM: number;
++  readonly criticalIntensityKWPerM: number;
++  readonly classification: CrownClassificationCode;
++  readonly reason: CrownDiagnosticReason;
++  readonly provenance: typeof CROWN_MIXED_VINTAGE_PROVENANCE;
++  readonly disclosure: typeof CROWN_INITIATION_DISCLOSURE;
++}
++
++/** Fixed typed storage. `push` performs no transient array or object allocation. */
++export class CrownEventRing {
++  readonly tick = new Int32Array(CROWN_EVENT_CAPACITY);
++  readonly sourceCell = new Int32Array(CROWN_EVENT_CAPACITY);
++  readonly canopyBaseHeightM = new Float32Array(CROWN_EVENT_CAPACITY);
++  readonly byramIntensityMWPerM = new Float32Array(CROWN_EVENT_CAPACITY);
++  readonly criticalIntensityKWPerM = new Float32Array(CROWN_EVENT_CAPACITY);
++  readonly classification = new Uint8Array(CROWN_EVENT_CAPACITY);
++  readonly reason = new Uint8Array(CROWN_EVENT_CAPACITY);
++  readonly provenance = new Uint8Array(CROWN_EVENT_CAPACITY);
++  private cursor = 0;
++  private count = 0;
++
++  push(
++    tick: number,
++    sourceCell: number,
++    canopyBaseHeightM: number,
++    byramIntensityMWPerM: number,
++    criticalIntensityKWPerM: number,
++    classification: CrownClassificationCode,
++    reason: CrownDiagnosticReasonCode,
++  ): void {
++    const i = this.cursor;
++    this.tick[i] = tick;
++    this.sourceCell[i] = sourceCell;
++    this.canopyBaseHeightM[i] = canopyBaseHeightM;
++    this.byramIntensityMWPerM[i] = byramIntensityMWPerM;
++    this.criticalIntensityKWPerM[i] = criticalIntensityKWPerM;
++    this.classification[i] = classification;
++    this.reason[i] = reason;
++    this.provenance[i] = 1;
++    this.cursor = (i + 1) % CROWN_EVENT_CAPACITY;
++    if (this.count < CROWN_EVENT_CAPACITY) this.count++;
++  }
++
++  clear(): void {
++    this.cursor = 0;
++    this.count = 0;
++  }
++
++  get size(): number {
++    return this.count;
++  }
++
++  entries(): readonly CrownThresholdEvent[] {
++    const out: CrownThresholdEvent[] = [];
++    const start = (this.cursor - this.count + CROWN_EVENT_CAPACITY) % CROWN_EVENT_CAPACITY;
++    for (let n = 0; n < this.count; n++) {
++      const i = (start + n) % CROWN_EVENT_CAPACITY;
++      out.push({
++        tick: this.tick[i],
++        sourceCell: this.sourceCell[i],
++        canopyBaseHeightM: this.canopyBaseHeightM[i],
++        byramIntensityMWPerM: this.byramIntensityMWPerM[i],
++        criticalIntensityKWPerM: this.criticalIntensityKWPerM[i],
++        classification: this.classification[i] as CrownClassificationCode,
++        reason: CROWN_DIAGNOSTIC_REASONS[this.reason[i]]!,
++        provenance: CROWN_MIXED_VINTAGE_PROVENANCE,
++        disclosure: CROWN_INITIATION_DISCLOSURE,
++      });
++    }
++    return out;
++  }
++}
+diff --git a/src/engine/data/landfireCbh.ts b/src/engine/data/landfireCbh.ts
+new file mode 100644
+index 0000000..7bfaf62
+--- /dev/null
++++ b/src/engine/data/landfireCbh.ts
+@@ -0,0 +1,298 @@
++import { fromArrayBuffer } from 'geotiff';
++import type { SimGrid } from '../grid';
++import { FUEL_BURNABLE } from '../types';
++import { CROWN_MIXED_VINTAGE_PROVENANCE } from '../crown';
++import { copyPreparedProviderResult, type DataSourceRef, type LayerProvider, type PreparedProviderResult } from './providers';
++
++export const LF2022_CBH_IMAGE_SERVER = 'https://lfps.usgs.gov/arcgis/rest/services/Landfire_LF2022/LF2022_CBH_CONUS/ImageServer';
++export const LF2022_CBH_METADATA_URL = `${LF2022_CBH_IMAGE_SERVER}?f=pjson`;
++export const LF2022_CBH_SOURCE_URL = 'https://www.landfire.gov/fuel/cbh';
++/** LANDFIRE CBH is encoded in decimetres (metres × 10); simulation storage is metres. */
++export const LF2022_CBH_RAW_UNITS = 'metres × 10 (integer decimetres)' as const;
++export const LF2022_CBH_UNIT_CITATION = `LANDFIRE Forest Canopy Base Height: “CBH unit measurements are meters * 10.” ${LF2022_CBH_SOURCE_URL}` as const;
++export const LF2022_CBH_RAW_PER_METER = 10;
++export const LF2022_CBH_NODATA = -9999;
++const NATIVE_RESOLUTION_M = 30;
++const NATIVE_RESOLUTION_TOLERANCE_M = .5;
++const FETCH_TIMEOUT_MS = 20_000;
++const MAX_REQUEST_SIZE = 2048;
++const MIN_RAW_CBH = 0;
++const MAX_RAW_CBH = 100;
++
++export interface CbhDataStatus {
++  readonly mode: 'loading' | 'ready' | 'unavailable';
++  readonly detail: string;
++  readonly coveredBurnableCells: number;
++}
++
++export interface CbhRaster {
++  readonly data: Int16Array;
++  readonly width: number;
++  readonly height: number;
++  readonly west: number;
++  readonly north: number;
++  readonly dLng: number;
++  readonly dLat: number;
++  readonly nodata: -9999;
++}
++
++interface FetchedCbhRaster extends CbhRaster {
++  readonly metadataBytes: ArrayBuffer;
++  readonly imageBytes: ArrayBuffer;
++  readonly exportUrl: string;
++}
++
++interface CbhMetadataCapture {
++  bytes: ArrayBuffer;
++}
++
++interface CbhServiceMetadata {
++  readonly name: 'Landfire_LF2022/LF2022_CBH_CONUS';
++  readonly pixelType: 'S16';
++  readonly noDataValue: -9999;
++  readonly noDataValues: readonly [-9999];
++  readonly pixelSizeX: number;
++  readonly pixelSizeY: number;
++  readonly serviceDataType: 'esriImageServiceDataTypeThematic';
++  readonly minValues: readonly [0];
++  readonly maxValues: readonly [100];
++}
++
++const CBH_SOURCE: DataSourceRef = Object.freeze({
++  name: 'LANDFIRE LF2022 CBH',
++  mode: 'live',
++  url: LF2022_CBH_IMAGE_SERVER,
++  note: `${LF2022_CBH_RAW_UNITS} → m · ${LF2022_CBH_UNIT_CITATION} · ${CROWN_MIXED_VINTAGE_PROVENANCE}`,
++});
++
++function requireRecord(value: unknown, label: string): Record<string, unknown> {
++  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`LF2022 CBH ${label} is malformed`);
++  return value as Record<string, unknown>;
++}
++
++/** Validates the official service contract that defines the raw CBH unit domain. */
++export async function fetchLf2022CbhMetadata(abortSignal?: AbortSignal, capture?: CbhMetadataCapture): Promise<CbhServiceMetadata> {
++  const response = await fetch(LF2022_CBH_METADATA_URL, { signal: abortSignal });
++  if (!response.ok) throw new Error(`LF2022 CBH metadata HTTP ${response.status}`);
++  const contentType = response.headers.get('content-type') ?? '';
++  if (!contentType.includes('json')) throw new Error(`LF2022 CBH metadata returned ${contentType || 'unknown content'} instead of JSON`);
++  const bytes = await response.arrayBuffer();
++  let metadata: Record<string, unknown>;
++  try {
++    metadata = requireRecord(JSON.parse(new TextDecoder().decode(bytes)), 'service metadata');
++  } catch (error) {
++    throw new Error(`LF2022 CBH service metadata is invalid: ${error instanceof Error ? error.message : String(error)}`);
++  }
++  if (capture) capture.bytes = bytes;
++  if (metadata.name !== 'Landfire_LF2022/LF2022_CBH_CONUS') throw new Error('LF2022 CBH service metadata has the wrong dataset identity');
++  if (metadata.pixelType !== 'S16' || metadata.serviceDataType !== 'esriImageServiceDataTypeThematic') {
++    throw new Error('LF2022 CBH service metadata must describe thematic S16 data');
++  }
++  if (metadata.noDataValue !== LF2022_CBH_NODATA || !Array.isArray(metadata.noDataValues)
++    || metadata.noDataValues.length !== 1 || metadata.noDataValues[0] !== LF2022_CBH_NODATA) {
++    throw new Error(`LF2022 CBH service metadata nodata must be ${LF2022_CBH_NODATA}`);
++  }
++  const pixelSizeX = metadata.pixelSizeX;
++  const pixelSizeY = metadata.pixelSizeY;
++  if (typeof pixelSizeX !== 'number' || typeof pixelSizeY !== 'number'
++    || !Number.isFinite(pixelSizeX) || !Number.isFinite(pixelSizeY)
++    || Math.abs(pixelSizeX - NATIVE_RESOLUTION_M) > NATIVE_RESOLUTION_TOLERANCE_M
++    || Math.abs(pixelSizeY - NATIVE_RESOLUTION_M) > NATIVE_RESOLUTION_TOLERANCE_M) {
++    throw new Error(`LF2022 CBH service metadata must declare ${NATIVE_RESOLUTION_M} m pixels`);
++  }
++  if (!Array.isArray(metadata.minValues) || metadata.minValues.length !== 1 || metadata.minValues[0] !== MIN_RAW_CBH
++    || !Array.isArray(metadata.maxValues) || metadata.maxValues.length !== 1 || metadata.maxValues[0] !== MAX_RAW_CBH) {
++    throw new Error(`LF2022 CBH service metadata must declare raw ${MIN_RAW_CBH}–${MAX_RAW_CBH} ${LF2022_CBH_RAW_UNITS}`);
++  }
++  return {
++    name: 'Landfire_LF2022/LF2022_CBH_CONUS',
++    pixelType: 'S16',
++    noDataValue: LF2022_CBH_NODATA,
++    noDataValues: [LF2022_CBH_NODATA],
++    pixelSizeX,
++    pixelSizeY,
++    serviceDataType: 'esriImageServiceDataTypeThematic',
++    minValues: [MIN_RAW_CBH],
++    maxValues: [MAX_RAW_CBH],
++  };
++}
++
++/**
++ * Nearest-neighbour resampling with explicit integer-decimetre to metre
++ * conversion. Returns the number of burnable cells without valid CBH.
++ */
++export function applyCbhRaster(grid: SimGrid, raster: CbhRaster): number {
++  const dLngGrid = (grid.bbox.east - grid.bbox.west) / grid.cols;
++  const dLatGrid = (grid.bbox.north - grid.bbox.south) / grid.rows;
++  let uncoveredBurnable = 0;
++  for (let row = 0; row < grid.rows; row++) {
++    const lat = grid.bbox.north - (row + .5) * dLatGrid;
++    const sourceRow = Math.floor((raster.north - lat) / raster.dLat);
++    for (let col = 0; col < grid.cols; col++) {
++      const lng = grid.bbox.west + (col + .5) * dLngGrid;
++      const sourceCol = Math.floor((lng - raster.west) / raster.dLng);
++      const index = row * grid.cols + col;
++      const inRange = sourceRow >= 0 && sourceRow < raster.height && sourceCol >= 0 && sourceCol < raster.width;
++      const raw = inRange ? raster.data[sourceRow * raster.width + sourceCol] : raster.nodata;
++      const valid = raw !== raster.nodata && raw >= MIN_RAW_CBH && raw <= MAX_RAW_CBH;
++      grid.canopyBaseHeightM[index] = valid ? raw / LF2022_CBH_RAW_PER_METER : Number.NaN;
++      if (FUEL_BURNABLE[grid.fuel[index]] !== 0 && !valid) uncoveredBurnable++;
++    }
++  }
++  return uncoveredBurnable;
++}
++
++export async function fetchLf2022Cbh(grid: SimGrid, abortSignal?: AbortSignal): Promise<FetchedCbhRaster> {
++  const { west, south, east, north } = grid.bbox;
++  const widthM = (east - west) * 111_320 * Math.cos((((north + south) * .5) * Math.PI) / 180);
++  const heightM = (north - south) * 111_320;
++  const requestWidth = Math.ceil(widthM / NATIVE_RESOLUTION_M);
++  const requestHeight = Math.ceil(heightM / NATIVE_RESOLUTION_M);
++  if (requestWidth > MAX_REQUEST_SIZE || requestHeight > MAX_REQUEST_SIZE) {
++    throw new Error(`LF2022 CBH request exceeds ${MAX_REQUEST_SIZE}px native-30-m limit`);
++  }
++  const url = `${LF2022_CBH_IMAGE_SERVER}/exportImage?bbox=${west},${south},${east},${north}`
++    + `&bboxSR=4326&imageSR=4326&size=${requestWidth},${requestHeight}`
++    + '&format=tiff&pixelType=S16&interpolation=RSP_NearestNeighbor&f=image';
++  const request = new AbortController();
++  const abortRequest = () => request.abort();
++  if (abortSignal?.aborted) abortRequest();
++  else abortSignal?.addEventListener('abort', abortRequest, { once: true });
++  const timeout = globalThis.setTimeout(abortRequest, FETCH_TIMEOUT_MS);
++  const metadataCapture: CbhMetadataCapture = { bytes: new ArrayBuffer(0) };
++  try {
++    const [, response] = await Promise.all([
++      fetchLf2022CbhMetadata(request.signal, metadataCapture),
++      fetch(url, { signal: request.signal }),
++    ]);
++    const contentType = response.headers.get('content-type') ?? '';
++    if (!response.ok) throw new Error(`LF2022 CBH HTTP ${response.status}`);
++    if (!contentType.includes('tiff')) throw new Error(`LF2022 CBH returned ${contentType || 'unknown content'} instead of GeoTIFF`);
++    const imageBytes = await response.arrayBuffer();
++    const tiff = await fromArrayBuffer(imageBytes);
++    const image = await tiff.getImage();
++    const [westEdge, southEdge, eastEdge, northEdge] = image.getBoundingBox();
++    if (!(eastEdge > westEdge) || !(northEdge > southEdge)) throw new Error('LF2022 CBH GeoTIFF is missing valid georeferencing');
++    if (image.getSampleFormat(0) !== 2 || image.getBitsPerSample(0) !== 16) throw new Error('LF2022 CBH GeoTIFF must be thematic S16');
++    const taggedNodata = image.getGDALNoData();
++    if (taggedNodata !== null && taggedNodata !== undefined && Number(taggedNodata) !== LF2022_CBH_NODATA) {
++      throw new Error(`LF2022 CBH GeoTIFF nodata conflicts with required ${LF2022_CBH_NODATA}`);
++    }
++    const values = (await image.readRasters())[0];
++    if (!(values instanceof Int16Array)) throw new Error('LF2022 CBH GeoTIFF did not decode S16 values');
++    const width = image.getWidth();
++    const height = image.getHeight();
++    if (values.length !== width * height) throw new Error('LF2022 CBH GeoTIFF sample size does not match georeferencing');
++    for (let index = 0; index < values.length; index++) {
++      const raw = values[index];
++      if (raw !== LF2022_CBH_NODATA && (raw < MIN_RAW_CBH || raw > MAX_RAW_CBH)) {
++        throw new Error(`LF2022 CBH GeoTIFF contains out-of-domain raw value ${raw}`);
++      }
++    }
++    const raster: FetchedCbhRaster = {
++      data: values,
++      width,
++      height,
++      west: westEdge,
++      north: northEdge,
++      dLng: (eastEdge - westEdge) / width,
++      dLat: (northEdge - southEdge) / height,
++      nodata: LF2022_CBH_NODATA,
++      metadataBytes: metadataCapture.bytes,
++      imageBytes,
++      exportUrl: url,
++    };
++    const centerLatRad = ((northEdge + southEdge) * .5 * Math.PI) / 180;
++    const nativeX = raster.dLng * 111_320 * Math.cos(centerLatRad);
++    const nativeY = raster.dLat * 111_320;
++    if (Math.abs(nativeX - NATIVE_RESOLUTION_M) > NATIVE_RESOLUTION_TOLERANCE_M
++      || Math.abs(nativeY - NATIVE_RESOLUTION_M) > NATIVE_RESOLUTION_TOLERANCE_M) {
++      throw new Error(`LF2022 CBH requires native 30 m pixels; received ${nativeX.toFixed(2)} × ${nativeY.toFixed(2)} m`);
++    }
++    return raster;
++  } finally {
++    globalThis.clearTimeout(timeout);
++    abortSignal?.removeEventListener('abort', abortRequest);
++  }
++}
++
++/** Mandatory for crown diagnostics; failures never disable ordinary surface simulation. */
++export function landfireCbh(onStatus?: (status: CbhDataStatus) => void): LayerProvider {
++  let activeRequest: AbortController | null = null;
++  let preparedResult: PreparedProviderResult | null = null;
++  const abortActiveRequest = () => {
++    activeRequest?.abort();
++    activeRequest = null;
++  };
++  return {
++    id: 'landfire-lf2022-cbh-conus',
++    source: CBH_SOURCE,
++    async fill(grid) {
++      abortActiveRequest();
++      preparedResult = null;
++      const requestedAtMs = Date.now();
++      const request = new AbortController();
++      activeRequest = request;
++      onStatus?.({ mode: 'loading', detail: `Fetching mandatory LF2022 CBH · ${CROWN_MIXED_VINTAGE_PROVENANCE}…`, coveredBurnableCells: 0 });
++      try {
++        const raster = await fetchLf2022Cbh(grid, request.signal);
++        if (request.signal.aborted) return;
++        const staged = new Float32Array(grid.size).fill(Number.NaN);
++        const stagingGrid = { ...grid, canopyBaseHeightM: staged } as SimGrid;
++        const uncovered = applyCbhRaster(stagingGrid, raster);
++        if (uncovered > 0) throw new Error(`LF2022 CBH lacks complete coverage for ${uncovered} burnable cells`);
++        if (request.signal.aborted) return;
++        grid.canopyBaseHeightM.set(staged);
++        let coveredBurnableCells = 0;
++        for (let index = 0; index < grid.size; index++) {
++          if (FUEL_BURNABLE[grid.fuel[index]] !== 0) coveredBurnableCells++;
++        }
++        // Complete-coverage guard above makes nodata truthfully zero inside the
++        // declared burnable-cell coverage domain; -9999 documents the service sentinel.
++        preparedResult = copyPreparedProviderResult({
++          providerId: 'landfire-lf2022-cbh-conus',
++          providerVersion: 'LF2022_CBH_CONUS',
++          source: CBH_SOURCE,
++          requestedAtMs,
++          retrievedAtMs: Date.now(),
++          validTimesMs: [],
++          coverage: { coveredCells: coveredBurnableCells, totalCells: coveredBurnableCells, percent: 100 },
++          resolution: { x: NATIVE_RESOLUTION_M, y: NATIVE_RESOLUTION_M, unit: 'm' },
++          nodata: { count: 0, value: LF2022_CBH_NODATA },
++          configurationIdentity: JSON.stringify([
++            'EPSG:4326', grid.rows, grid.cols, grid.cellSizeM,
++            grid.bbox.west, grid.bbox.south, grid.bbox.east, grid.bbox.north,
++          ]),
++          rawArtifacts: [
++            { role: 'service-metadata', contentType: 'application/json', sourceUrl: LF2022_CBH_METADATA_URL, bytes: raster.metadataBytes },
++            { role: 'cbh-geotiff', contentType: 'image/tiff', sourceUrl: raster.exportUrl, bytes: raster.imageBytes },
++          ],
++        });
++        onStatus?.({
++          mode: 'ready',
++          detail: `LF2022 CBH · 30 m native · ${LF2022_CBH_RAW_UNITS} → m · ${CROWN_MIXED_VINTAGE_PROVENANCE}`,
++          coveredBurnableCells,
++        });
++      } catch (error) {
++        preparedResult = null;
++        onStatus?.({ mode: 'unavailable', detail: `${error instanceof Error ? error.message : String(error)} · ${CROWN_MIXED_VINTAGE_PROVENANCE}`, coveredBurnableCells: 0 });
++        throw error;
++      } finally {
++        if (activeRequest === request) activeRequest = null;
++      }
++    },
++    prepared() {
++      return preparedResult ? copyPreparedProviderResult(preparedResult) : null;
++    },
++    takePrepared() {
++      const result = preparedResult;
++      preparedResult = null;
++      return result;
++    },
++    releasePrepared() { preparedResult = null; },
++    dispose() {
++      abortActiveRequest();
++      preparedResult = null;
++    },
++  };
++}
+diff --git a/src/engine/data/providers.ts b/src/engine/data/providers.ts
+index 5949c8c..4626864 100644
+--- a/src/engine/data/providers.ts
++++ b/src/engine/data/providers.ts
+@@ -93,7 +93,6 @@ export function ownPreparedProviderResult(value: PreparedProviderResult): Prepar
+     rawArtifacts: Object.freeze(value.rawArtifacts.map((artifact) => Object.freeze({ ...artifact }))),
+   });
+ }
+-
+ /**
+  * A LayerProvider populates one (or more) grid layers for the simulation
+  * area. Providers are the second extension point of the framework: replacing
+@@ -128,4 +127,9 @@ export interface ProviderSet {
+    * unavailable.
+    */
+   spottingEligibility?: LayerProvider;
++  /**
++   * Mandatory for crown-initiation diagnostics. Its failure is fail-closed
++   * for classification and never disables established surface simulation.
++   */
++  crown?: LayerProvider;
+ }
+diff --git a/src/engine/engine.ts b/src/engine/engine.ts
+index f1d1024..d7ab85a 100644
+--- a/src/engine/engine.ts
++++ b/src/engine/engine.ts
+@@ -16,6 +16,13 @@ import {
+   FBFM40_ALBINI_APPROXIMATION_DISCLOSURE,
+   SPHERICAL_PROXY_DISCLOSURE,
+ } from './spotting';
++import {
++  CROWN_INITIATION_DISCLOSURE,
++  CROWN_MIXED_VINTAGE_PROVENANCE,
++  CrownEventRing,
++  classifyCrownInitiationInto,
++  type CrownThresholdResult,
++} from './crown';
+ import type { ProviderSet } from './data/providers';
+ import { computeRiskScore } from './risk';
+ import {
+@@ -31,7 +38,7 @@ import {
+   type SimTuning,
+   type TickStats,
+ } from './types';
+-import { hasRothermelFuelModel, midflameWindSpeedMps, rothermelResult, rothermelSpreadRateMPerMin, type DeadFuelMoisturePct } from './rothermel';
++import { byramFirelineIntensityMWPerM, hasRothermelFuelModel, midflameWindSpeedMps, rothermelSpreadRateMPerMin, type DeadFuelMoisturePct } from './rothermel';
+ 
+ export type EnginePublicationStatus = 'private' | 'published' | 'superseded' | 'disposed';
+ 
+@@ -79,6 +86,8 @@ export class SimulationEngine {
+   readonly ready: Promise<void>;
+   /** EVT remains background for local engine consumers; manifest owners may await it explicitly. */
+   readonly spottingReady: Promise<void>;
++  /** CBH remains background for surface-only consumers; manifest owners require it explicitly. */
++  readonly crownReady: Promise<void>;
+   readiness: 'loading' | 'ready' | 'error' = 'loading';
+   readinessError: Error | null = null;
+ 
+@@ -96,6 +105,11 @@ export class SimulationEngine {
+   readonly spottingDisclosure = SPHERICAL_PROXY_DISCLOSURE;
+   /** Policy disclosure retained with UI and every inspected ember event. */
+   readonly spottingAlbiniApproximationDisclosure = FBFM40_ALBINI_APPROXIMATION_DISCLOSURE;
++  crownStatus: 'unavailable' | 'loading' | 'ready' = 'unavailable';
++  crownError: string | null = null;
++  readonly crownEvents = new CrownEventRing();
++  readonly crownDisclosure = CROWN_INITIATION_DISCLOSURE;
++  readonly crownMixedVintageProvenance = CROWN_MIXED_VINTAGE_PROVENANCE;
+   /** Provider ownership is generation-scoped; dispose aborts replaced async work. */
+   private readonly providers: ProviderSet;
+   private readonly publicationLifecycle: EnginePublicationLifecycle;
+@@ -116,6 +130,14 @@ export class SimulationEngine {
+   private readonly sourceAirTemp: Float64Array;
+   private readonly sourceWindTowardE: Float64Array;
+   private readonly sourceWindTowardN: Float64Array;
++  /** Once-per-source Byram result, reused by crown and ember diagnostics. */
++  private readonly sourceByramIntensityMWPerM: Float64Array;
++  private readonly crownThresholdResult: CrownThresholdResult = {
++    classification: 0,
++    reason: 0,
++    intensityKWPerM: Number.NaN,
++    criticalIntensityKWPerM: Number.NaN,
++  };
+   /** Terrain gradient prepared once after elevation loads; indexed per source cell. */
+   private readonly slopeGrade: Float32Array;
+   private readonly slopeTowardE: Float32Array;
+@@ -170,6 +192,7 @@ export class SimulationEngine {
+     this.sourceAirTemp = new Float64Array(this.grid.size);
+     this.sourceWindTowardE = new Float64Array(this.grid.size);
+     this.sourceWindTowardN = new Float64Array(this.grid.size);
++    this.sourceByramIntensityMWPerM = new Float64Array(this.grid.size);
+     this.slopeTowardE = new Float32Array(this.grid.size);
+     this.slopeTowardN = new Float32Array(this.grid.size);
+     this.localProposal = new Uint8Array(this.grid.size);
+@@ -232,6 +255,33 @@ export class SimulationEngine {
+     // Keep background/provider disposal rejections observed for local-engine
+     // consumers; manifest owners still await `spottingReady` fail-closed.
+     void this.spottingReady.catch(() => undefined);
++    if (opts.providers.crown) {
++      this.crownStatus = 'loading';
++      const complete = () => { this.crownStatus = 'ready'; };
++      const fail = (error: unknown) => {
++        this.crownStatus = 'unavailable';
++        this.crownError = error instanceof Error ? error.message : String(error);
++        throw error;
++      };
++      if (rasterPrerequisites.length === 0) {
++        try {
++          const work = opts.providers.crown.fill(this.grid);
++          this.crownReady = work && typeof work.then === 'function'
++            ? work.then(complete, fail)
++            : (complete(), Promise.resolve());
++        } catch (error) {
++          this.crownReady = Promise.reject(error).then(complete, fail);
++        }
++      } else {
++        this.crownReady = Promise.all(rasterPrerequisites)
++          .then(() => opts.providers.crown!.fill(this.grid))
++          .then(complete, fail);
++      }
++    } else {
++      this.crownReady = Promise.resolve();
++    }
++    // Crown-provider failure is fail-closed for classification, not surface simulation.
++    void this.crownReady.catch(() => undefined);
+     if (pending.length === 0) {
+       try {
+         this.finishPreparation();
+@@ -277,6 +327,7 @@ export class SimulationEngine {
+     this.providers.fuel.dispose?.();
+     this.providers.deadFuelMoisture.dispose?.();
+     this.providers.spottingEligibility?.dispose?.();
++    this.providers.crown?.dispose?.();
+   }
+ 
+ 
+@@ -409,9 +460,58 @@ export class SimulationEngine {
+       }
+     }
+ 
+-    // Phase 2: research-only nonlocal candidates. A sorted, frozen source
++    // Phase 2: observational crown-initiation classification. Every source is
++    // visited in sorted frozen-frontier order, and the typed source/ring
++    // diagnostics never participate in local or nonlocal proposal commits.
++    for (const from of this.emberFrontier) {
++      this.localEnv.windSpeedMps = this.sourceWindSpeed[from]!;
++      this.localEnv.windFromDeg = this.sourceWindFrom[from]!;
++      this.localEnv.relHumidityPct = this.sourceHumidity[from]!;
++      this.localEnv.airTempC = this.sourceAirTemp[from]!;
++      ctx.windTowardE = this.sourceWindTowardE[from]!;
++      ctx.windTowardN = this.sourceWindTowardN[from]!;
++      const sourceRosMPerMin = rothermelSpreadRateMPerMin(
++        fuel[from],
++        grid.deadFuelMoisture1hPct[from] as DeadFuelMoisturePct,
++        grid.deadFuelMoisture10hPct[from] as DeadFuelMoisturePct,
++        grid.deadFuelMoisture100hPct[from] as DeadFuelMoisturePct,
++        midflameWindSpeedMps(fuel[from], this.localEnv.windSpeedMps),
++        ctx.windTowardE, ctx.windTowardN,
++        this.slopeGrade[from], this.slopeTowardE[from], this.slopeTowardN[from],
++        ctx.windTowardE, ctx.windTowardN,
++      );
++      const intensityMWPerM = byramFirelineIntensityMWPerM(
++        fuel[from],
++        grid.deadFuelMoisture1hPct[from] as DeadFuelMoisturePct,
++        grid.deadFuelMoisture10hPct[from] as DeadFuelMoisturePct,
++        grid.deadFuelMoisture100hPct[from] as DeadFuelMoisturePct,
++        sourceRosMPerMin,
++      );
++      this.sourceByramIntensityMWPerM[from] = intensityMWPerM;
++      classifyCrownInitiationInto(
++        this.crownThresholdResult,
++        grid.canopyBaseHeightM[from],
++        intensityMWPerM,
++        this.crownStatus === 'ready',
++      );
++      grid.crownClassification[from] = this.crownThresholdResult.classification;
++      grid.crownDiagnosticReason[from] = this.crownThresholdResult.reason;
++      grid.crownSourceCell[from] = from;
++      grid.crownEvaluationTick[from] = this.tick;
++      this.crownEvents.push(
++        this.tick,
++        from,
++        grid.canopyBaseHeightM[from],
++        intensityMWPerM,
++        this.crownThresholdResult.criticalIntensityKWPerM,
++        this.crownThresholdResult.classification,
++        this.crownThresholdResult.reason,
++      );
++    }
++
++    // Phase 3: research-only nonlocal candidates. A sorted, frozen source
+     // order and source-addressed ember stream make this independent of local
+-    // traversal while using the exact local sample captured above.
++    // traversal while using the exact local sample and source intensity above.
+     if (spottingActive) for (const from of this.emberFrontier) {
+       const row = grid.rowOf(from);
+       const col = grid.colOf(from);
+@@ -430,15 +530,7 @@ export class SimulationEngine {
+         this.emberEvents.push(this.tick, from, -1, 0, 0, windMps, grid.evt[from]!, EmberCalibrationProvenanceCode.GroupLevelEligibility, EmberEventOutcome.Rejected, EmberDiagnosticReasonCode.NoUsableWind);
+         continue;
+       }
+-      const sourceResult = rothermelResult(
+-        fuel[from],
+-        grid.deadFuelMoisture1hPct[from] as DeadFuelMoisturePct,
+-        grid.deadFuelMoisture10hPct[from] as DeadFuelMoisturePct,
+-        grid.deadFuelMoisture100hPct[from] as DeadFuelMoisturePct,
+-        midflameWindSpeedMps(fuel[from], windMps),
+-        ctx.windTowardE, ctx.windTowardN, this.slopeGrade[from], this.slopeTowardE[from], this.slopeTowardN[from], ctx.windTowardE, ctx.windTowardN,
+-      );
+-      const intensity = sourceResult.byramFirelineIntensityMWPerM;
++      const intensity = this.sourceByramIntensityMWPerM[from]!;
+       if (!(intensity > 0) || !Number.isFinite(intensity)) {
+         this.emberEvents.push(this.tick, from, -1, 0, intensity, windMps, grid.evt[from]!, EmberCalibrationProvenanceCode.GroupLevelEligibility, EmberEventOutcome.Rejected, EmberDiagnosticReasonCode.InvalidIntensity);
+         continue;
+@@ -527,6 +619,11 @@ export class SimulationEngine {
+     this.grid.emberSourceCell.fill(-1);
+     this.grid.localSourceCell.fill(-1);
+     this.emberEvents.clear();
++    this.grid.crownClassification.fill(0);
++    this.grid.crownDiagnosticReason.fill(0);
++    this.grid.crownSourceCell.fill(-1);
++    this.grid.crownEvaluationTick.fill(-1);
++    this.crownEvents.clear();
+     this.burning = [];
+     this.burnedCount = 0;
+     this.lastIgnited = 0;
+diff --git a/src/engine/grid.ts b/src/engine/grid.ts
+index 910b481..8df002c 100644
+--- a/src/engine/grid.ts
++++ b/src/engine/grid.ts
+@@ -48,6 +48,14 @@ export class SimGrid {
+   readonly elevation: Float32Array;
+   /** LF2024 EVT thematic code; -9999 means unavailable/nodata. */
+   readonly evt: Int16Array;
++  /** LF2022 canopy base height in metres; NaN means unavailable/nodata. */
++  readonly canopyBaseHeightM: Float32Array;
++  /** Last source-threshold classification and rejection reason per evaluated source. */
++  readonly crownClassification: Uint8Array;
++  readonly crownDiagnosticReason: Uint8Array;
++  /** Frozen-frontier source and tick that produced the retained classification. */
++  readonly crownSourceCell: Int32Array;
++  readonly crownEvaluationTick: Int32Array;
+   /** Last ignition mechanism: 0 none, 1 local, 2 ember, 3 both. */
+   readonly ignitionAttribution: Uint8Array;
+   /** Source cell for the last ember ignition; -1 when none. */
+@@ -83,6 +91,11 @@ export class SimGrid {
+     this.burnTimer = new Uint16Array(this.size);
+     this.ignitionTick = new Int32Array(this.size).fill(-1);
+     this.evt = new Int16Array(this.size).fill(-9999);
++    this.canopyBaseHeightM = new Float32Array(this.size).fill(Number.NaN);
++    this.crownClassification = new Uint8Array(this.size);
++    this.crownDiagnosticReason = new Uint8Array(this.size);
++    this.crownSourceCell = new Int32Array(this.size).fill(-1);
++    this.crownEvaluationTick = new Int32Array(this.size).fill(-1);
+     this.ignitionAttribution = new Uint8Array(this.size);
+     this.emberSourceCell = new Int32Array(this.size).fill(-1);
+     this.localSourceCell = new Int32Array(this.size).fill(-1);
+diff --git a/src/engine/rothermel.ts b/src/engine/rothermel.ts
+index 4f89fcd..ed52cda 100644
+--- a/src/engine/rothermel.ts
++++ b/src/engine/rothermel.ts
+@@ -375,6 +375,23 @@ function byramHeatPerAreaBtuFt2(
+   const liveEta = fuelMoistureDamping(liveWeighted, liveExtinction);
+   return Math.max(0, m.heatBtuPerLb * (m.deadNetLoad * deadEta + m.liveNetLoad * liveEta));
+ }
++/**
++ * Allocation-free Byram intensity seam for a directional Rothermel spread
++ * rate. The returned unit is MW m⁻¹; crown diagnostics convert it explicitly
++ * to Van Wagner's kW m⁻¹ threshold unit.
++ */
++export function byramFirelineIntensityMWPerM(
++  fuelCode: number,
++  deadFuelMoisture1hPct: DeadFuelMoisturePct,
++  deadFuelMoisture10hPct: DeadFuelMoisturePct,
++  deadFuelMoisture100hPct: DeadFuelMoisturePct,
++  spreadRateMPerMin: number,
++): number {
++  const heatPerAreaBtuFt2 = byramHeatPerAreaBtuFt2(
++    fuelCode, deadFuelMoisture1hPct, deadFuelMoisture10hPct, deadFuelMoisture100hPct,
++  );
++  return Math.max(0, heatPerAreaBtuFt2 * (spreadRateMPerMin / FT_TO_M) * BTU_PER_FT_MIN_TO_MW_PER_M);
++}
+ 
+ /** Typed Byram result for the once-per-source spotting phase. */
+ export function rothermelResult(
+@@ -396,11 +413,10 @@ export function rothermelResult(
+     midflameWindSpeedMps, windTowardE, windTowardN, slopeGrade, slopeTowardE, slopeTowardN,
+     spreadTowardE, spreadTowardN,
+   );
+-  const heatPerAreaBtuFt2 = byramHeatPerAreaBtuFt2(
+-    fuelCode, deadFuelMoisture1hPct, deadFuelMoisture10hPct, deadFuelMoisture100hPct,
+-  );
+   return {
+     spreadRateMPerMin,
+-    byramFirelineIntensityMWPerM: Math.max(0, heatPerAreaBtuFt2 * (spreadRateMPerMin / FT_TO_M) * BTU_PER_FT_MIN_TO_MW_PER_M),
++    byramFirelineIntensityMWPerM: byramFirelineIntensityMWPerM(
++      fuelCode, deadFuelMoisture1hPct, deadFuelMoisture10hPct, deadFuelMoisture100hPct, spreadRateMPerMin,
++    ),
+   };
+ }
+diff --git a/src/state/store.ts b/src/state/store.ts
+index e064b95..2acd2c3 100644
+--- a/src/state/store.ts
++++ b/src/state/store.ts
+@@ -4,6 +4,7 @@ import { bboxFromCenter, gridConfigFromBBox } from '../engine/grid';
+ import { computeRisk, type RiskIndex } from '../engine/risk';
+ import { landfireFuel, type FuelDataStatus } from '../engine/data/landfire';
+ import { landfireEvt, type EvtDataStatus } from '../engine/data/landfireEvt';
++import { landfireCbh, type CbhDataStatus } from '../engine/data/landfireCbh';
+ import { usgs3depElevation, type ElevationDataStatus } from '../engine/data/usgs3dep';
+ import { liveDeadFuelMoisture, type MoistureDataStatus } from '../engine/data/liveDeadFuelMoisture';
+ import { IndexedDbMoistureSnapshotStore, type MoistureLivePolicy, type MoistureManifest } from '../engine/data/moistureStorage';
+@@ -14,6 +15,7 @@ import { canonicalJson, ENGINE_IDENTITY, finalizeRunManifest, type NormalizedArt
+ import { exportRunBundle as encodeRunBundle, importRunBundle as decodeRunBundle, type VerifiedRunBundle } from '../engine/data/runBundle';
+ import { decodeNormalizedWeather, encodeNormalizedWeather } from '../engine/data/weatherProfile';
+ import { FBFM40_ALBINI_APPROXIMATION_DISCLOSURE, type EmberEvent } from '../engine/spotting';
++import { CROWN_INITIATION_DISCLOSURE, CROWN_MIXED_VINTAGE_PROVENANCE, type CrownThresholdEvent } from '../engine/crown';
+ import { ConstantEnvironmentField, DEFAULT_ENV, REFERENCE_CELL_M } from '../engine/types';
+ import type { BBox, EnvironmentField, EnvironmentState, GridConfig, TickStats } from '../engine/types';
+ import { buildElevationColorScale, type ElevationColorScale } from '../ui/elevationLayer';
+@@ -49,6 +51,8 @@ export interface SimStore {
+   archiveStatus: 'idle' | 'exporting' | 'exported' | 'importing' | 'imported' | 'error'; archiveDetail: string;
+   spottingEnabled: boolean; spottingData: EvtDataStatus; spottingTransportDisclosure: 'RESEARCH-ONLY · SPHERICAL-PROXY';
+   spottingAlbiniApproximationDisclosure: typeof FBFM40_ALBINI_APPROXIMATION_DISCLOSURE; emberEvents: readonly EmberEvent[]; viewBbox: BBox | null;
++  crownData?: CbhDataStatus; crownEvents?: readonly CrownThresholdEvent[];
++  crownDisclosure?: typeof CROWN_INITIATION_DISCLOSURE; crownMixedVintageProvenance?: typeof CROWN_MIXED_VINTAGE_PROVENANCE;
+   play(): void; pause(): void; toggleRun(): void; stepOnce(): void; resetFires(): void; setSpeed(tps: number): void;
+   setEnvField(patch: Partial<EnvironmentState>): void; fetchLiveWeather(): Promise<void>; setFactorEnabled(id: string, enabled: boolean): void;
+   setFactorWeight(id: string, weight: number): void; setSpreadScale(scale: number): void; setDisplayMode(mode: DisplayMode): void;
+@@ -65,13 +69,14 @@ const INITIAL_FUEL: FuelDataStatus = { mode: 'loading', detail: 'Fetching comple
+ const INITIAL_ELEVATION: ElevationDataStatus = { mode: 'loading', detail: 'Fetching mandatory USGS 3DEP Bare Earth elevation…' };
+ const INITIAL_MOISTURE: MoistureDataStatus = { mode: 'loading', detail: 'Fetching mandatory live dead-fuel moisture…', replay: false, snapshotId: null };
+ const INITIAL_SPOTTING: EvtDataStatus = { mode: 'loading', detail: 'Fetching mandatory LF2024 EVT eligibility…', eligibleCells: 0, uncalibratedCells: 0 };
++const INITIAL_CROWN: CbhDataStatus = { mode: 'loading', detail: `Fetching mandatory LF2022 CBH · ${CROWN_MIXED_VINTAGE_PROVENANCE}…`, coveredBurnableCells: 0 };
+ const ARTIFACT_NAMES = ['elevation', 'fuel', 'moisture1h', 'moisture10h', 'moisture100h', 'evt'] as const satisfies readonly NormalizedArtifactName[];
+ 
+ type ArtifactName = typeof ARTIFACT_NAMES[number];
+ interface GenerationPublication extends EnginePublicationLifecycle { state: 'private' | 'published' | 'superseded' }
+ interface GenerationSpec { readonly grid: GridConfig; readonly env: EnvironmentState; weather: WeatherInput; readonly tuning: { spreadScale: number; maxSpreadProb: number; minutesPerTick: number }; readonly factorOverrides: Record<string, { enabled: boolean; weight: number }>; readonly spottingEnabled: boolean; readonly profile: InputProfileMode; readonly profileId: string | null; readonly importedBundle: VerifiedRunBundle | null }
+ type GenerationPatch = Partial<Pick<GenerationSpec, 'env' | 'weather' | 'factorOverrides' | 'spottingEnabled'>> & { readonly tuning?: Partial<GenerationSpec['tuning']> };
+-interface Generation { readonly id: number; readonly retainedGenerationId: number | null; readonly publication: GenerationPublication; engine: SimulationEngine; readonly spec: GenerationSpec; providers: ProviderSet; fuel: FuelDataStatus; elevation: ElevationDataStatus; moisture: MoistureDataStatus; spotting: EvtDataStatus; status: EngineStatus; manifest: RunManifest | null; artifactBytes: Readonly<Record<string, ArrayBuffer>> | null; providerResults: CompleteProfile['providerResults'] | null; profileInputs: CompleteProfileManifest['inputs'] | null; profileCapturedAtMs: number | null }
++interface Generation { readonly id: number; readonly retainedGenerationId: number | null; readonly publication: GenerationPublication; engine: SimulationEngine; readonly spec: GenerationSpec; providers: ProviderSet; fuel: FuelDataStatus; elevation: ElevationDataStatus; moisture: MoistureDataStatus; spotting: EvtDataStatus; crown: CbhDataStatus; status: EngineStatus; manifest: RunManifest | null; artifactBytes: Readonly<Record<string, ArrayBuffer>> | null; providerResults: CompleteProfile['providerResults'] | null; profileInputs: CompleteProfileManifest['inputs'] | null; profileCapturedAtMs: number | null }
+ 
+ let timer: number | null = null;
+ let tickOff: (() => void) | null = null;
+@@ -119,7 +124,7 @@ function makeSpec(grid: GridConfig, base?: Generation, patch?: GenerationPatch):
+ function updatePending(generation: Generation): void {
+   if (!storeCreated || preparing !== generation) return;
+   const detail = generation.spec.profile === 'live' ? 'Preparing complete live replacement inputs…' : generation.spec.profile === 'offline-fallback' ? 'Validating explicit offline fallback profile…' : 'Validating network-isolated portable replay…';
+-  useSimStore.setState({ fuelData: generation.fuel, elevationData: generation.elevation, moistureData: generation.moisture, spottingData: generation.spotting, engineDetail: detail });
++  useSimStore.setState({ fuelData: generation.fuel, elevationData: generation.elevation, moistureData: generation.moisture, spottingData: generation.spotting, crownData: generation.crown, engineDetail: detail });
+ }
+ function buildGeneration(spec: GenerationSpec, retainedGenerationId: number | null = null): Generation {
+   const publication: GenerationPublication = { state: 'private' };
+@@ -135,6 +140,9 @@ function buildGeneration(spec: GenerationSpec, retainedGenerationId: number | nu
+     elevation: replay ? { mode: 'loading' as const, detail: 'Validating captured elevation artifact…' } : INITIAL_ELEVATION,
+     moisture: { ...INITIAL_MOISTURE, replay, snapshotId: spec.profileId },
+     spotting: replay ? { ...INITIAL_SPOTTING, detail: 'Validating captured EVT artifact…' } : INITIAL_SPOTTING,
++    crown: replay
++      ? { mode: 'unavailable', detail: `Captured profile has no LF2022 CBH · ${CROWN_MIXED_VINTAGE_PROVENANCE}`, coveredBurnableCells: 0 }
++      : INITIAL_CROWN,
+     status: 'loading' as EngineStatus,
+     manifest: null,
+     artifactBytes: null,
+@@ -147,6 +155,7 @@ function buildGeneration(spec: GenerationSpec, retainedGenerationId: number | nu
+   const onElevation = (status: ElevationDataStatus) => { if (generation.id !== id) return; generation.elevation = status; updatePending(generation); };
+   const onMoisture = (status: MoistureDataStatus) => { if (generation.id !== id) return; generation.moisture = status; updatePending(generation); };
+   const onSpotting = (status: EvtDataStatus) => { if (generation.id !== id) return; generation.spotting = status; updatePending(generation); };
++  const onCrown = (status: CbhDataStatus) => { if (generation.id !== id) return; generation.crown = status; updatePending(generation); };
+   let providers: ProviderSet;
+   if (replay) {
+     let load: Promise<CompleteProfile> | null = null;
+@@ -175,6 +184,7 @@ function buildGeneration(spec: GenerationSpec, retainedGenerationId: number | nu
+       fuel: landfireFuel(onFuel),
+       deadFuelMoisture: liveDeadFuelMoisture({ livePolicy: moistureLivePolicy, storage: moistureStorage, onStatus: onMoisture }),
+       spottingEligibility: landfireEvt(onSpotting),
++      crown: landfireCbh(onCrown),
+     };
+   }
+   generation.providers = providers;
+@@ -278,6 +288,9 @@ async function manifestFor(generation: Generation): Promise<RunManifest> {
+     evt: collect('evt', providersByRole.evt),
+     weather: weatherProviderResult(generation, timestamp),
+   };
++  /** Crown CBH is diagnostic-only: a successful capture registers under the dynamic `crown` role (raw audit bytes, no normalized artifact); accepted-unavailable crown state is omitted, never fabricated. */
++  const crownCapture = generation.providers.crown ? generation.providers.crown.takePrepared?.() ?? generation.providers.crown.prepared?.() ?? null : null;
++  if (crownCapture) prepared.crown = ownPreparedProviderResult(crownCapture);
+   generation.providerResults = Object.freeze(Object.fromEntries(Object.entries(prepared))) as CompleteProfile['providerResults'];
+   const rawPathsByRole: Record<string, string[]> = Object.fromEntries(Object.keys(prepared).map((role) => [role, []]));
+   const artifacts: RunArtifactIdentity[] = [];
+@@ -448,6 +461,7 @@ function releaseGenerationCaptures(generation: Generation): void {
+   generation.providers.elevation.releasePrepared?.();
+   generation.providers.fuel.releasePrepared?.();
+   generation.providers.deadFuelMoisture.releasePrepared?.();
++  generation.providers.crown?.releasePrepared?.();
+   generation.providers.spottingEligibility?.releasePrepared?.();
+   generation.artifactBytes = null;
+   generation.providerResults = null;
+@@ -455,7 +469,7 @@ function releaseGenerationCaptures(generation: Generation): void {
+ }
+ 
+ function watch(generation: Generation): void {
+-  const completion = Promise.all([generation.engine.ready, generation.engine.spottingReady]).then(
++  const completion = Promise.all([generation.engine.ready, generation.engine.spottingReady, generation.engine.crownReady.catch(() => undefined)]).then(
+     async () => {
+       if (preparing !== generation) return;
+       if (generation.spec.profile !== 'live') {
+@@ -463,6 +477,7 @@ function watch(generation: Generation): void {
+         generation.elevation = { mode: 'ready', detail: 'Captured verified elevation artifact' };
+         generation.moisture = { ...generation.moisture, mode: 'ready', replay: true, detail: 'Captured verified dead-fuel moisture artifacts' };
+         generation.spotting = { ...generation.spotting, mode: 'ready', detail: 'Captured verified EVT eligibility artifact' };
++        generation.crown = { mode: 'unavailable', detail: `Captured profile has no LF2022 CBH · ${CROWN_MIXED_VINTAGE_PROVENANCE}`, coveredBurnableCells: 0 };
+       }
+       const manifest = await manifestFor(generation);
+       if (preparing !== generation) return;
+@@ -494,7 +509,21 @@ function watch(generation: Generation): void {
+   });
+   generationCompletion = completion.then(() => undefined, () => undefined);
+ }
+-function onTick(stats: TickStats): void { if (!interactive() || !published) return; const engine = published.engine; const env = { ...engine.env }; useSimStore.setState({ stats, env, risk: computeRisk(env), weatherSampleLabel: engine.representativeSample === 'active-front' ? 'ACTIVE-FRONT MAX' : 'GRID CENTER', emberEvents: engine.emberEvents.entries() }); simEvents.emit('paint'); if (useSimStore.getState().running && stats.burningCount === 0 && stats.tick > 0) useSimStore.getState().pause(); }
++function onTick(stats: TickStats): void {
++  if (!interactive() || !published) return;
++  const engine = published.engine;
++  const env = { ...engine.env };
++  useSimStore.setState({
++    stats,
++    env,
++    risk: computeRisk(env),
++    weatherSampleLabel: engine.representativeSample === 'active-front' ? 'ACTIVE-FRONT MAX' : 'GRID CENTER',
++    emberEvents: engine.emberEvents.entries(),
++    crownEvents: engine.crownEvents.entries(),
++  });
++  simEvents.emit('paint');
++  if (useSimStore.getState().running && stats.burningCount === 0 && stats.tick > 0) useSimStore.getState().pause();
++}
+ 
+ const initial = buildGeneration(makeSpec(DEFAULT_CONFIG));
+ preparing = initial;
+@@ -518,7 +547,7 @@ export const useSimStore = create<SimStore>()((set, get) => {
+     }
+     const generation = buildGeneration(spec, retained?.id ?? null);
+     preparing = generation;
+-    set({ running: false, engineStatus: retained ? 'superseded' : 'loading', engineDetail: statusDetail(retained ? 'superseded' : 'loading'), inputProfile: spec.profile, fuelData: generation.fuel, elevationData: generation.elevation, moistureData: generation.moisture, spottingData: generation.spotting, elevationScale: retained ? buildElevationColorScale(retained.engine.grid.elevation) : null });
++    set({ running: false, engineStatus: retained ? 'superseded' : 'loading', engineDetail: statusDetail(retained ? 'superseded' : 'loading'), inputProfile: spec.profile, fuelData: generation.fuel, elevationData: generation.elevation, moistureData: generation.moisture, spottingData: generation.spotting, crownData: generation.crown, elevationScale: retained ? buildElevationColorScale(retained.engine.grid.elevation) : null });
+     watch(generation);
+   };
+   const rebuild = (grid: GridConfig, patch?: GenerationPatch) => begin(makeSpec(grid, published ?? failed ?? preparing ?? undefined, patch));
+diff --git a/src/ui/Legend.tsx b/src/ui/Legend.tsx
+index 50b0178..c611565 100644
+--- a/src/ui/Legend.tsx
++++ b/src/ui/Legend.tsx
+@@ -3,6 +3,7 @@ import { FUEL_GROUPS } from '../engine/types';
+ import { elevationLegendTicks } from './elevationLayer';
+ import { MOISTURE_SCALES, type MoistureClass } from './moistureLayer';
+ import { FBFM40_ALBINI_APPROXIMATION_DISCLOSURE } from '../engine/spotting';
++import { CROWN_INITIATION_DISCLOSURE, CROWN_MIXED_VINTAGE_PROVENANCE } from '../engine/crown';
+ 
+ const GROUP_ORDER = [
+   'grass', 'grass_shrub', 'shrub', 'timber_understory', 'timber_litter', 'slash', 'water', 'developed', 'barren',
+@@ -62,6 +63,11 @@ export function Legend() {
+         <span className="lg-chip"><span className="lg-swatch lg-active" /> ACTIVE FIRE</span>
+         <span className="lg-chip"><span className="lg-swatch" style={{ background: 'rgb(24,19,15)' }} /> BURNED</span>
+       </div>
++      <div className="legend-row" aria-label="Crown initiation diagnostic legend">
++        <span className="lg-chip"><span className="lg-swatch" style={{ background: 'rgb(255,64,210)' }} /> CROWN-INITIATED SOURCE</span>
++        <span className="lg-chip">{CROWN_INITIATION_DISCLOSURE}</span>
++        <span className="lg-chip">{CROWN_MIXED_VINTAGE_PROVENANCE}</span>
++      </div>
+       {displayMode === 'fuel' && (
+         <div className="legend-row" aria-label="LANDFIRE fuel groups">
+           {GROUP_ORDER.map((key) => {
+diff --git a/src/ui/StatusBar.tsx b/src/ui/StatusBar.tsx
+index cfa809b..3561b11 100644
+--- a/src/ui/StatusBar.tsx
++++ b/src/ui/StatusBar.tsx
+@@ -1,6 +1,7 @@
+ import { useSimStore } from '../state/store';
+ import { formatHa, formatSimTime } from './format';
+ import { FBFM40_ALBINI_APPROXIMATION_DISCLOSURE } from '../engine/spotting';
++import { CROWN_INITIATION_DISCLOSURE, CROWN_MIXED_VINTAGE_PROVENANCE } from '../engine/crown';
+ const UNAVAILABLE_SPOTTING = { mode: 'unavailable' as const, detail: 'LF2024 EVT eligibility unavailable' };
+ 
+ export function StatusBar() {
+@@ -21,6 +22,7 @@ export function StatusBar() {
+   const spottingEnabled = useSimStore((s) => s.spottingEnabled ?? false);
+   const spottingData = useSimStore((s) => s.spottingData ?? UNAVAILABLE_SPOTTING);
+   const spottingAlbiniApproximationDisclosure = useSimStore((s) => s.spottingAlbiniApproximationDisclosure ?? FBFM40_ALBINI_APPROXIMATION_DISCLOSURE);
++  const crownData = useSimStore((s) => s.crownData) ?? { mode: 'unavailable' as const, detail: 'LF2022 CBH unavailable', coveredBurnableCells: 0 };
+ 
+   return (
+     <header className="statusbar">
+@@ -77,6 +79,12 @@ export function StatusBar() {
+           LF2024 EVT {spottingData.mode.toUpperCase()} · GROUP-LEVEL ELIGIBILITY · RESEARCH-ONLY · SPHERICAL-PROXY · {spottingAlbiniApproximationDisclosure}
+         </span>
+       </div>
++      <div className="metric metric-inputs" title={crownData.detail}>
++        <span className="metric-label">CROWN INITIATION · {crownData.mode.toUpperCase()}</span>
++        <span className={`metric-value input-${crownData.mode}`}>
++          LF2022 CBH · {CROWN_MIXED_VINTAGE_PROVENANCE} · {CROWN_INITIATION_DISCLOSURE}
++        </span>
++      </div>
+       <div className="statusbar-spacer" />
+ 
+       <div className="metric metric-risk" title="Heuristic composite of wind, dryness and heat — not an official fire danger rating">
+diff --git a/src/ui/__tests__/CrownDiagnosticsPanel.test.ts b/src/ui/__tests__/CrownDiagnosticsPanel.test.ts
+new file mode 100644
+index 0000000..01bf846
+--- /dev/null
++++ b/src/ui/__tests__/CrownDiagnosticsPanel.test.ts
+@@ -0,0 +1,47 @@
++import { createElement } from 'react';
++import { renderToStaticMarkup } from 'react-dom/server';
++import { describe, expect, it, vi } from 'vitest';
++
++const view = vi.hoisted(() => ({
++  state: {
++    crownData: { mode: 'ready' as 'ready' | 'loading' | 'unavailable', detail: 'LF2022 CBH · 30 m native', coveredBurnableCells: 64 },
++    crownEvents: Array.from({ length: 10 }, (_, sourceCell) => ({
++      tick: sourceCell,
++      sourceCell,
++      canopyBaseHeightM: 5,
++      byramIntensityMWPerM: .25,
++      criticalIntensityKWPerM: .01118,
++      reason: sourceCell % 2 === 0 ? 'surface-only' : 'crown-initiated',
++      provenance: 'MIXED-VINTAGE · LF2022 CBH / LF2024 FUEL-VEGETATION',
++    })),
++  },
++}));
++
++vi.mock('../../state/store', () => ({
++  useSimStore: (selector: (state: typeof view.state) => unknown) => selector(view.state),
++}));
++
++import { CrownDiagnosticsPanel } from '../panels/CrownDiagnosticsPanel';
++
++describe('CrownDiagnosticsPanel', () => {
++  it('prominently discloses initiation-only scope, mixed vintages, units, capacity, and a bounded newest-event view', () => {
++    const markup = renderToStaticMarkup(createElement(CrownDiagnosticsPanel));
++    expect(markup).toContain('INITIATION DIAGNOSTIC ONLY · NO CROWN SPREAD MODEL');
++    expect(markup).toContain('MIXED-VINTAGE · LF2022 CBH / LF2024 FUEL-VEGETATION');
++    expect(markup).toContain('Icrit_kW/m = (0.010 × CBH_m)^1.5');
++    expect(markup).toContain('MW/M × 1,000 → KW/M');
++    expect(markup).toContain('10 / 4,096 retained');
++    expect(markup).toContain('SOURCE 9');
++    expect(markup).toContain('SOURCE 2');
++    expect(markup).not.toContain('SOURCE 1 ·');
++    expect(markup).toContain('Van Wagner, C.E. (1977)');
++  });
++
++  it('surfaces fail-closed provider errors without hiding the mixed-vintage contract', () => {
++    view.state.crownData = { mode: 'unavailable', detail: 'LF2022 CBH lacks complete coverage for 3 burnable cells', coveredBurnableCells: 0 };
++    const markup = renderToStaticMarkup(createElement(CrownDiagnosticsPanel));
++    expect(markup).toContain('UNAVAILABLE');
++    expect(markup).toContain('lacks complete coverage for 3 burnable cells');
++    expect(markup).toContain('MIXED-VINTAGE');
++  });
++});
+diff --git a/src/ui/__tests__/Legend.test.ts b/src/ui/__tests__/Legend.test.ts
+index 401d77d..dc2a942 100644
+--- a/src/ui/__tests__/Legend.test.ts
++++ b/src/ui/__tests__/Legend.test.ts
+@@ -94,4 +94,10 @@ describe('exclusive base data legend', () => {
+     expect(markup).toContain('RESEARCH-ONLY · SPHERICAL-PROXY');
+     expect(markup).toContain('FBFM40→ALBINI APPROXIMATION · NOT AN OPERATIONAL SPOTTING PREDICTION');
+   });
++  it('labels crown-source rendering as mixed-vintage initiation diagnosis rather than crown spread', () => {
++    const markup = renderToStaticMarkup(createElement(Legend));
++    expect(markup).toContain('CROWN-INITIATED SOURCE');
++    expect(markup).toContain('INITIATION DIAGNOSTIC ONLY · NO CROWN SPREAD MODEL');
++    expect(markup).toContain('MIXED-VINTAGE · LF2022 CBH / LF2024 FUEL-VEGETATION');
++  });
+ });
+diff --git a/src/ui/__tests__/StatusBar.test.ts b/src/ui/__tests__/StatusBar.test.ts
+index 415e721..acf02d4 100644
+--- a/src/ui/__tests__/StatusBar.test.ts
++++ b/src/ui/__tests__/StatusBar.test.ts
+@@ -69,4 +69,13 @@ describe('StatusBar weather provenance', () => {
+     expect(markup).toContain('RESEARCH-ONLY · SPHERICAL-PROXY');
+     expect(markup).toContain('FBFM40→ALBINI APPROXIMATION · NOT AN OPERATIONAL SPOTTING PREDICTION');
+   });
++  it('shows CBH provider state, mixed vintages, and initiation-only scope independently of surface readiness', () => {
++    Object.assign(view.state as unknown as Record<string, unknown>, {
++      crownData: { mode: 'unavailable', detail: 'LF2022 CBH nodata on burnable cell', coveredBurnableCells: 0 },
++    });
++    const markup = renderToStaticMarkup(createElement(StatusBar));
++    expect(markup).toContain('CROWN INITIATION · UNAVAILABLE');
++    expect(markup).toContain('MIXED-VINTAGE · LF2022 CBH / LF2024 FUEL-VEGETATION');
++    expect(markup).toContain('INITIATION DIAGNOSTIC ONLY · NO CROWN SPREAD MODEL');
++  });
+ });
+diff --git a/src/ui/__tests__/fireLayer.test.ts b/src/ui/__tests__/fireLayer.test.ts
+index f4b8992..e02f048 100644
+--- a/src/ui/__tests__/fireLayer.test.ts
++++ b/src/ui/__tests__/fireLayer.test.ts
+@@ -1,8 +1,9 @@
+ import { afterEach, describe, expect, it, vi } from 'vitest';
+ import { SimulationEngine } from '../../engine/engine';
++import { CrownClassification } from '../../engine/crown';
+ import { benchmarkDeadFuelMoisture, uniformElevation, uniformFuel } from '../../engine/data/synthetic';
+-import { ConstantEnvironmentField, DEFAULT_ENV, FBFM } from '../../engine/types';
+-import { FireRasterLayer } from '../fireLayer';
++import { CellState, ConstantEnvironmentField, DEFAULT_ENV, FBFM } from '../../engine/types';
++import { FireRasterLayer, writeRasterCell } from '../fireLayer';
+ 
+ function engine(): SimulationEngine {
+   return new SimulationEngine({
+@@ -93,4 +94,31 @@ describe('FireRasterLayer allocation-free paint and upload path', () => {
+     expect(layer.stats.fullUploads).toBe(beforeGridReplacement + 1);
+     expect(layer.stats.bandUploads).toBe(1);
+   });
++
++  it('renders initiated sources inside the opaque active-fire branch without overriding ember or burned precedence', () => {
++    const sim = engine();
++    const output = new Uint8Array(sim.grid.size * 4);
++    sim.grid.state[0] = CellState.Burning;
++    sim.grid.ignitionTick[0] = 0;
++    sim.grid.crownClassification[0] = CrownClassification.CrownInitiated;
++    writeRasterCell(sim, 0, 'base', null, output);
++    expect([...output.slice(0, 4)]).toEqual([255, 64, 210, 255]);
++
++    sim.grid.ignitionAttribution[0] = 2;
++    writeRasterCell(sim, 0, 'base', null, output);
++    expect(output.slice(1, 4)).toEqual(new Uint8Array([210, 255, 255]));
++
++    sim.grid.state[0] = CellState.Burned;
++    writeRasterCell(sim, 0, 'base', null, output);
++    expect([...output.slice(0, 4)]).toEqual([24, 19, 15, 214]);
++  });
++
++  it('leaves ordinary active-fire pixels unchanged when no crown source has been evaluated', () => {
++    const sim = engine();
++    const output = new Uint8Array(sim.grid.size * 4);
++    sim.grid.state[0] = CellState.Burning;
++    sim.grid.ignitionTick[0] = 0;
++    writeRasterCell(sim, 0, 'base', null, output);
++    expect([...output.slice(0, 4)]).toEqual([243, 227, 170, 255]);
++  });
+ });
+diff --git a/src/ui/fireLayer.ts b/src/ui/fireLayer.ts
+index ca4d156..20e4811 100644
+--- a/src/ui/fireLayer.ts
++++ b/src/ui/fireLayer.ts
+@@ -1,6 +1,7 @@
+ import maplibregl from 'maplibre-gl';
+ import { CellState, FUEL_GROUPS, FUEL_MODELS } from '../engine/types';
+ import type { SimulationEngine } from '../engine/engine';
++import { CrownClassification } from '../engine/crown';
+ import type { SimGrid } from '../engine/grid';
+ import type { DisplayMode } from '../state/store';
+ import type { ElevationColorScale } from './elevationLayer';
+@@ -78,9 +79,16 @@ export function writeRasterCell(
+     const attribution = grid.ignitionAttribution[index];
+     // Fire state remains the first branch (and always has opaque precedence);
+     // a cool channel marker makes the persisted ember/both raster inspectable.
+-    output[offset] = Math.min(255, color[0] + jitter * 4);
+-    output[offset + 1] = attribution === 2 ? 210 : Math.max(0, color[1] + jitter * 3);
+-    output[offset + 2] = attribution === 2 ? 255 : attribution === 3 ? 180 : color[2];
++    const crown = grid.crownClassification[index];
++    output[offset] = crown === CrownClassification.CrownInitiated ? 255 : Math.min(255, color[0] + jitter * 4);
++    output[offset + 1] = attribution === 2 ? 210
++      : crown === CrownClassification.CrownInitiated ? 64
++        : Math.max(0, color[1] + jitter * 3);
++    output[offset + 2] = attribution === 2 ? 255
++      : attribution === 3 ? 180
++        : crown === CrownClassification.CrownInitiated ? 210
++          : crown === CrownClassification.Rejected ? 104
++            : color[2];
+     output[offset + 3] = 255;
+   } else if (state === CellState.Burned) {
+     output[offset] = 24;
+diff --git a/src/ui/panels/CrownDiagnosticsPanel.tsx b/src/ui/panels/CrownDiagnosticsPanel.tsx
+new file mode 100644
+index 0000000..f9ca65e
+--- /dev/null
++++ b/src/ui/panels/CrownDiagnosticsPanel.tsx
+@@ -0,0 +1,49 @@
++import { useSimStore } from '../../state/store';
++import {
++  CROWN_EVENT_CAPACITY,
++  CROWN_INITIATION_DISCLOSURE,
++  CROWN_MIXED_VINTAGE_PROVENANCE,
++  VAN_WAGNER_1977_CITATION,
++  VAN_WAGNER_CRITICAL_INTENSITY_EQUATION,
++} from '../../engine/crown';
++
++export function CrownDiagnosticsPanel() {
++  const crownData = useSimStore((state) => state.crownData) ?? {
++    mode: 'unavailable' as const,
++    detail: 'LF2022 CBH unavailable',
++    coveredBurnableCells: 0,
++  };
++  const events = useSimStore((state) => state.crownEvents) ?? [];
++  return (
++    <section className="panel crown-diagnostics-panel" aria-label="Crown initiation diagnostics">
++      <div className="panel-head">
++        <h2>CROWN INITIATION</h2>
++        <span className={`badge badge-${crownData.mode}`}>{crownData.mode.toUpperCase()}</span>
++      </div>
++      <strong>{CROWN_INITIATION_DISCLOSURE}</strong>
++      <div className="ctl-row">
++        <span className="ctl-label">PROVENANCE</span>
++        <span className="ctl-value ctl-detail">{CROWN_MIXED_VINTAGE_PROVENANCE}</span>
++      </div>
++      <div className="ctl-row">
++        <span className="ctl-label">THRESHOLD</span>
++        <span className="ctl-value ctl-detail">{VAN_WAGNER_CRITICAL_INTENSITY_EQUATION} · ROTHERMEL BYRAM MW/M × 1,000 → KW/M</span>
++      </div>
++      <div className="ctl-row">
++        <span className="ctl-label">EVENTS</span>
++        <span className="ctl-value">{events.length} / {CROWN_EVENT_CAPACITY.toLocaleString('en-US')} retained</span>
++      </div>
++      <div className="ctl-row" role={crownData.mode === 'unavailable' ? 'status' : undefined}>
++        <span className="ctl-value ctl-detail">{crownData.detail} · {crownData.coveredBurnableCells.toLocaleString('en-US')} BURNABLE CELLS COVERED</span>
++      </div>
++      {events.slice(-8).reverse().map((event, index) => (
++        <div className="ctl-row" key={`${event.tick}-${event.sourceCell}-${index}`}>
++          <span className="ctl-value ctl-detail">
++            T{event.tick} · SOURCE {event.sourceCell} · CBH {Number.isFinite(event.canopyBaseHeightM) ? event.canopyBaseHeightM.toFixed(1) : 'N/A'} M · BYRAM {Number.isFinite(event.byramIntensityMWPerM) ? event.byramIntensityMWPerM.toFixed(4) : 'N/A'} MW/M · ICRIT {Number.isFinite(event.criticalIntensityKWPerM) ? event.criticalIntensityKWPerM.toFixed(4) : 'N/A'} KW/M · {event.reason.toUpperCase()} · {event.provenance}
++          </span>
++        </div>
++      ))}
++      <small>{VAN_WAGNER_1977_CITATION}</small>
++    </section>
++  );
++}
