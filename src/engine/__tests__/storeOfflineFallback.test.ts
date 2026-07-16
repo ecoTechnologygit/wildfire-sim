@@ -114,6 +114,11 @@ function bytes(view: ArrayBufferView): Uint8Array {
   return new Uint8Array(view.buffer, view.byteOffset, view.byteLength).slice();
 }
 
+/** Byte-for-byte equality at memcmp speed; per-element deep-equal over 160k-cell rasters costs seconds. */
+function sameBytes(actual: Uint8Array, expected: Uint8Array): boolean {
+  return Buffer.compare(actual, expected) === 0;
+}
+
 beforeAll(async () => {
   Object.defineProperty(globalThis, 'indexedDB', { value: new IDBFactory(), configurable: true });
   await getEngine().ready;
@@ -185,12 +190,12 @@ describe('store complete-profile lifecycle', () => {
     expect(Object.values(fallbackState.runManifest!.providers).every((provider) => provider.source.mode === 'captured')).toBe(true);
     expect(fallbackState.runManifest?.bundleArtifacts.filter((artifact) => artifact.role === 'raw')).toHaveLength(5);
     expect(fallbackState.runManifest?.bundleArtifacts.filter((artifact) => artifact.role === 'normalized').every((artifact) => artifact.sourceRelationship.derivedFromPaths.length > 0)).toBe(true);
-    expect(bytes(fallbackEngine.grid.elevation)).toEqual(capturedBytes.elevation);
-    expect(bytes(fallbackEngine.grid.fuel)).toEqual(capturedBytes.fuel);
-    expect(bytes(fallbackEngine.grid.deadFuelMoisture1hPct)).toEqual(capturedBytes.moisture1h);
-    expect(bytes(fallbackEngine.grid.deadFuelMoisture10hPct)).toEqual(capturedBytes.moisture10h);
-    expect(bytes(fallbackEngine.grid.deadFuelMoisture100hPct)).toEqual(capturedBytes.moisture100h);
-    expect(bytes(fallbackEngine.grid.evt)).toEqual(capturedBytes.evt);
+    expect(sameBytes(bytes(fallbackEngine.grid.elevation), capturedBytes.elevation)).toBe(true);
+    expect(sameBytes(bytes(fallbackEngine.grid.fuel), capturedBytes.fuel)).toBe(true);
+    expect(sameBytes(bytes(fallbackEngine.grid.deadFuelMoisture1hPct), capturedBytes.moisture1h)).toBe(true);
+    expect(sameBytes(bytes(fallbackEngine.grid.deadFuelMoisture10hPct), capturedBytes.moisture10h)).toBe(true);
+    expect(sameBytes(bytes(fallbackEngine.grid.deadFuelMoisture100hPct), capturedBytes.moisture100h)).toBe(true);
+    expect(sameBytes(bytes(fallbackEngine.grid.evt), capturedBytes.evt)).toBe(true);
 
     const retainedManifest = fallbackState.runManifest;
     controls.elevationFailures.push(new Error('changed live replacement unavailable'));
