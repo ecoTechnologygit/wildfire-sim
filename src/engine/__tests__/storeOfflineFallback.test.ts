@@ -1,0 +1,156 @@
+import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { IDBFactory } from 'fake-indexeddb';
+
+const controls = vi.hoisted(() => ({
+  elevationFailures: [] as Error[],
+  moistureRequestedMs: 1_700_000_000_000,
+  gridMetValidDayMs: 1_699_920_000_000,
+}));
+
+vi.mock('../data/usgs3dep', () => ({
+  usgs3depElevation: (onStatus?: (status: { mode: 'loading' | 'ready' | 'error'; detail: string }) => void) => ({
+    id: 'elevation-test',
+    source: { name: 'USGS test', mode: 'live' as const },
+    fill(grid: { elevation: Float32Array }) {
+      onStatus?.({ mode: 'loading', detail: 'loading elevation' });
+      const failure = controls.elevationFailures.shift();
+      if (failure) {
+        onStatus?.({ mode: 'error', detail: failure.message });
+        return Promise.reject(failure);
+      }
+      grid.elevation.fill(612.5);
+      onStatus?.({ mode: 'ready', detail: '100% coverage' });
+    },
+  }),
+}));
+
+vi.mock('../data/landfire', () => ({
+  landfireFuel: (onStatus?: (status: { mode: 'loading' | 'live' | 'error'; detail: string }) => void) => ({
+    id: 'fuel-test',
+    source: { name: 'fuel test', mode: 'live' as const },
+    fill(grid: { fuel: Uint8Array }) {
+      onStatus?.({ mode: 'loading', detail: 'loading fuel' });
+      grid.fuel.fill(102);
+      onStatus?.({ mode: 'live', detail: 'fuel complete' });
+    },
+  }),
+}));
+
+vi.mock('../data/liveDeadFuelMoisture', () => ({
+  liveDeadFuelMoisture: (options?: { onStatus?: (status: unknown) => void }) => ({
+    id: 'moisture-test',
+    source: { name: 'moisture test', mode: 'live' as const },
+    fill(grid: { deadFuelMoisture1hPct: Float32Array; deadFuelMoisture10hPct: Float32Array; deadFuelMoisture100hPct: Float32Array }) {
+      grid.deadFuelMoisture1hPct.fill(6.25);
+      grid.deadFuelMoisture10hPct.fill(7.5);
+      grid.deadFuelMoisture100hPct.fill(8.75);
+      options?.onStatus?.({
+        mode: 'ready', detail: '100% coverage', replay: false, snapshotId: 'live-test', coveragePct: 100,
+        requestedTimeMs: controls.moistureRequestedMs, gridMetValidDayMs: controls.gridMetValidDayMs,
+      });
+    },
+  }),
+}));
+
+vi.mock('../data/landfireEvt', () => ({
+  landfireEvt: (onStatus?: (status: { mode: 'loading' | 'ready' | 'unavailable'; detail: string; eligibleCells: number; uncalibratedCells: number }) => void) => ({
+    id: 'evt-test',
+    source: { name: 'EVT test', mode: 'live' as const },
+    fill(grid: { evt: Int16Array }) {
+      onStatus?.({ mode: 'loading', detail: 'loading EVT', eligibleCells: 0, uncalibratedCells: 0 });
+      grid.evt.fill(7035);
+      onStatus?.({ mode: 'ready', detail: 'EVT complete', eligibleCells: grid.evt.length, uncalibratedCells: 0 });
+    },
+  }),
+}));
+
+import { getEngine, useSimStore, waitForGeneration } from '../../state/store';
+
+function bytes(view: ArrayBufferView): Uint8Array {
+  return new Uint8Array(view.buffer, view.byteOffset, view.byteLength).slice();
+}
+
+beforeAll(async () => {
+  Object.defineProperty(globalThis, 'indexedDB', { value: new IDBFactory(), configurable: true });
+  await getEngine().ready;
+  await waitForGeneration();
+});
+
+describe('store complete-profile lifecycle', () => {
+  it('captures, recovers through an exact offline fallback, and retains publication on mismatch', async () => {
+    const liveEngine = getEngine();
+    const liveManifest = useSimStore.getState().runManifest;
+    expect(liveManifest).not.toBeNull();
+    const capturedBytes = {
+      elevation: bytes(liveEngine.grid.elevation),
+      fuel: bytes(liveEngine.grid.fuel),
+      moisture1h: bytes(liveEngine.grid.deadFuelMoisture1hPct),
+      moisture10h: bytes(liveEngine.grid.deadFuelMoisture10hPct),
+      moisture100h: bytes(liveEngine.grid.deadFuelMoisture100hPct),
+      evt: bytes(liveEngine.grid.evt),
+    };
+
+    await useSimStore.getState().saveCompleteOfflineProfile();
+
+    const capturedState = useSimStore.getState();
+    expect(capturedState.captureStatus).toBe('saved');
+    expect(capturedState.completeProfiles).toHaveLength(1);
+    expect(getEngine()).toBe(liveEngine);
+    expect(capturedState.runManifest?.generationId).toBe(liveManifest?.generationId);
+    const saved = capturedState.completeProfiles[0];
+    expect(saved.inputs).toEqual({
+      elevation: { id: 'usgs-3dep-bare-earth', mode: 'live', validTimesMs: [] },
+      fuel: { id: 'landfire-lf2024-fbfm40', mode: 'live', validTimesMs: [] },
+      moisture: { id: 'gridmet-nbm-nelson', mode: 'live', validTimesMs: [controls.moistureRequestedMs, controls.gridMetValidDayMs] },
+      evt: { id: 'landfire-lf2024-evt', mode: 'live', validTimesMs: [] },
+      weather: { id: 'manual-environment', mode: 'manual', validTimesMs: [] },
+    });
+    expect(saved.artifacts).toEqual(liveManifest?.artifacts);
+    for (const artifact of Object.values(saved.artifacts)) expect(artifact.sha256).toMatch(/^[a-f0-9]{64}$/);
+
+    controls.elevationFailures.push(new Error('live replacement unavailable'));
+    useSimStore.getState().retryElevation();
+    await waitForGeneration();
+    expect(useSimStore.getState().engineStatus).toBe('error');
+    expect(getEngine()).toBe(liveEngine);
+
+    useSimStore.getState().retryOfflineFallback(saved.id);
+    expect(useSimStore.getState().engineStatus).toBe('superseded');
+    expect(getEngine()).toBe(liveEngine);
+    await waitForGeneration();
+
+    const fallbackEngine = getEngine();
+    const fallbackState = useSimStore.getState();
+    expect(fallbackState.engineStatus).toBe('ready');
+    expect(fallbackState.inputProfile).toBe('offline-fallback');
+    expect(fallbackState.runManifest?.inputProfile).toBe('offline-fallback');
+    expect(fallbackState.runManifest?.selectedProfileId).toBe(saved.id);
+    expect(fallbackState.runManifest?.inputs).toEqual({
+      fuel: { id: 'landfire-lf2024-fbfm40', mode: 'captured', validTimesMs: [] },
+      elevation: { id: 'usgs-3dep-bare-earth', mode: 'captured', validTimesMs: [] },
+      moisture: { id: 'gridmet-nbm-nelson', mode: 'captured', validTimesMs: [] },
+      evt: { id: 'landfire-lf2024-evt', mode: 'captured', validTimesMs: [] },
+      weather: { id: 'captured-environment', mode: 'captured', validTimesMs: [] },
+    });
+    expect(fallbackState.runManifest?.artifacts).toEqual(saved.artifacts);
+    expect(bytes(fallbackEngine.grid.elevation)).toEqual(capturedBytes.elevation);
+    expect(bytes(fallbackEngine.grid.fuel)).toEqual(capturedBytes.fuel);
+    expect(bytes(fallbackEngine.grid.deadFuelMoisture1hPct)).toEqual(capturedBytes.moisture1h);
+    expect(bytes(fallbackEngine.grid.deadFuelMoisture10hPct)).toEqual(capturedBytes.moisture10h);
+    expect(bytes(fallbackEngine.grid.deadFuelMoisture100hPct)).toEqual(capturedBytes.moisture100h);
+    expect(bytes(fallbackEngine.grid.evt)).toEqual(capturedBytes.evt);
+
+    const retainedManifest = fallbackState.runManifest;
+    controls.elevationFailures.push(new Error('changed live replacement unavailable'));
+    useSimStore.getState().setSpreadScale(fallbackState.spreadScale + 0.25);
+    await waitForGeneration();
+    expect(getEngine()).toBe(fallbackEngine);
+
+    useSimStore.getState().retryOfflineFallback(saved.id);
+    await waitForGeneration();
+    expect(useSimStore.getState().engineStatus).toBe('error');
+    expect(useSimStore.getState().engineDetail).toContain('profile configuration does not exactly match');
+    expect(getEngine()).toBe(fallbackEngine);
+    expect(useSimStore.getState().runManifest).toBe(retainedManifest);
+  });
+});

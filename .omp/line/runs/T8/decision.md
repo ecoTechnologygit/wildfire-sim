@@ -13,3 +13,9 @@ The fallback engine replays the captured representative environment rather than 
 Publication uses one required barrier over `engine.ready` and `engine.spottingReady`; a delayed or rejected EVT therefore cannot race manifest hashing or replace the visible generation. Weather changes follow the same lifecycle: each manual or Open-Meteo selection is a new private engine input, so no published field is ever replaced in place.
 
 Run and profile manifests retain typed source IDs, source modes, profile selection, artifact digests, and integer valid-time instants. Provider status details remain presentation only. A captured profile faithfully records the live weather identity and valid timeline while offline replay intentionally uses its captured representative environment rather than falsely claiming a new live forecast.
+
+## Review rework #2 decision
+
+Store-side exact-profile expectations now derive `minutesPerTick` from the engine's exported `REFERENCE_CELL_M` constant instead of duplicating an incorrect divisor. Importing the canonical contract keeps profile capture and fallback validation resolution-invariant without weakening exact configuration matching.
+
+Lifecycle verification uses the real IndexedDB complete-profile implementation against `fake-indexeddb`, rather than mocking profile persistence. This proves transaction-backed save/list/load, manifest identity and valid-time retention, hash verification, exact fallback publication, byte-identical grid replay, mismatch retention, and first-generation recovery through the public store actions. Separate isolated store test modules are used because each store is a module-owned singleton and the initial-failure contract must be observed before any publication exists.

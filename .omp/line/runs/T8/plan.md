@@ -1,7 +1,6 @@
-# T8 rework plan
+# T8 review rework #2 plan
 
-1. Make store publication await the full required provider barrier (`engine.ready` and `engine.spottingReady`) before creating a manifest or replacing the published generation; preserve a previous published run on either failure.
-2. Model manual and fetched Open-Meteo weather as immutable, generation-scoped selections. Build a private replacement for either selection rather than calling `setEnvironmentField` on a published engine.
-3. Replace status-detail provenance with typed source identities, modes, and valid-time records in the run manifest and complete-profile manifest. Persist the chosen weather source and profile/fallback identity, then render all captured timestamps.
-4. Extend focused store/profile/UI tests with deferred EVT success/failure, weather replacement isolation, capture/storage failure, profile compatibility/integrity, recovery actions, and provider completion order.
-5. Run only the focused Vitest files and the production build, record the decision/handoff, and commit the complete change.
+1. Reuse the engine’s canonical `REFERENCE_CELL_M` tuning derivation in store-side expected profile configuration so exact fallback matching uses the same contract as generation construction.
+2. Extend focused store tests to exercise complete live capture, failed live replacement, exact offline fallback publication, mismatched-profile retention, first-generation action rejection and `retryLive` recovery, and successful IndexedDB-backed capture metadata without changing the published generation.
+3. Add only the minimum fake/injectable storage support needed to test the real store/profile lifecycle, preserving atomic publication and exact artifact validation.
+4. Run the focused store/profile tests and production build; update decision and handoff artifacts with the verified behavior, then commit all changes.
