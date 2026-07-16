@@ -11,26 +11,93 @@ vi.mock('../data/liveDeadFuelMoisture', () => ({ liveDeadFuelMoisture: (options?
 vi.mock('../data/landfireEvt', () => ({ landfireEvt: (onStatus?: (status: { mode: 'loading' | 'ready' | 'unavailable'; detail: string; eligibleCells: number; uncalibratedCells: number }) => void) => ({ id: 'evt-test', source: { name: 'EVT test', mode: 'live' as const }, fill(grid: { evt: Int16Array }) { const control = controls.evt.shift(); onStatus?.({ mode: 'loading', detail: 'loading EVT', eligibleCells: 0, uncalibratedCells: 0 }); const complete = () => { grid.evt.fill(7035); onStatus?.({ mode: 'ready', detail: 'EVT complete', eligibleCells: grid.evt.length, uncalibratedCells: 0 }); }; if (!control) { complete(); return; } return control.promise.then(complete, (error) => { onStatus?.({ mode: 'unavailable', detail: error.message, eligibleCells: 0, uncalibratedCells: 0 }); throw error; }); } }) }));
 
 import { getEngine, useSimStore, waitForGeneration } from '../../state/store';
+import { ConstantEnvironmentField } from '../types';
 
 beforeAll(async () => { await getEngine().ready; await waitForGeneration(); });
 beforeEach(() => { controls.elevation.length = 0; controls.fuel.length = 0; controls.evt.length = 0; useSimStore.getState().cancelReplacement(); useSimStore.getState().setViewBbox(TEST_VIEW_BBOX); });
 afterEach(() => { useSimStore.getState().pause(); });
 
 describe('atomic private-to-published input generations', () => {
-  it('keeps the complete prior engine published and rejects every advancing action while a replacement is private', async () => {
-    const prior = getEngine(); const priorState = prior.grid.state.slice(); const elevation = deferred(); const fuel = deferred(); controls.elevation.push(elevation); controls.fuel.push(fuel);
+  it('guards direct references to a superseded engine across every public simulation mutation', async () => {
+    const prior = getEngine();
+    prior.resetFires();
+    expect(prior.ignite(0, 0)).toBe(true);
+    const priorState = prior.grid.state.slice();
+    const priorStats = prior.stats();
+    const priorField = prior.environmentField;
+    const priorSpotting = prior.spottingEnabled;
+    const elevation = deferred();
+    const fuel = deferred();
+    controls.elevation.push(elevation);
+    controls.fuel.push(fuel);
+
     useSimStore.getState().captureViewArea();
-    expect(useSimStore.getState().engineStatus).toBe('superseded'); expect(getEngine()).toBe(prior);
-    useSimStore.getState().play(); useSimStore.getState().stepOnce(); useSimStore.getState().resetFires(); useSimStore.getState().igniteAtLngLat(-121.605, 39.755);
-    expect(useSimStore.getState().running).toBe(false); expect(prior.grid.state).toEqual(priorState);
-    elevation.resolve(); await Promise.resolve(); expect(useSimStore.getState().engineStatus).toBe('superseded'); fuel.resolve(); await waitForGeneration();
-    expect(useSimStore.getState().engineStatus).toBe('ready'); expect(getEngine()).not.toBe(prior); expect(getEngine().grid.elevation[0]).toBe(600);
+
+    expect(useSimStore.getState().engineStatus).toBe('superseded');
+    expect(getEngine()).toBe(prior);
+    expect(prior.publicationStatus).toBe('superseded');
+    expect(prior.runnable).toBe(false);
+    expect(prior.ignite(0, 1)).toBe(false);
+    expect(prior.step()).toEqual(priorStats);
+    prior.resetFires();
+    prior.setEnvironmentField(new ConstantEnvironmentField({ windSpeedMps: 99, windFromDeg: 1, relHumidityPct: 1, airTempC: 99 }));
+    prior.setSpottingEnabled(!priorSpotting);
+    useSimStore.getState().play();
+    useSimStore.getState().stepOnce();
+    useSimStore.getState().resetFires();
+    useSimStore.getState().igniteAtLngLat(-121.605, 39.755);
+    expect(useSimStore.getState().running).toBe(false);
+    expect(prior.grid.state).toEqual(priorState);
+    expect(prior.stats()).toEqual(priorStats);
+    expect(prior.environmentField).toBe(priorField);
+    expect(prior.spottingEnabled).toBe(priorSpotting);
+
+    elevation.resolve();
+    await Promise.resolve();
+    expect(useSimStore.getState().engineStatus).toBe('superseded');
+    fuel.resolve();
+    await waitForGeneration();
+
+    const replacement = getEngine();
+    expect(useSimStore.getState().engineStatus).toBe('ready');
+    expect(replacement).not.toBe(prior);
+    expect(replacement.grid.elevation[0]).toBe(600);
+    expect(replacement.runnable).toBe(true);
+    expect(prior.publicationStatus).toBe('disposed');
+    useSimStore.getState().cancelReplacement();
+    expect(getEngine()).toBe(replacement);
+    expect(prior.ignite(0, 1)).toBe(false);
   });
 
-  it('retains a failed replacement as recovery provenance, then cancel restores the untouched prior engine', async () => {
-    const prior = getEngine(); const elevation = deferred(); controls.elevation.push(elevation); useSimStore.getState().captureViewArea(); elevation.reject(new Error('3DEP unavailable'));
-    await waitForGeneration(); expect(useSimStore.getState()).toMatchObject({ engineStatus: 'error', running: false }); expect(useSimStore.getState().engineDetail).toContain('3DEP unavailable'); expect(getEngine()).toBe(prior);
-    useSimStore.getState().stepOnce(); expect(getEngine()).toBe(prior); useSimStore.getState().cancelReplacement(); expect(useSimStore.getState()).toMatchObject({ engineStatus: 'ready', running: false }); expect(getEngine()).toBe(prior);
+  it('restores direct mutation only for the intact generation retained after replacement failure', async () => {
+    const prior = getEngine();
+    prior.resetFires();
+    expect(prior.ignite(0, 0)).toBe(true);
+    const retainedState = prior.grid.state.slice();
+    const retainedStats = prior.stats();
+    const elevation = deferred();
+    controls.elevation.push(elevation);
+    useSimStore.getState().captureViewArea();
+    elevation.reject(new Error('3DEP unavailable'));
+
+    await waitForGeneration();
+    expect(useSimStore.getState()).toMatchObject({ engineStatus: 'error', running: false });
+    expect(useSimStore.getState().engineDetail).toContain('3DEP unavailable');
+    expect(getEngine()).toBe(prior);
+    expect(prior.publicationStatus).toBe('superseded');
+    expect(prior.ignite(0, 1)).toBe(false);
+    expect(prior.step()).toEqual(retainedStats);
+    prior.resetFires();
+    expect(prior.grid.state).toEqual(retainedState);
+
+    useSimStore.getState().cancelReplacement();
+
+    expect(useSimStore.getState()).toMatchObject({ engineStatus: 'ready', running: false });
+    expect(getEngine()).toBe(prior);
+    expect(prior.publicationStatus).toBe('published');
+    expect(prior.runnable).toBe(true);
+    expect(prior.step().tick).toBe(retainedStats.tick + 1);
+    prior.resetFires();
   });
 
   it('disposes stale private generations and ignores delayed failure callbacks after a newer replacement publishes', async () => {

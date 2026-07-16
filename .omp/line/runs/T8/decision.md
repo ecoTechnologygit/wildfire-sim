@@ -19,3 +19,11 @@ Run and profile manifests retain typed source IDs, source modes, profile selecti
 Store-side exact-profile expectations now derive `minutesPerTick` from the engine's exported `REFERENCE_CELL_M` constant instead of duplicating an incorrect divisor. Importing the canonical contract keeps profile capture and fallback validation resolution-invariant without weakening exact configuration matching.
 
 Lifecycle verification uses the real IndexedDB complete-profile implementation against `fake-indexeddb`, rather than mocking profile persistence. This proves transaction-backed save/list/load, manifest identity and valid-time retention, hash verification, exact fallback publication, byte-identical grid replay, mismatch retention, and first-generation recovery through the public store actions. Separate isolated store test modules are used because each store is a module-owned singleton and the initial-failure contract must be observed before any publication exists.
+
+## Final bounded rework decision
+
+Each store generation now owns a private publication controller observed by its engine. Standalone engines remain published by default, but store-built engines are non-runnable during preparation, become published only after the complete manifest barrier, become superseded before replacement work starts, and become permanently non-runnable when disposed. The controller is not reachable through `getEngine()`, so retained direct engine references cannot bypass guards on ignition, stepping, fire reset, environment replacement, or spotting selection.
+
+Cancellation is generation-associated: it restores publication only when the pending or failed replacement names the same still-intact superseded generation. It cannot revive a disposed predecessor after successful publication or turn a failed/private generation runnable.
+
+Offline providers now report the exact verified captured manifest used to install their bytes. Replay publication copies every original source ID and valid-time array, changes only each input mode to `captured`, and retains the explicit selected profile ID. This rejects malformed canonical source identities centrally and avoids synthesizing a generic captured-weather ID or dropping moisture/weather timelines.

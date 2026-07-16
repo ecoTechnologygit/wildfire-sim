@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { SimulationEngine } from '../engine/engine';
+import { SimulationEngine, type EnginePublicationLifecycle } from '../engine/engine';
 import { bboxFromCenter, gridConfigFromBBox } from '../engine/grid';
 import { computeRisk, type RiskIndex } from '../engine/risk';
 import { landfireFuel, type FuelDataStatus } from '../engine/data/landfire';
@@ -73,8 +73,9 @@ const INITIAL_SPOTTING: EvtDataStatus = { mode: 'loading', detail: 'Fetching man
 const ARTIFACT_NAMES = ['elevation', 'fuel', 'moisture1h', 'moisture10h', 'moisture100h', 'evt'] as const;
 
 type ArtifactName = typeof ARTIFACT_NAMES[number];
+interface GenerationPublication extends EnginePublicationLifecycle { state: 'private' | 'published' | 'superseded' }
 interface GenerationSpec { readonly grid: GridConfig; readonly env: EnvironmentState; readonly weather: WeatherInput; readonly tuning: { spreadScale: number; maxSpreadProb: number }; readonly factorOverrides: Record<string, { enabled: boolean; weight: number }>; readonly spottingEnabled: boolean; readonly profile: InputProfileMode; readonly profileId: string | null }
-interface Generation { readonly id: number; engine: SimulationEngine; readonly spec: GenerationSpec; fuel: FuelDataStatus; elevation: ElevationDataStatus; moisture: MoistureDataStatus; spotting: EvtDataStatus; status: EngineStatus; manifest: RunManifest | null }
+interface Generation { readonly id: number; readonly retainedGenerationId: number | null; readonly publication: GenerationPublication; engine: SimulationEngine; readonly spec: GenerationSpec; fuel: FuelDataStatus; elevation: ElevationDataStatus; moisture: MoistureDataStatus; spotting: EvtDataStatus; status: EngineStatus; manifest: RunManifest | null; profileInputs: CompleteProfileManifest['inputs'] | null }
 
 let timer: number | null = null;
 let tickOff: (() => void) | null = null;
@@ -121,9 +122,12 @@ function updatePending(generation: Generation): void {
   if (!storeCreated || preparing !== generation) return;
   useSimStore.setState({ fuelData: generation.fuel, elevationData: generation.elevation, moistureData: generation.moisture, spottingData: generation.spotting, engineDetail: generation.spec.profile === 'offline-fallback' ? 'Validating explicit offline fallback profile…' : 'Preparing complete live replacement inputs…' });
 }
-function buildGeneration(spec: GenerationSpec): Generation {
-  const generation = {
+function buildGeneration(spec: GenerationSpec, retainedGenerationId: number | null = null): Generation {
+  const publication: GenerationPublication = { state: 'private' };
+  const generation: Generation = {
     id: ++nextGenerationId,
+    retainedGenerationId,
+    publication,
     engine: null as unknown as SimulationEngine,
     spec,
     fuel: spec.profile === 'offline-fallback' ? { mode: 'loading' as const, detail: 'Validating captured fuel artifact…' } : INITIAL_FUEL,
@@ -132,16 +136,22 @@ function buildGeneration(spec: GenerationSpec): Generation {
     spotting: spec.profile === 'offline-fallback' ? { ...INITIAL_SPOTTING, detail: 'Validating captured EVT artifact…' } : INITIAL_SPOTTING,
     status: 'loading' as EngineStatus,
     manifest: null,
-  } satisfies Generation;
+    profileInputs: null,
+  };
   const id = generation.id;
   const onFuel = (status: FuelDataStatus) => { if (generation.id !== id) return; generation.fuel = status; updatePending(generation); };
   const onElevation = (status: ElevationDataStatus) => { if (generation.id !== id) return; generation.elevation = status; updatePending(generation); };
   const onMoisture = (status: MoistureDataStatus) => { if (generation.id !== id) return; generation.moisture = status; updatePending(generation); };
   const onSpotting = (status: EvtDataStatus) => { if (generation.id !== id) return; generation.spotting = status; updatePending(generation); };
   const providers = spec.profile === 'offline-fallback'
-    ? profileProviders(() => profileStorage.load(spec.profileId!), expectedProfileConfiguration(spec), (detail) => { generation.moisture = { ...generation.moisture, detail }; updatePending(generation); })
+    ? profileProviders(
+      () => profileStorage.load(spec.profileId!),
+      expectedProfileConfiguration(spec),
+      (detail) => { generation.moisture = { ...generation.moisture, detail }; updatePending(generation); },
+      (manifest) => { generation.profileInputs = manifest.inputs; },
+    )
     : { elevation: usgs3depElevation(onElevation), fuel: landfireFuel(onFuel), deadFuelMoisture: liveDeadFuelMoisture({ livePolicy: moistureLivePolicy, storage: moistureStorage, onStatus: onMoisture }), spottingEligibility: landfireEvt(onSpotting) };
-  generation.engine = new SimulationEngine({ grid: spec.grid, factors: [], providers, environmentField: spec.weather.field, tuning: spec.tuning, factorOverrides: spec.factorOverrides, spottingEnabled: spec.spottingEnabled });
+  generation.engine = new SimulationEngine({ grid: spec.grid, factors: [], providers, environmentField: spec.weather.field, tuning: spec.tuning, factorOverrides: spec.factorOverrides, spottingEnabled: spec.spottingEnabled, publicationLifecycle: publication });
   return generation;
 }
 
@@ -153,9 +163,32 @@ async function manifestFor(generation: Generation): Promise<RunManifest> {
     return [name, { sha256: Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join(''), byteLength: bytes.byteLength }] as const;
   }));
   const artifacts = Object.fromEntries(pairs) as Record<ArtifactName, { sha256: string; byteLength: number }>;
-  const mode = generation.spec.profile === 'offline-fallback' ? 'captured' as const : 'live' as const;
-  const moistureTimes = [generation.moisture.requestedTimeMs, generation.moisture.gridMetValidDayMs].filter((time): time is number => time != null);
-  const weather = { ...generation.spec.weather.identity, validTimesMs: [...generation.spec.weather.identity.validTimesMs] };
+  let inputs: RunManifest['inputs'];
+  if (generation.spec.profile === 'offline-fallback') {
+    const captured = generation.profileInputs;
+    if (!captured) throw new Error('Verified captured profile inputs are unavailable.');
+    const replayIdentity = (identity: CompleteProfileManifest['inputs'][keyof CompleteProfileManifest['inputs']]): ManifestInputIdentity => ({
+      id: identity.id,
+      mode: 'captured',
+      validTimesMs: [...identity.validTimesMs],
+    });
+    inputs = {
+      fuel: replayIdentity(captured.fuel),
+      elevation: replayIdentity(captured.elevation),
+      moisture: replayIdentity(captured.moisture),
+      evt: replayIdentity(captured.evt),
+      weather: replayIdentity(captured.weather),
+    };
+  } else {
+    const moistureTimes = [generation.moisture.requestedTimeMs, generation.moisture.gridMetValidDayMs].filter((time): time is number => time != null);
+    inputs = {
+      fuel: { id: 'landfire-lf2024-fbfm40', mode: 'live', validTimesMs: [] },
+      elevation: { id: 'usgs-3dep-bare-earth', mode: 'live', validTimesMs: [] },
+      moisture: { id: 'gridmet-nbm-nelson', mode: 'live', validTimesMs: moistureTimes },
+      evt: { id: 'landfire-lf2024-evt', mode: 'live', validTimesMs: [] },
+      weather: { ...generation.spec.weather.identity, validTimesMs: [...generation.spec.weather.identity.validTimesMs] },
+    };
+  }
   return {
     generationId: generation.id,
     createdMs: Date.now(),
@@ -163,13 +196,7 @@ async function manifestFor(generation: Generation): Promise<RunManifest> {
     selectedProfileId: generation.spec.profileId,
     configuration: configuration(generation.spec, generation.engine),
     artifacts,
-    inputs: {
-      fuel: { id: 'landfire-lf2024-fbfm40', mode, validTimesMs: [] },
-      elevation: { id: 'usgs-3dep-bare-earth', mode, validTimesMs: [] },
-      moisture: { id: 'gridmet-nbm-nelson', mode, validTimesMs: moistureTimes },
-      evt: { id: 'landfire-lf2024-evt', mode, validTimesMs: [] },
-      weather,
-    },
+    inputs,
   };
 }
 function publishState(generation: Generation): Partial<SimStore> { const engine = generation.engine; const env = { ...engine.env }; const environmentMode = generation.spec.weather.identity.mode === 'live' ? 'live' : 'manual'; return { running: false, stats: engine.stats(), gridInfo: gridInfoOf(engine), env, risk: computeRisk(env), factors: factorViews(engine, environmentMode), environmentMode, weatherStatus: environmentMode === 'live' ? 'live' : 'idle', weatherError: null, weatherSampleLabel: 'GRID CENTER', spreadScale: engine.tuning.spreadScale, fuelData: generation.fuel, elevationData: generation.elevation, moistureData: generation.moisture, spottingData: generation.spotting, engineStatus: 'ready', engineDetail: generation.spec.profile === 'offline-fallback' ? 'Captured complete profile replay ready; source times and age are preserved below' : 'Complete live manifest published; simulation ready', inputProfile: generation.spec.profile, runManifest: generation.manifest, elevationScale: buildElevationColorScale(engine.grid.elevation), minutesPerTick: engine.tuning.minutesPerTick, spottingEnabled: engine.spottingEnabled, spottingAlbiniApproximationDisclosure: engine.spottingAlbiniApproximationDisclosure, emberEvents: engine.emberEvents.entries() }; }
@@ -185,9 +212,16 @@ function watch(generation: Generation): void {
       }
       const manifest = await manifestFor(generation);
       if (preparing !== generation) return;
-      generation.manifest = manifest; generation.status = 'ready';
-      const prior = published; published = generation; preparing = null; failed = null; prior?.engine.dispose();
-      tickOff?.(); tickOff = generation.engine.onTick(onTick);
+      generation.manifest = manifest;
+      generation.status = 'ready';
+      generation.publication.state = 'published';
+      const prior = published;
+      published = generation;
+      preparing = null;
+      failed = null;
+      prior?.engine.dispose();
+      tickOff?.();
+      tickOff = generation.engine.onTick(onTick);
       useSimStore.setState(publishState(generation)); simEvents.emit('grid'); simEvents.emit('invalidate');
     },
     (error: unknown) => {
@@ -208,9 +242,29 @@ export function getEngine(): SimulationEngine { return activeEngine(); }
 export function waitForGeneration(): Promise<void> { return generationCompletion; }
 
 export const useSimStore = create<SimStore>()((set, get) => {
-  const begin = (spec: GenerationSpec) => { stopTimer(); if (preparing) preparing.engine.dispose(); failed = null; if (published) published.status = 'superseded'; const generation = buildGeneration(spec); preparing = generation; set({ running: false, engineStatus: published ? 'superseded' : 'loading', engineDetail: statusDetail(published ? 'superseded' : 'loading'), inputProfile: spec.profile, fuelData: generation.fuel, elevationData: generation.elevation, moistureData: generation.moisture, spottingData: generation.spotting, elevationScale: published ? buildElevationColorScale(published.engine.grid.elevation) : null }); watch(generation); };
+  const begin = (spec: GenerationSpec) => {
+    stopTimer();
+    if (preparing) preparing.engine.dispose();
+    failed = null;
+    const retained = published;
+    if (retained?.engine.publicationStatus === 'published') {
+      retained.status = 'superseded';
+      retained.publication.state = 'superseded';
+    }
+    const generation = buildGeneration(spec, retained?.id ?? null);
+    preparing = generation;
+    set({ running: false, engineStatus: retained ? 'superseded' : 'loading', engineDetail: statusDetail(retained ? 'superseded' : 'loading'), inputProfile: spec.profile, fuelData: generation.fuel, elevationData: generation.elevation, moistureData: generation.moisture, spottingData: generation.spotting, elevationScale: retained ? buildElevationColorScale(retained.engine.grid.elevation) : null });
+    watch(generation);
+  };
   const rebuild = (grid: GridConfig, patch?: Partial<Pick<GenerationSpec, 'env' | 'weather' | 'tuning' | 'factorOverrides' | 'spottingEnabled'>>) => begin(makeSpec(grid, published ?? failed ?? preparing ?? undefined, patch));
-  const restorePublished = () => { if (!published) return; published.status = 'ready'; failed = null; set(publishState(published)); simEvents.emit('invalidate'); };
+  const restorePublished = (replacement: Generation) => {
+    if (!published || replacement.retainedGenerationId !== published.id || published.engine.publicationStatus !== 'superseded') return;
+    published.publication.state = 'published';
+    published.status = 'ready';
+    failed = null;
+    set(publishState(published));
+    simEvents.emit('invalidate');
+  };
   return {
     running: false, speedTps: 10, stats: initial.engine.stats(), env: { ...initial.engine.env }, risk: computeRisk(initial.engine.env), environmentMode: 'manual', weatherStatus: 'idle', weatherError: null, weatherSampleLabel: 'GRID CENTER', factors: factorViews(initial.engine, 'manual'), gridInfo: gridInfoOf(initial.engine), spreadScale: initial.engine.tuning.spreadScale, fuelData: initial.fuel, elevationData: initial.elevation, engineStatus: 'loading', engineDetail: statusDetail('loading'), inputProfile: 'live', runManifest: null, elevationScale: null, minutesPerTick: initial.engine.tuning.minutesPerTick, displayMode: 'fuel', moistureClass: '1h', moistureData: initial.moisture, moistureLivePolicy, moistureSnapshots: [], completeProfiles: [], captureStatus: 'idle', captureDetail: '', viewBbox: initial.engine.grid.bbox, spottingEnabled: initial.engine.spottingEnabled, spottingData: initial.spotting, spottingTransportDisclosure: initial.engine.spottingDisclosure, spottingAlbiniApproximationDisclosure: initial.engine.spottingAlbiniApproximationDisclosure, emberEvents: initial.engine.emberEvents.entries(),
     play() { if (!interactive() || get().running || !published) return; const target = published.engine; set({ running: true }); stopTimer(); timer = window.setInterval(() => { if (!interactive() || !published || published.engine !== target) { stopTimer(); if (get().running) set({ running: false }); return; } target.step(); }, Math.max(25, 1000 / get().speedTps)); },
@@ -275,7 +329,16 @@ export const useSimStore = create<SimStore>()((set, get) => {
     },
     retryLive() { const base = failed ?? published; if (!base) return; rebuild({ ...base.spec.grid, bbox: { ...base.spec.grid.bbox } }, { env: base.spec.env, weather: manualWeather(base.spec.env) }); },
     retryOfflineFallback(profileId) { const base = failed ?? published; if (!base) return; const spec = makeSpec({ ...base.spec.grid, bbox: { ...base.spec.grid.bbox } }, base); begin({ ...spec, weather: manualWeather(spec.env, 'captured'), profile: 'offline-fallback', profileId }); },
-    cancelReplacement() { if (preparing) { preparing.engine.dispose(); preparing = null; } restorePublished(); },
+    cancelReplacement() {
+      const replacement = preparing ?? failed;
+      if (!replacement || !published || replacement.retainedGenerationId !== published.id || published.engine.publicationStatus !== 'superseded') return;
+      if (preparing === replacement) {
+        replacement.engine.dispose();
+        preparing = null;
+      }
+      failed = null;
+      restorePublished(replacement);
+    },
     setViewBbox(bbox) { set({ viewBbox: bbox }); },
     igniteAtLngLat(lng, lat) { if (!interactive() || !published) return; const cell = published.engine.grid.lngLatToCell(lng, lat); if (cell) published.engine.ignite(cell.row, cell.col); },
     rerollSeed() {

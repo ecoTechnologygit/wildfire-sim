@@ -5,6 +5,8 @@ const controls = vi.hoisted(() => ({
   elevationFailures: [] as Error[],
   moistureRequestedMs: 1_700_000_000_000,
   gridMetValidDayMs: 1_699_920_000_000,
+  weatherCurrentMs: 1_700_003_600_000,
+  weatherValidTimesMs: [1_700_007_200_000, 1_700_010_800_000],
 }));
 
 vi.mock('../data/usgs3dep', () => ({
@@ -64,6 +66,26 @@ vi.mock('../data/landfireEvt', () => ({
   }),
 }));
 
+vi.mock('../data/openMeteo', () => {
+  class OpenMeteoEnvironmentField {
+    readonly forecast = {
+      currentTimeMs: controls.weatherCurrentMs,
+      validTimesMs: [...controls.weatherValidTimesMs],
+    };
+    resolveTick(): void {}
+    sampleInto(_lat: number, _lng: number, out: { windSpeedMps: number; windFromDeg: number; relHumidityPct: number; airTempC: number }): void {
+      out.windSpeedMps = 5;
+      out.windFromDeg = 240;
+      out.relHumidityPct = 31;
+      out.airTempC = 27;
+    }
+  }
+  return {
+    OpenMeteoEnvironmentField,
+    fetchOpenMeteoField: vi.fn(async () => new OpenMeteoEnvironmentField()),
+  };
+});
+
 import { getEngine, useSimStore, waitForGeneration } from '../../state/store';
 
 function bytes(view: ArrayBufferView): Uint8Array {
@@ -78,6 +100,9 @@ beforeAll(async () => {
 
 describe('store complete-profile lifecycle', () => {
   it('captures, recovers through an exact offline fallback, and retains publication on mismatch', async () => {
+    await useSimStore.getState().fetchLiveWeather();
+    await waitForGeneration();
+    expect(useSimStore.getState().weatherStatus).toBe('live');
     const liveEngine = getEngine();
     const liveManifest = useSimStore.getState().runManifest;
     expect(liveManifest).not.toBeNull();
@@ -103,7 +128,7 @@ describe('store complete-profile lifecycle', () => {
       fuel: { id: 'landfire-lf2024-fbfm40', mode: 'live', validTimesMs: [] },
       moisture: { id: 'gridmet-nbm-nelson', mode: 'live', validTimesMs: [controls.moistureRequestedMs, controls.gridMetValidDayMs] },
       evt: { id: 'landfire-lf2024-evt', mode: 'live', validTimesMs: [] },
-      weather: { id: 'manual-environment', mode: 'manual', validTimesMs: [] },
+      weather: { id: 'open-meteo-forecast', mode: 'live', validTimesMs: [controls.weatherCurrentMs, ...controls.weatherValidTimesMs] },
     });
     expect(saved.artifacts).toEqual(liveManifest?.artifacts);
     for (const artifact of Object.values(saved.artifacts)) expect(artifact.sha256).toMatch(/^[a-f0-9]{64}$/);
@@ -128,9 +153,9 @@ describe('store complete-profile lifecycle', () => {
     expect(fallbackState.runManifest?.inputs).toEqual({
       fuel: { id: 'landfire-lf2024-fbfm40', mode: 'captured', validTimesMs: [] },
       elevation: { id: 'usgs-3dep-bare-earth', mode: 'captured', validTimesMs: [] },
-      moisture: { id: 'gridmet-nbm-nelson', mode: 'captured', validTimesMs: [] },
+      moisture: { id: 'gridmet-nbm-nelson', mode: 'captured', validTimesMs: [controls.moistureRequestedMs, controls.gridMetValidDayMs] },
       evt: { id: 'landfire-lf2024-evt', mode: 'captured', validTimesMs: [] },
-      weather: { id: 'captured-environment', mode: 'captured', validTimesMs: [] },
+      weather: { id: 'open-meteo-forecast', mode: 'captured', validTimesMs: [controls.weatherCurrentMs, ...controls.weatherValidTimesMs] },
     });
     expect(fallbackState.runManifest?.artifacts).toEqual(saved.artifacts);
     expect(bytes(fallbackEngine.grid.elevation)).toEqual(capturedBytes.elevation);

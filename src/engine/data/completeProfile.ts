@@ -25,8 +25,17 @@ export interface CompleteProfileArtifact {
   readonly byteLength: number;
 }
 
+export type CompleteProfileInputId =
+  | 'usgs-3dep-bare-earth'
+  | 'landfire-lf2024-fbfm40'
+  | 'gridmet-nbm-nelson'
+  | 'landfire-lf2024-evt'
+  | 'manual-environment'
+  | 'open-meteo-forecast'
+  | 'captured-environment';
+
 export interface CompleteProfileInputIdentity {
-  readonly id: string;
+  readonly id: CompleteProfileInputId;
   readonly mode: 'live' | 'manual' | 'captured';
   readonly validTimesMs: readonly number[];
 }
@@ -84,6 +93,14 @@ function artifacts(value: unknown): Record<ArtifactName, CompleteProfileArtifact
   return output;
 }
 
+const INPUT_IDS: Readonly<Record<'elevation' | 'fuel' | 'moisture' | 'evt' | 'weather', readonly CompleteProfileInputId[]>> = {
+  elevation: ['usgs-3dep-bare-earth'],
+  fuel: ['landfire-lf2024-fbfm40'],
+  moisture: ['gridmet-nbm-nelson'],
+  evt: ['landfire-lf2024-evt'],
+  weather: ['manual-environment', 'open-meteo-forecast', 'captured-environment'],
+};
+
 /** Runtime-check persisted records before they are allowed to construct an engine. */
 export function parseCompleteProfileManifest(value: unknown): CompleteProfileManifest {
   const source = record(value, 'manifest');
@@ -95,13 +112,13 @@ export function parseCompleteProfileManifest(value: unknown): CompleteProfileMan
   const inputs = {} as Record<'elevation' | 'fuel' | 'moisture' | 'evt' | 'weather', CompleteProfileInputIdentity>;
   for (const name of ['elevation', 'fuel', 'moisture', 'evt', 'weather'] as const) {
     const input = record(inputsSource[name], `inputs.${name}`);
-    if (typeof input.id !== 'string' || input.id.length === 0 || (input.mode !== 'live' && input.mode !== 'manual' && input.mode !== 'captured') || !Array.isArray(input.validTimesMs)) throw new CompleteProfileUnavailableError(`inputs.${name} is malformed`);
+    if (typeof input.id !== 'string' || !INPUT_IDS[name].includes(input.id as CompleteProfileInputId) || (input.mode !== 'live' && input.mode !== 'manual' && input.mode !== 'captured') || !Array.isArray(input.validTimesMs)) throw new CompleteProfileUnavailableError(`inputs.${name} is malformed`);
     const validTimesMs = input.validTimesMs.map((time, index) => {
       const value = validNumber(time, `inputs.${name}.validTimesMs[${index}]`);
       if (!Number.isSafeInteger(value)) throw new CompleteProfileUnavailableError(`inputs.${name}.validTimesMs[${index}] is malformed`);
       return value;
     });
-    inputs[name] = { id: input.id, mode: input.mode, validTimesMs };
+    inputs[name] = { id: input.id as CompleteProfileInputId, mode: input.mode, validTimesMs };
   }
   const configurationSource = record(source.configuration, 'configuration');
   const seed = validNumber(configurationSource.seed, 'configuration.seed'); const rows = validNumber(configurationSource.rows, 'configuration.rows'); const cols = validNumber(configurationSource.cols, 'configuration.cols'); const cellSizeM = validNumber(configurationSource.cellSizeM, 'configuration.cellSizeM');
@@ -159,10 +176,11 @@ export class IndexedDbCompleteProfileStore implements CompleteProfileStore {
   async delete(id: string): Promise<void> { const db = await this.database(); try { const tx = db.transaction('profiles', 'readwrite'); const done = transactionDone(tx); tx.objectStore('profiles').delete(id); await done; } finally { db.close(); } }
 }
 
-export function profileProviders(load: () => Promise<CompleteProfile>, expected: CompleteProfileConfiguration, status: (detail: string) => void): ProviderSet {
+export function profileProviders(load: () => Promise<CompleteProfile>, expected: CompleteProfileConfiguration, status: (detail: string) => void, onManifest?: (manifest: CompleteProfileManifest) => void): ProviderSet {
   let loaded: Promise<CompleteProfile> | null = null;
   const profile = () => loaded ??= load().then((value) => {
     if (!exactProfileConfiguration(value.manifest.configuration, expected)) throw new CompleteProfileUnavailableError('profile configuration does not exactly match the failed replacement');
+    onManifest?.(value.manifest);
     return value;
   });
   const source: DataSourceRef = { name: 'Captured complete live profile', mode: 'replay', note: 'Offline fallback selected explicitly by operator' };

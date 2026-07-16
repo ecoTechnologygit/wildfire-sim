@@ -33,6 +33,13 @@ import {
 } from './types';
 import { hasRothermelFuelModel, midflameWindSpeedMps, rothermelResult, rothermelSpreadRateMPerMin, type DeadFuelMoisturePct } from './rothermel';
 
+export type EnginePublicationStatus = 'private' | 'published' | 'superseded' | 'disposed';
+
+/** Store-owned lifecycle state observed by the engine but not exposed for mutation. */
+export interface EnginePublicationLifecycle {
+  readonly state: Exclude<EnginePublicationStatus, 'disposed'>;
+}
+
 export interface EngineOptions {
   grid: GridConfig;
   tuning?: Partial<SimTuning>;
@@ -44,6 +51,8 @@ export interface EngineOptions {
   spottingEnabled?: boolean;
   factors: SpreadFactor[];
   factorOverrides?: Record<string, { enabled?: boolean; weight?: number }>;
+  /** Omit for standalone engines; stores pass a private lifecycle controller. */
+  publicationLifecycle?: EnginePublicationLifecycle;
 }
 
 /**
@@ -89,6 +98,7 @@ export class SimulationEngine {
   readonly spottingAlbiniApproximationDisclosure = FBFM40_ALBINI_APPROXIMATION_DISCLOSURE;
   /** Provider ownership is generation-scoped; dispose aborts replaced async work. */
   private readonly providers: ProviderSet;
+  private readonly publicationLifecycle: EnginePublicationLifecycle;
   private disposed = false;
 
   private burning: number[] = [];
@@ -132,6 +142,7 @@ export class SimulationEngine {
       minutesPerTick: this.grid.cellSizeM / REFERENCE_CELL_M,
       ...opts.tuning,
     };
+    this.publicationLifecycle = opts.publicationLifecycle ?? { state: 'published' };
     this.environmentField = opts.environmentField;
     this.providers = opts.providers;
     this.environmentField.resolveTick(0);
@@ -245,6 +256,16 @@ export class SimulationEngine {
     }
   }
 
+  /** Publication state is engine-visible even when a store retains a direct reference. */
+  get publicationStatus(): EnginePublicationStatus {
+    return this.disposed ? 'disposed' : this.publicationLifecycle.state;
+  }
+
+  /** Only a prepared, currently published, intact generation may mutate simulation state. */
+  get runnable(): boolean {
+    return this.readiness === 'ready' && this.publicationStatus === 'published';
+  }
+
   /**
    * Ends provider-owned work for a replaced engine generation. Readiness may
    * still settle afterward, but stale callbacks cannot retain external work.
@@ -261,12 +282,14 @@ export class SimulationEngine {
 
   /** Atomically activate a field and refresh its grid-center display sample. */
   setEnvironmentField(field: EnvironmentField): void {
+    if (!this.runnable) return;
     this.environmentField = field;
     field.resolveTick(this.tick * this.tuning.minutesPerTick);
     this.sampleGridCenter(this.env);
   }
   /** Enable/disable nonlocal proposals without changing local spread readiness. */
   setSpottingEnabled(enabled: boolean): void {
+    if (!this.runnable) return;
     this.spottingEnabled = enabled;
     this.emit();
   }
@@ -283,7 +306,7 @@ export class SimulationEngine {
 
   /** Ignite a cell. Returns false when out of bounds, unburnable, or already hit. */
   ignite(row: number, col: number): boolean {
-    if (this.readiness !== 'ready') return false;
+    if (!this.runnable) return false;
     if (!this.grid.inBounds(row, col)) return false;
     const i = this.grid.idx(row, col);
     const { state, fuel, burnTimer, ignitionTick } = this.grid;
@@ -302,7 +325,7 @@ export class SimulationEngine {
    * winner and a new ignition cannot spread until the following tick.
    */
   step(): TickStats {
-    if (this.readiness !== 'ready') return this.stats();
+    if (!this.runnable) return this.stats();
     const { grid, tuning } = this;
     const { state, fuel, burnTimer, ignitionTick } = grid;
     const dirs = grid.dirs;
@@ -495,6 +518,7 @@ export class SimulationEngine {
 
   /** Extinguish all fire and reset the clock; terrain layers are kept. */
   resetFires(): void {
+    if (!this.runnable) return;
     const { state, burnTimer, ignitionTick } = this.grid;
     state.fill(CellState.Fuel);
     burnTimer.fill(0);
