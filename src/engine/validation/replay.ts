@@ -1,5 +1,5 @@
 import { SimulationEngine } from '../engine';
-import { CellState, ConstantEnvironmentField, DEFAULT_ENV, type EnvironmentState } from '../types';
+import { CellState, ConstantEnvironmentField, DEFAULT_ENV, REFERENCE_CELL_M, type EnvironmentState } from '../types';
 import type { LayerProvider } from '../data/providers';
 import type { BurnedRaster, HeadlessReplayOptions } from './types';
 
@@ -43,7 +43,7 @@ export async function runHeadlessReplay(
   inputs: PinnedEngineInputs,
 ): Promise<HeadlessReplayResult> {
   if (options.snapshotTimesMs.length === 0) throw new Error('replay requires at least one snapshot time');
-  const tickMinutes = options.tuning?.minutesPerTick ?? options.grid.cellSizeM / 30;
+  const tickMinutes = options.tuning?.minutesPerTick ?? options.grid.cellSizeM / REFERENCE_CELL_M;
   if (!Number.isFinite(tickMinutes) || tickMinutes <= 0) throw new Error('replay tick cadence must be positive');
   const engine = new SimulationEngine({
     grid: options.grid,
