@@ -17,6 +17,9 @@ export function SimulationPanel() {
   const completeProfiles = useSimStore((s) => s.completeProfiles) ?? [];
   const captureStatus = useSimStore((s) => s.captureStatus ?? 'idle');
   const captureDetail = useSimStore((s) => s.captureDetail ?? '');
+  const runManifest = useSimStore((s) => s.runManifest ?? null);
+  const archiveStatus = useSimStore((s) => s.archiveStatus ?? 'idle');
+  const archiveDetail = useSimStore((s) => s.archiveDetail ?? '');
   const spottingEnabled = useSimStore((s) => s.spottingEnabled ?? false);
   const spottingData = useSimStore((s) => s.spottingData ?? UNAVAILABLE_SPOTTING);
   const spottingTransportDisclosure = useSimStore((s) => s.spottingTransportDisclosure ?? 'RESEARCH-ONLY · SPHERICAL-PROXY');
@@ -35,7 +38,25 @@ export function SimulationPanel() {
   const retryLive = useSimStore((s) => s.retryLive ?? (() => undefined));
   const retryOfflineFallback = useSimStore((s) => s.retryOfflineFallback ?? (() => undefined));
   const cancelReplacement = useSimStore((s) => s.cancelReplacement ?? (() => undefined));
+  const exportRunBundle = useSimStore((s) => s.exportRunBundle ?? (async () => null));
+  const importRunBundle = useSimStore((s) => s.importRunBundle ?? (async () => undefined));
   const canInteract = engineStatus === 'ready';
+  const replay = inputProfile === 'offline-fallback' || inputProfile === 'imported-replay';
+  const validTimes = runManifest ? Object.values(runManifest.inputs).flatMap((input) => input.validTimesMs) : [];
+  const downloadPortableBundle = async () => {
+    const bytes = await exportRunBundle();
+    if (!bytes) return;
+    const payload = Uint8Array.from(bytes).buffer;
+    const href = URL.createObjectURL(new Blob([payload], { type: 'application/zip' }));
+    const anchor = document.createElement('a');
+    anchor.href = href;
+    anchor.download = `${runManifest?.id ?? 'emberline-run'}.zip`;
+    anchor.click();
+    URL.revokeObjectURL(href);
+  };
+  const loadPortableBundle = async (file: File | undefined) => {
+    if (file) await importRunBundle(await file.arrayBuffer());
+  };
 
   return (
     <section className="panel">
@@ -48,6 +69,55 @@ export function SimulationPanel() {
         <span className="ctl-value ctl-detail">{engineDetail}</span>
         <span className={`badge badge-${engineStatus}`}>{engineStatus.toUpperCase()}</span>
       </div>
+      {replay && (
+        <div className="panel-note" role="status">
+          <strong>REPLAY — NOT CURRENT CONDITIONS</strong>
+          {runManifest && <> · CAPTURED {new Date(runManifest.capturedAtMs).toISOString()} · VALID {validTimes.length ? validTimes.map((time) => new Date(time).toISOString()).join(', ') : 'NO PROVIDER VALID TIME'}</>}
+        </div>
+      )}
+      {runManifest && (
+        <>
+          <div className="ctl-row" aria-label="Current run provenance">
+            <span className="ctl-label">CURRENT PROVENANCE</span>
+            <span className="ctl-value ctl-detail">
+              {runManifest.inputProfile.toUpperCase()} · {runManifest.fallbackDecision.toUpperCase()} · {Object.values(runManifest.providers).map((provider) => `${provider.role} ${provider.source.mode}`).join(' · ')}
+            </span>
+            <span className="badge badge-ready">VERIFIED</span>
+          </div>
+          <details className="manifest-inspector">
+            <summary>INSPECT RUN MANIFEST</summary>
+            <div className="ctl-row">
+              <span className="ctl-value ctl-detail">{runManifest.id} · SCHEMA {runManifest.schemaVersion} · {runManifest.engine.name} {runManifest.engine.version} · MODEL {runManifest.engine.modelVersion}</span>
+            </div>
+            <div className="ctl-row">
+              <span className="ctl-value ctl-detail">CAPTURE {new Date(runManifest.capturedAtMs).toISOString()} · POLICY {runManifest.sourcePolicy} · CRS {runManifest.configuration.crs} · {runManifest.configuration.cols}×{runManifest.configuration.rows} @ {runManifest.configuration.cellSizeM} M</span>
+            </div>
+            {Object.values(runManifest.providers).map((provider) => (
+              <div className="ctl-row" key={provider.role}>
+                <span className="ctl-label">{provider.role.toUpperCase()}</span>
+                <span className="ctl-value ctl-detail">
+                  {provider.providerId} · {provider.providerVersion} · {provider.source.mode.toUpperCase()} · RETRIEVED {new Date(provider.retrievedAtMs).toISOString()} · VALID {provider.validTimesMs.length ? provider.validTimesMs.map((time) => new Date(time).toISOString()).join(', ') : 'N/A'} · COVERAGE {provider.coverage.coveredCells}/{provider.coverage.totalCells} ({provider.coverage.percent}%) · {provider.resolution.x}×{provider.resolution.y} {provider.resolution.unit} · NODATA {provider.nodata.count} · {provider.source.urls.join(', ') || 'LOCAL INPUT'}
+                </span>
+              </div>
+            ))}
+            {runManifest.bundleArtifacts.map((artifact) => (
+              <div className="ctl-row" key={artifact.path}>
+                <span className="ctl-label">{artifact.role.toUpperCase()}</span>
+                <span className="ctl-value ctl-detail">{artifact.path} · {artifact.contentType} · {artifact.byteLength} B · SHA-256 {artifact.sha256} · {artifact.sourceRelationship.providerId} / {artifact.sourceRelationship.sourceRole}</span>
+              </div>
+            ))}
+          </details>
+        </>
+      )}
+      <div className="ctl-row">
+        <span className="ctl-label">PORTABLE RUN ZIP</span>
+        <button type="button" className="mini-btn" disabled={!canInteract || archiveStatus === 'exporting'} onClick={() => void downloadPortableBundle()}>EXPORT ZIP</button>
+        <label className="mini-btn">
+          IMPORT ZIP
+          <input aria-label="Import portable run ZIP" type="file" accept=".zip,application/zip" disabled={archiveStatus === 'importing'} hidden onChange={(event) => void loadPortableBundle(event.target.files?.[0])} />
+        </label>
+      </div>
+      {archiveDetail && <p className="panel-note" data-status={archiveStatus}>{archiveDetail}</p>}
       {engineStatus === 'superseded' && <p className="panel-note">The prior run remains as non-interactive visual context while its replacement is prepared privately.</p>}
       {engineStatus === 'error' && (
         <div className="ctl-row">

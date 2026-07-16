@@ -1,6 +1,6 @@
 import { fromArrayBuffer } from 'geotiff';
 import { FBFM, FUEL_BY_CODE } from '../types';
-import type { LayerProvider } from './providers';
+import { copyPreparedProviderResult, type LayerProvider, type PreparedProviderResult } from './providers';
 import type { SimGrid } from '../grid';
 
 /**
@@ -42,6 +42,12 @@ export interface FbfmRaster {
   dLat: number;
 }
 
+interface FetchedFbfmRaster extends FbfmRaster {
+  readonly rawBytes: ArrayBuffer;
+  readonly sourceUrl: string;
+  readonly retrievedAtMs: number;
+}
+
 /**
  * Nearest-neighbor resample of the raster onto the grid, by geography.
  * Cell centers outside the raster, and codes the catalog does not know
@@ -78,7 +84,7 @@ export function applyFbfmRaster(grid: SimGrid, raster: FbfmRaster): number {
   return unknown;
 }
 
-export async function fetchFbfm40(grid: SimGrid, signal?: AbortSignal): Promise<FbfmRaster> {
+export async function fetchFbfm40(grid: SimGrid, signal?: AbortSignal): Promise<FetchedFbfmRaster> {
   const { west, south, east, north } = grid.bbox;
   // Because the server fits the bbox inside `size` preserving degree aspect,
   // a square request sized by the LONGER degree axis comes back at ~native
@@ -102,7 +108,8 @@ export async function fetchFbfm40(grid: SimGrid, signal?: AbortSignal): Promise<
     throw new Error(`LANDFIRE returned ${contentType || 'unknown content'} instead of a GeoTIFF`);
   }
 
-  const tiff = await fromArrayBuffer(await res.arrayBuffer());
+  const rawBytes = await res.arrayBuffer();
+  const tiff = await fromArrayBuffer(rawBytes);
   const image = await tiff.getImage();
   const [minX, minY, maxX, maxY] = image.getBoundingBox();
   const width = image.getWidth();
@@ -119,6 +126,9 @@ export async function fetchFbfm40(grid: SimGrid, signal?: AbortSignal): Promise<
     north: maxY,
     dLng: (maxX - minX) / width,
     dLat: (maxY - minY) / height,
+    rawBytes,
+    sourceUrl: url,
+    retrievedAtMs: Date.now(),
   };
 }
 
@@ -129,12 +139,15 @@ export async function fetchFbfm40(grid: SimGrid, signal?: AbortSignal): Promise<
  */
 export function landfireFuel(onStatus?: (status: FuelDataStatus) => void): LayerProvider {
   let activeRequest: AbortController | null = null;
+  let completed: PreparedProviderResult | null = null;
   return {
     id: 'fuel-landfire',
     source: { name: 'LANDFIRE LF2024 FBFM40', mode: 'live', url: 'https://landfire.gov/fuel/fbfm40' },
     async fill(grid) {
       activeRequest?.abort();
+      completed = null;
       const request = new AbortController();
+      const requestedAtMs = Date.now();
       activeRequest = request;
       onStatus?.({ mode: 'loading', detail: 'Fetching complete LANDFIRE FBFM40…' });
       try {
@@ -145,8 +158,21 @@ export function landfireFuel(onStatus?: (status: FuelDataStatus) => void): Layer
         const unknown = applyFbfmRaster(stagingGrid, raster);
         if (request.signal.aborted) return;
         grid.fuel.set(staged);
+        completed = copyPreparedProviderResult({
+          providerId: 'landfire-lf2024-fbfm40',
+          providerVersion: 'LF2024-FBFM40-v1',
+          source: { name: 'LANDFIRE LF2024 FBFM40', mode: 'live', url: raster.sourceUrl },
+          requestedAtMs,
+          retrievedAtMs: raster.retrievedAtMs,
+          validTimesMs: [],
+          coverage: { coveredCells: grid.size, totalCells: grid.size, percent: 100 },
+          resolution: { x: raster.dLng, y: raster.dLat, unit: 'degree' },
+          nodata: { count: unknown, value: null },
+          configurationIdentity: raster.sourceUrl,
+          rawArtifacts: [{ role: 'geotiff', contentType: 'image/tiff', sourceUrl: raster.sourceUrl, bytes: raster.rawBytes }],
+        });
         const pct = ((100 * unknown) / grid.size).toFixed(0);
-        onStatus?.({ mode: 'live', detail: unknown > 0 ? `LF2024 · ${pct}% outside coverage → barren` : 'LF2024 · 30 m native' });
+        onStatus?.({ mode: 'live', detail: unknown > 0 ? `LF2024 · ${pct}% unknown/off-coverage → barren` : 'LF2024 · 30 m native' });
       } catch (error) {
         const detail = error instanceof Error ? error.message : String(error);
         onStatus?.({ mode: 'error', detail });
@@ -159,5 +185,6 @@ export function landfireFuel(onStatus?: (status: FuelDataStatus) => void): Layer
       activeRequest?.abort();
       activeRequest = null;
     },
+    prepared: () => completed ? copyPreparedProviderResult(completed) : null,
   };
 }

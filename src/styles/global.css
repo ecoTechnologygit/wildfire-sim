@@ -311,6 +311,24 @@ button {
   font-size: 9.5px;
 }
 
+.manifest-inspector {
+  border: 1px solid var(--line2);
+  background: color-mix(in srgb, var(--bg2) 80%, transparent);
+  padding: 8px;
+}
+
+.manifest-inspector summary {
+  color: var(--ember-hi);
+  cursor: pointer;
+  font-size: 9px;
+  letter-spacing: 0.14em;
+}
+
+.manifest-inspector[open] {
+  display: grid;
+  gap: 8px;
+}
+
 .ctl-row {
   display: flex;
   align-items: center;

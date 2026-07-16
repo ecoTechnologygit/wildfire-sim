@@ -1,7 +1,7 @@
 import { fromArrayBuffer } from 'geotiff';
 import type { SimGrid } from '../grid';
 import type { BBox } from '../types';
-import type { LayerProvider } from './providers';
+import { copyPreparedProviderResult, type LayerProvider, type PreparedProviderResult } from './providers';
 
 export const USGS_3DEP_NAME = 'USGS 3DEP Bare Earth DEM Dynamic';
 const IMAGE_SERVER =
@@ -298,7 +298,7 @@ export function resample3depElevation(
 
 export async function fetch3depElevation(
   grid: Pick<SimGrid, 'bbox' | 'rows' | 'cols' | 'size'>,
-): Promise<{ raster: ElevationRaster; samples: ElevationSamples; request: ElevationRequest; retrievedAt: string }> {
+): Promise<{ raster: ElevationRaster; samples: ElevationSamples; request: ElevationRequest; retrievedAt: string; rawBytes: ArrayBuffer }> {
   const request = build3depExportRequest(grid);
   const response = await fetch(request.url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
   const contentType = response.headers.get('content-type') ?? '';
@@ -313,20 +313,24 @@ export async function fetch3depElevation(
     }
     throw new Error(`3DEP returned ${contentType || 'unknown content'} instead of GeoTIFF${detail ? `: ${detail}` : ''}`);
   }
-  const raster = await decode3depGeoTiff(await response.arrayBuffer());
+  const rawBytes = await response.arrayBuffer();
+  const raster = await decode3depGeoTiff(rawBytes);
   const samples = resample3depElevation(grid, raster);
-  return { raster, samples, request, retrievedAt: new Date().toISOString() };
+  return { raster, samples, request, retrievedAt: new Date().toISOString(), rawBytes };
 }
 
 /** Mandatory provider: one request, temporary validation, then one atomic array install. */
 export function usgs3depElevation(onStatus?: (status: ElevationDataStatus) => void): LayerProvider {
+  let completed: PreparedProviderResult | null = null;
   return {
     id: 'elevation-usgs-3dep',
     source: { name: USGS_3DEP_NAME, mode: 'live', url: 'https://www.usgs.gov/3d-elevation-program' },
     async fill(grid) {
+      completed = null;
+      const requestedAtMs = Date.now();
       onStatus?.({ mode: 'loading', detail: 'Fetching mandatory USGS 3DEP Bare Earth elevation…' });
       try {
-        const { raster, samples, request, retrievedAt } = await fetch3depElevation(grid);
+        const { raster, samples, request, retrievedAt, rawBytes } = await fetch3depElevation(grid);
         grid.elevation.set(samples.values);
         const midLatRad = ((raster.north + raster.south) * Math.PI) / 360;
         const effectiveSpacingXM = raster.dLng * 111_320 * Math.cos(midLatRad);
@@ -349,6 +353,19 @@ export function usgs3depElevation(onStatus?: (status: ElevationDataStatus) => vo
           validCells: samples.validCells,
           totalCells: grid.size,
         };
+        completed = copyPreparedProviderResult({
+          providerId: 'usgs-3dep-bare-earth',
+          providerVersion: '3dep-dynamic-f32-v1',
+          source: { name: USGS_3DEP_NAME, mode: 'live', url: request.url },
+          requestedAtMs,
+          retrievedAtMs: Date.parse(retrievedAt),
+          validTimesMs: [],
+          coverage: { coveredCells: samples.validCells, totalCells: grid.size, percent: 100 },
+          resolution: { x: effectiveSpacingXM, y: effectiveSpacingYM, unit: 'm' },
+          nodata: { count: 0, value: raster.nodata },
+          configurationIdentity: request.url,
+          rawArtifacts: [{ role: 'geotiff', contentType: 'image/tiff', sourceUrl: request.url, bytes: rawBytes }],
+        });
         onStatus?.({
           mode: 'ready',
           detail:
@@ -365,5 +382,6 @@ export function usgs3depElevation(onStatus?: (status: ElevationDataStatus) => vo
         throw new Error(`Mandatory USGS 3DEP elevation failed: ${message}`);
       }
     },
+    prepared: () => completed ? copyPreparedProviderResult(completed) : null,
   };
 }

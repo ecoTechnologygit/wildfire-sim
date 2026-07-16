@@ -2,7 +2,7 @@ import { fromArrayBuffer } from 'geotiff';
 import { FUEL_BURNABLE } from '../types';
 import type { SimGrid } from '../grid';
 import { isDouglasFirEligibleEvt } from '../spotting';
-import type { LayerProvider } from './providers';
+import { copyPreparedProviderResult, type LayerProvider, type PreparedProviderResult } from './providers';
 
 export const LF2024_EVT_IMAGE_SERVER = 'https://lfps.usgs.gov/arcgis/rest/services/Landfire_LF2024/LF2024_EVT_CONUS/ImageServer';
 export const LF2024_EVT_METADATA_URL = `${LF2024_EVT_IMAGE_SERVER}?f=pjson`;
@@ -30,6 +30,13 @@ export interface EvtRaster {
   nodata: number;
 }
 
+interface FetchedEvtRaster extends EvtRaster {
+  readonly rawImageBytes: ArrayBuffer;
+  readonly rawMetadataBytes: ArrayBuffer;
+  readonly sourceUrl: string;
+  readonly retrievedAtMs: number;
+}
+
 interface EvtServiceMetadata {
   readonly pixelType: 'S16';
   readonly noDataValue: -9999;
@@ -44,12 +51,13 @@ function record(value: unknown, label: string): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
-async function fetchLf2024EvtMetadata(abortSignal?: AbortSignal): Promise<EvtServiceMetadata> {
+async function fetchLf2024EvtMetadata(abortSignal?: AbortSignal): Promise<{ metadata: EvtServiceMetadata; rawBytes: ArrayBuffer }> {
   const response = await fetch(LF2024_EVT_METADATA_URL, { signal: abortSignal });
   if (!response.ok) throw new Error(`LF2024 EVT metadata HTTP ${response.status}`);
+  const rawBytes = await response.arrayBuffer();
   let metadata: Record<string, unknown>;
   try {
-    metadata = record(await response.json(), 'service metadata');
+    metadata = record(JSON.parse(new TextDecoder().decode(rawBytes)), 'service metadata');
   } catch (error) {
     throw new Error(`LF2024 EVT service metadata is invalid: ${error instanceof Error ? error.message : String(error)}`);
   }
@@ -65,7 +73,7 @@ async function fetchLf2024EvtMetadata(abortSignal?: AbortSignal): Promise<EvtSer
     || Math.abs(pixelSizeX - NATIVE_RESOLUTION_M) > NATIVE_RESOLUTION_TOLERANCE_M || Math.abs(pixelSizeY - NATIVE_RESOLUTION_M) > NATIVE_RESOLUTION_TOLERANCE_M) {
     throw new Error(`LF2024 EVT service metadata must declare ${NATIVE_RESOLUTION_M} m pixels`);
   }
-  return { pixelType: 'S16', noDataValue: EVT_NODATA, noDataValues: [EVT_NODATA], pixelSizeX, pixelSizeY, serviceDataType: 'esriImageServiceDataTypeThematic' };
+  return { metadata: { pixelType: 'S16', noDataValue: EVT_NODATA, noDataValues: [EVT_NODATA], pixelSizeX, pixelSizeY, serviceDataType: 'esriImageServiceDataTypeThematic' }, rawBytes };
 }
 
 /** Georeferenced nearest-neighbour EVT resampling; returns burnable cells without valid coverage. */
@@ -89,7 +97,7 @@ export function applyEvtRaster(grid: SimGrid, raster: EvtRaster): number {
   return uncoveredBurnable;
 }
 
-export async function fetchLf2024Evt(grid: SimGrid, abortSignal?: AbortSignal): Promise<EvtRaster> {
+export async function fetchLf2024Evt(grid: SimGrid, abortSignal?: AbortSignal): Promise<FetchedEvtRaster> {
   const { west, south, east, north } = grid.bbox;
   const widthM = (east - west) * 111_320 * Math.cos((((north + south) / 2) * Math.PI) / 180);
   const heightM = (north - south) * 111_320;
@@ -106,11 +114,12 @@ export async function fetchLf2024Evt(grid: SimGrid, abortSignal?: AbortSignal): 
   else abortSignal?.addEventListener('abort', abortRequest, { once: true });
   const timeout = globalThis.setTimeout(abortRequest, FETCH_TIMEOUT_MS);
   try {
-    const [, response] = await Promise.all([fetchLf2024EvtMetadata(request.signal), fetch(url, { signal: request.signal })]);
+    const [metadataResult, response] = await Promise.all([fetchLf2024EvtMetadata(request.signal), fetch(url, { signal: request.signal })]);
     const contentType = response.headers.get('content-type') ?? '';
     if (!response.ok) throw new Error(`LF2024 EVT HTTP ${response.status}`);
     if (!contentType.includes('tiff')) throw new Error(`LF2024 EVT returned ${contentType || 'unknown content'} instead of GeoTIFF`);
-    const tiff = await fromArrayBuffer(await response.arrayBuffer());
+    const rawImageBytes = await response.arrayBuffer();
+    const tiff = await fromArrayBuffer(rawImageBytes);
     const image = await tiff.getImage();
     const [westEdge, southEdge, eastEdge, northEdge] = image.getBoundingBox();
     if (!(eastEdge > westEdge) || !(northEdge > southEdge)) throw new Error('LF2024 EVT GeoTIFF is missing valid georeferencing');
@@ -124,7 +133,7 @@ export async function fetchLf2024Evt(grid: SimGrid, abortSignal?: AbortSignal): 
     if (!(values instanceof Int16Array)) throw new Error('LF2024 EVT GeoTIFF did not decode S16 values');
     const width = image.getWidth(); const height = image.getHeight();
     if (values.length !== width * height) throw new Error('LF2024 EVT GeoTIFF sample size does not match georeferencing');
-    const raster = { data: values, width, height, west: westEdge, north: northEdge, dLng: (eastEdge - westEdge) / width, dLat: (northEdge - southEdge) / height, nodata };
+    const raster = { data: values, width, height, west: westEdge, north: northEdge, dLng: (eastEdge - westEdge) / width, dLat: (northEdge - southEdge) / height, nodata, rawImageBytes, rawMetadataBytes: metadataResult.rawBytes, sourceUrl: url, retrievedAtMs: Date.now() };
     const centerLatRad = ((northEdge + southEdge) * .5 * Math.PI) / 180;
     const nativeX = raster.dLng * 111_320 * Math.cos(centerLatRad);
     const nativeY = raster.dLat * 111_320;
@@ -141,6 +150,7 @@ export async function fetchLf2024Evt(grid: SimGrid, abortSignal?: AbortSignal): 
 /** Mandatory companion to LF2024 FBFM40. Failure disables spotting only; it never invents eligibility. */
 export function landfireEvt(onStatus?: (status: EvtDataStatus) => void): LayerProvider {
   let activeRequest: AbortController | null = null;
+  let completed: PreparedProviderResult | null = null;
   const abortActiveRequest = () => {
     activeRequest?.abort();
     activeRequest = null;
@@ -150,7 +160,9 @@ export function landfireEvt(onStatus?: (status: EvtDataStatus) => void): LayerPr
     source: { name: 'LANDFIRE LF2024 EVT', mode: 'live', url: LF2024_EVT_IMAGE_SERVER, note: 'Mandatory 30 m S16 thematic eligibility raster for research-only spotting.' },
     async fill(grid) {
       abortActiveRequest();
+      completed = null;
       const request = new AbortController();
+      const requestedAtMs = Date.now();
       activeRequest = request;
       onStatus?.({ mode: 'loading', detail: 'Fetching mandatory LF2024 EVT eligibility…', eligibleCells: 0, uncalibratedCells: 0 });
       try {
@@ -164,6 +176,22 @@ export function landfireEvt(onStatus?: (status: EvtDataStatus) => void): LayerPr
           if (isDouglasFirEligibleEvt(grid.evt[i])) eligibleCells++;
           else uncalibratedCells++;
         }
+        completed = copyPreparedProviderResult({
+          providerId: 'landfire-lf2024-evt',
+          providerVersion: 'LF2024-EVT-v1',
+          source: { name: 'LANDFIRE LF2024 EVT', mode: 'live', url: raster.sourceUrl },
+          requestedAtMs,
+          retrievedAtMs: raster.retrievedAtMs,
+          validTimesMs: [],
+          coverage: { coveredCells: grid.size, totalCells: grid.size, percent: 100 },
+          resolution: { x: 30, y: 30, unit: 'm' },
+          nodata: { count: 0, value: raster.nodata },
+          configurationIdentity: `${LF2024_EVT_METADATA_URL}|${raster.sourceUrl}`,
+          rawArtifacts: [
+            { role: 'service-metadata', contentType: 'application/json', sourceUrl: LF2024_EVT_METADATA_URL, bytes: raster.rawMetadataBytes },
+            { role: 'geotiff', contentType: 'image/tiff', sourceUrl: raster.sourceUrl, bytes: raster.rawImageBytes },
+          ],
+        });
         onStatus?.({ mode: 'ready', detail: 'LF2024 EVT · 30 m native · GROUP-LEVEL ELIGIBILITY', eligibleCells, uncalibratedCells });
       } catch (error) {
         onStatus?.({ mode: 'unavailable', detail: error instanceof Error ? error.message : String(error), eligibleCells: 0, uncalibratedCells: 0 });
@@ -173,5 +201,6 @@ export function landfireEvt(onStatus?: (status: EvtDataStatus) => void): LayerPr
       }
     },
     dispose: abortActiveRequest,
+    prepared: () => completed ? copyPreparedProviderResult(completed) : null,
   };
 }

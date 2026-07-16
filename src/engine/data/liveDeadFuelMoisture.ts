@@ -1,6 +1,6 @@
 import type { SimGrid } from '../grid';
 import { FUEL_BURNABLE } from '../types';
-import type { LayerProvider } from './providers';
+import { copyPreparedProviderResult, type LayerProvider, type PreparedProviderResult } from './providers';
 import { sampleBilinear, targetCellCenter, type RegularGrid } from './bilinear';
 import { assertConus, buildGridMetUrl, decodeGridMet, GridMetFreshnessError, GRIDMET_CELL_DEGREES, GRIDMET_FRESH_MS, GRIDMET_METADATA, selectGridMetAt } from './gridmet';
 import { conditionNelson72, NELSON_IMPLEMENTATION } from './nelson';
@@ -147,6 +147,7 @@ export function liveDeadFuelMoisture(options: Options = {}): LayerProvider {
   const livePolicy = options.livePolicy ?? 'verified';
   const gridMetFreshnessLimitMs = livePolicy === 'degraded' ? DEGRADED_GRIDMET_MAX_AGE_MS : GRIDMET_FRESH_MS;
   let activeRequest: AbortController | null = null;
+  let completed: PreparedProviderResult | null = null;
   return {
     id: options.replayId ? `dead-fuel-moisture-replay-${options.replayId}` : 'dead-fuel-moisture-live',
     source: {
@@ -157,6 +158,8 @@ export function liveDeadFuelMoisture(options: Options = {}): LayerProvider {
     async fill(grid) {
       activeRequest?.abort();
       const request = new AbortController();
+      completed = null;
+      const requestedAtMs = Date.now();
       activeRequest = request;
       report({ mode: 'loading', detail: options.replayId ? 'Loading retained exact source bytes…' : livePolicy === 'degraded' ? 'Fetching explicitly requested degraded-live gridMET and NCEP NBM source bytes…' : 'Fetching gridMET and NCEP NBM source bytes…', replay: Boolean(options.replayId), snapshotId: options.replayId ?? null, livePolicy, gridMetFreshnessLimitMs });
       let known: Partial<MoistureDataStatus> = {};
@@ -259,6 +262,26 @@ export function liveDeadFuelMoisture(options: Options = {}): LayerProvider {
         grid.deadFuelMoisture10hPct.set(prepared.ten);
         grid.deadFuelMoisture100hPct.set(prepared.hundred);
         const storedPolicy = options.replayId ? manifest!.livePolicy : livePolicy;
+        completed = copyPreparedProviderResult({
+          providerId: 'gridmet-nbm-nelson',
+          providerVersion: `gridmet-nbm-${NELSON_IMPLEMENTATION}`,
+          source: {
+            name: options.replayId ? 'Retained gridMET + Open-Meteo/NFDRS4 moisture inputs' : 'gridMET + Open-Meteo NCEP NBM/NFDRS4 dead-fuel moisture',
+            mode: options.replayId ? 'replay' : 'live',
+            url: `${gridUrl} · ${nbmUrl}`,
+          },
+          requestedAtMs: options.replayId ? manifest!.createdMs : requestedAtMs,
+          retrievedAtMs: options.replayId ? manifest!.createdMs : Date.now(),
+          validTimesMs: [...new Set([prepared.selected.validDayMs, requestedMs])].sort((a, b) => a - b),
+          coverage: { coveredCells: prepared.valid, totalCells: prepared.burnable || grid.size, percent: 100 },
+          resolution: { x: grid.cellSizeM, y: grid.cellSizeM, unit: 'simulation-cell' },
+          nodata: { count: 0, value: null },
+          configurationIdentity: `${gridUrl}|${nbmUrl}|${storedPolicy}`,
+          rawArtifacts: [
+            { role: 'gridmet-netcdf', contentType: 'application/x-netcdf', sourceUrl: gridUrl, bytes: gridBytes },
+            { role: 'open-meteo-nbm-json', contentType: 'application/json', sourceUrl: nbmUrl, bytes: nbmBytes },
+          ],
+        });
         const readiness = options.replayId
           ? `REPLAY · retained inputs; current-age freshness exempt · original ${storedPolicy.toUpperCase()} LIVE policy`
           : storedPolicy === 'degraded'
@@ -278,5 +301,6 @@ export function liveDeadFuelMoisture(options: Options = {}): LayerProvider {
       activeRequest?.abort();
       activeRequest = null;
     },
+    prepared: () => completed ? copyPreparedProviderResult(completed) : null,
   };
 }

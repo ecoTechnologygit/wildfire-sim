@@ -33,6 +33,14 @@ export interface OpenMeteoForecastData {
   readonly airTempC: Float32Array;
 }
 
+export interface OpenMeteoAcquisition {
+  readonly requestUrl: string;
+  readonly requestedAtMs: number;
+  readonly retrievedAtMs: number;
+  readonly contentType: string;
+  readonly rawBytes: ArrayBuffer;
+}
+
 type JsonObject = Record<string, unknown>;
 
 function isObject(value: unknown): value is JsonObject {
@@ -279,7 +287,7 @@ export class OpenMeteoEnvironmentField implements EnvironmentField {
   private readonly resolvedHumidity: Float32Array;
   private readonly resolvedTemperature: Float32Array;
 
-  constructor(readonly forecast: OpenMeteoForecastData) {
+  constructor(readonly forecast: OpenMeteoForecastData, readonly acquisition: OpenMeteoAcquisition | null = null) {
     const count = forecast.lattice.rows * forecast.lattice.cols;
     this.resolvedWindSpeed = new Float32Array(count);
     this.resolvedWindDirection = new Float32Array(count);
@@ -353,10 +361,26 @@ export async function fetchOpenMeteoField(
   const abort = () => controller.abort(options.signal?.reason);
   options.signal?.addEventListener('abort', abort, { once: true });
   try {
-    const response = await (options.fetchImpl ?? fetch)(buildOpenMeteoUrl(lattice), { signal: controller.signal });
+    const requestUrl = buildOpenMeteoUrl(lattice);
+    const requestedAtMs = Date.now();
+    const response = await (options.fetchImpl ?? fetch)(requestUrl, { signal: controller.signal });
     if (!response.ok) throw new Error(`Open-Meteo request failed (${response.status})`);
-    const payload: unknown = await response.json();
-    return new OpenMeteoEnvironmentField(parseOpenMeteoResponse(payload, lattice));
+    let payload: unknown;
+    let rawBytes: ArrayBuffer;
+    if (typeof response.arrayBuffer === 'function') {
+      rawBytes = await response.arrayBuffer();
+      payload = JSON.parse(new TextDecoder().decode(rawBytes));
+    } else {
+      payload = await response.json();
+      rawBytes = new TextEncoder().encode(JSON.stringify(payload)).buffer as ArrayBuffer;
+    }
+    return new OpenMeteoEnvironmentField(parseOpenMeteoResponse(payload, lattice), {
+      requestUrl,
+      requestedAtMs,
+      retrievedAtMs: Date.now(),
+      contentType: response.headers?.get('content-type') ?? 'application/json',
+      rawBytes,
+    });
   } catch (error) {
     if (controller.signal.aborted) throw new Error('Open-Meteo request timed out or was cancelled');
     throw error instanceof Error ? error : new Error('Open-Meteo request failed');
