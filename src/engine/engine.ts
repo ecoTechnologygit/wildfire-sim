@@ -195,16 +195,26 @@ export class SimulationEngine {
     for (const slot of this.registry.list()) enqueue(() => slot.factor.prepare?.({ grid: this.grid, env: this.env }));
     if (opts.providers.spottingEligibility) {
       this.spottingStatus = 'loading';
-      this.spottingReady = Promise.all(rasterPrerequisites)
-        .then(() => opts.providers.spottingEligibility!.fill(this.grid))
-        .then(
-          () => { this.spottingStatus = 'ready'; },
-          (error: unknown) => {
-            this.spottingStatus = 'unavailable';
-            this.spottingError = error instanceof Error ? error.message : String(error);
-            throw error;
-          },
-        );
+      const complete = () => { this.spottingStatus = 'ready'; };
+      const fail = (error: unknown) => {
+        this.spottingStatus = 'unavailable';
+        this.spottingError = error instanceof Error ? error.message : String(error);
+        throw error;
+      };
+      if (rasterPrerequisites.length === 0) {
+        try {
+          const work = opts.providers.spottingEligibility.fill(this.grid);
+          this.spottingReady = work && typeof work.then === 'function'
+            ? work.then(complete, fail)
+            : (complete(), Promise.resolve());
+        } catch (error) {
+          this.spottingReady = Promise.reject(error).then(complete, fail);
+        }
+      } else {
+        this.spottingReady = Promise.all(rasterPrerequisites)
+          .then(() => opts.providers.spottingEligibility!.fill(this.grid))
+          .then(complete, fail);
+      }
     } else {
       this.spottingReady = Promise.resolve();
     }
