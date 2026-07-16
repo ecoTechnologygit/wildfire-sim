@@ -114,9 +114,11 @@ function bytes(view: ArrayBufferView): Uint8Array {
   return new Uint8Array(view.buffer, view.byteOffset, view.byteLength).slice();
 }
 
-/** Byte-for-byte equality at memcmp speed; per-element deep-equal over 160k-cell rasters costs seconds. */
+/** Byte-for-byte equality via a plain indexed scan; chai deep-equal over 160k-cell rasters costs seconds. */
 function sameBytes(actual: Uint8Array, expected: Uint8Array): boolean {
-  return Buffer.compare(actual, expected) === 0;
+  if (actual.byteLength !== expected.byteLength) return false;
+  for (let index = 0; index < actual.byteLength; index++) if (actual[index] !== expected[index]) return false;
+  return true;
 }
 
 beforeAll(async () => {
