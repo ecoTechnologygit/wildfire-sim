@@ -298,6 +298,9 @@ async function manifestFor(generation: Generation): Promise<RunManifest> {
     evt: collect('evt', providersByRole.evt),
     weather: weatherProviderResult(generation, timestamp),
   };
+  const windCapture = generation.providers.windField ? generation.providers.windField.takePrepared?.() ?? generation.providers.windField.prepared?.() : null;
+  if (generation.spec.terrainWind && !windCapture) throw new Error('Solved terrain wind provider provenance is unavailable; retaining prior publication.');
+  if (windCapture) prepared.windField = ownPreparedProviderResult(windCapture);
   /** Crown CBH is diagnostic-only: a successful capture registers under the dynamic `crown` role (raw audit bytes, no normalized artifact); accepted-unavailable crown state is omitted, never fabricated. */
   const crownCapture = generation.providers.crown ? generation.providers.crown.takePrepared?.() ?? generation.providers.crown.prepared?.() ?? null : null;
   if (crownCapture) prepared.crown = ownPreparedProviderResult(crownCapture);

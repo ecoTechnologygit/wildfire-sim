@@ -1,6 +1,8 @@
-- Wind core: `src/engine/data/windField.ts`, method WFIELD-1.0; `solveWindFrame` and `buildWindFieldSeries` are deterministic.
-- Worker handler is `handleWindWorkerMessage` in `src/engine/workers/windFieldWorker.ts` for scheduling-invariant tests.
-- Source validators are strict and fail-closed in `nbmGrib.ts`, `modisLai.ts`, and `landfireCanopyHeight.ts`.
-- No external fixtures/credentials are included; direct NBM requires a trusted decoder to supply validated decoded arrays and raw bytes.
-- `sampleWindInto` rejects out-of-horizon times and interpolates E/N components allocation-free.
-- Existing Rothermel/WAF contracts remain untouched.
+- Commits: 741a914, 56dc6fa, ef45412 (plus final dynamic provenance commit below).
+- Wind core: `src/engine/data/windField.ts`; worker handler: `src/engine/workers/windFieldWorker.ts`.
+- Strict source validators: `nbmGrib.ts`, `modisLai.ts`, `landfireCanopyHeight.ts`; provider adapter: `windFieldProvider.ts`.
+- Store action `setTerrainWindField(selection|null)` requires 25 solved frames and retained raw NBM artifacts; private generation uses TerrainWindEnvironmentField and optional wind provider.
+- Store wraps step/play to pause on horizon or solver errors; no clamp/extrapolation/fallback.
+- Dynamic T9 manifest collector records windField raw artifacts and optional windField hashes/horizon/convergence/disclosure.
+- `StatusBar` renders raw-vs-solved status and diagnostic limitations; selectors default safely for old test fixtures.
+- External bytes/decoder are unavailable by design; imports fail closed until operator supplies official captures.
