@@ -132,4 +132,6 @@ export interface ProviderSet {
    * for classification and never disables established surface simulation.
    */
   crown?: LayerProvider;
+  /** Optional complete solved terrain wind provider; raw NBM remains comparison-only. */
+  windField?: LayerProvider;
 }

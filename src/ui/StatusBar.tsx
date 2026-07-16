@@ -3,6 +3,7 @@ import { formatHa, formatSimTime } from './format';
 import { FBFM40_ALBINI_APPROXIMATION_DISCLOSURE } from '../engine/spotting';
 import { CROWN_INITIATION_DISCLOSURE, CROWN_MIXED_VINTAGE_PROVENANCE } from '../engine/crown';
 const UNAVAILABLE_SPOTTING = { mode: 'unavailable' as const, detail: 'LF2024 EVT eligibility unavailable' };
+import { WIND_FIELD_DISCLOSURE } from '../engine/data/windField';
 
 export function StatusBar() {
   const stats = useSimStore((s) => s.stats);
@@ -84,6 +85,10 @@ export function StatusBar() {
         <span className={`metric-value input-${crownData.mode}`}>
           LF2022 CBH · {CROWN_MIXED_VINTAGE_PROVENANCE} · {CROWN_INITIATION_DISCLOSURE}
         </span>
+      </div>
+      <div className="metric metric-inputs" title={WIND_FIELD_DISCLOSURE}>
+        <span className="metric-label">WIND FIELD · RAW/SOLVED DISCLOSURE</span>
+        <span className="metric-value input-live">{WIND_FIELD_DISCLOSURE}</span>
       </div>
       <div className="statusbar-spacer" />
 

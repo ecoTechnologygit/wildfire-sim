@@ -88,6 +88,16 @@ export interface RunManifest {
   };
   readonly artifacts: Readonly<Record<NormalizedArtifactName, { readonly sha256: string; readonly byteLength: number }>>;
   readonly bundleArtifacts: readonly RunArtifactIdentity[];
+  /** Optional canonical solved terrain-wind provenance; raw NBM remains a comparison artifact. */
+  readonly windField?: {
+    readonly methodVersion: string;
+    readonly selectedWindMode: 'terrain-solved-10m';
+    readonly horizonStartMs: number;
+    readonly horizonEndMs: number;
+    readonly frameHashes: readonly string[];
+    readonly convergence: { readonly maxIterations: number; readonly maxResidual: number; readonly allConverged: true };
+    readonly disclosure: string;
+  };
 }
 
 export type RunManifestDraft = Omit<RunManifest, 'id'>;
@@ -252,6 +262,24 @@ const NORMALIZED_CONTENT_TYPE: Readonly<Record<NormalizedArtifactName, string>> 
   elevation: 'application/vnd.emberline.float32-array', fuel: 'application/vnd.emberline.uint8-array', moisture1h: 'application/vnd.emberline.float32-array', moisture10h: 'application/vnd.emberline.float32-array', moisture100h: 'application/vnd.emberline.float32-array', evt: 'application/vnd.emberline.int16-array', weather: 'application/vnd.emberline.weather+json',
 };
 
+function parseWindField(value: unknown): RunManifest['windField'] {
+  if (value === undefined) return undefined;
+  const wind = plainRecord(value, 'windField');
+  exactKeys(wind, ['methodVersion', 'selectedWindMode', 'horizonStartMs', 'horizonEndMs', 'frameHashes', 'convergence', 'disclosure'], 'windField');
+  const methodVersion = text(wind.methodVersion, 'windField.methodVersion');
+  if (wind.selectedWindMode !== 'terrain-solved-10m') throw new RunManifestError('windField.selectedWindMode must be terrain-solved-10m');
+  const horizonStartMs = safeInteger(wind.horizonStartMs, 'windField.horizonStartMs');
+  const horizonEndMs = safeInteger(wind.horizonEndMs, 'windField.horizonEndMs');
+  if (horizonEndMs <= horizonStartMs) throw new RunManifestError('windField horizon is inverted');
+  if (!Array.isArray(wind.frameHashes) || wind.frameHashes.length < 1 || wind.frameHashes.some((hash) => typeof hash !== 'string' || !/^[a-f0-9]{64}$/.test(hash))) throw new RunManifestError('windField.frameHashes are malformed');
+  const convergence = plainRecord(wind.convergence, 'windField.convergence');
+  exactKeys(convergence, ['maxIterations', 'maxResidual', 'allConverged'], 'windField.convergence');
+  const maxIterations = safeInteger(convergence.maxIterations, 'windField.convergence.maxIterations');
+  const maxResidual = finite(convergence.maxResidual, 'windField.convergence.maxResidual');
+  if (maxIterations <= 0 || maxResidual < 0 || convergence.allConverged !== true) throw new RunManifestError('windField convergence is invalid');
+  return { methodVersion, selectedWindMode: 'terrain-solved-10m', horizonStartMs, horizonEndMs, frameHashes: [...wind.frameHashes] as string[], convergence: { maxIterations, maxResidual, allConverged: true }, disclosure: text(wind.disclosure, 'windField.disclosure') };
+}
+
 function parseDraft(source: Record<string, unknown>): RunManifestDraft {
   if (!['live', 'offline-fallback', 'imported-replay'].includes(String(source.inputProfile))) throw new RunManifestError('inputProfile is unsupported');
   if (source.selectedProfileId !== null && (typeof source.selectedProfileId !== 'string' || source.selectedProfileId.length === 0)) throw new RunManifestError('selectedProfileId is malformed');
@@ -378,12 +406,13 @@ function parseDraft(source: Record<string, unknown>): RunManifestDraft {
     freshnessPolicy: { currentAgeExemptOnReplay: true, sources: freshnessSources },
     artifacts: normalizedArtifacts,
     bundleArtifacts,
+    ...(source.windField === undefined ? {} : { windField: parseWindField(source.windField) }),
   };
 }
 
 export function parseRunManifest(value: unknown): RunManifest {
   const source = plainRecord(value, 'manifest');
-  exactKeys(source, ['schemaVersion', 'id', 'generationId', 'createdMs', 'capturedAtMs', 'inputProfile', 'selectedProfileId', 'sourcePolicy', 'fallbackDecision', 'engine', 'configuration', 'providers', 'inputs', 'weatherTimeline', 'freshnessPolicy', 'artifacts', 'bundleArtifacts'], 'manifest');
+  exactKeys(source, ['schemaVersion', 'id', 'generationId', 'createdMs', 'capturedAtMs', 'inputProfile', 'selectedProfileId', 'sourcePolicy', 'fallbackDecision', 'engine', 'configuration', 'providers', 'inputs', 'weatherTimeline', 'freshnessPolicy', 'artifacts', 'bundleArtifacts', ...(source.windField === undefined ? [] : ['windField'])], 'manifest');
   if (source.schemaVersion !== RUN_MANIFEST_SCHEMA_VERSION) throw new RunManifestError('schema version is unsupported');
   const id = text(source.id, 'id');
   if (!/^rm1-[a-f0-9]{24}$/.test(id)) throw new RunManifestError('id is malformed');

@@ -226,6 +226,7 @@ export class SimulationEngine {
     }
     if (rasterPrerequisites.length === 0) enqueue(() => opts.providers.deadFuelMoisture.fill(this.grid));
     else pending.push(Promise.all(rasterPrerequisites).then(() => opts.providers.deadFuelMoisture.fill(this.grid)));
+    if (opts.providers.windField) enqueue(() => opts.providers.windField!.fill(this.grid));
     for (const slot of this.registry.list()) enqueue(() => slot.factor.prepare?.({ grid: this.grid, env: this.env }));
     if (opts.providers.spottingEligibility) {
       this.spottingStatus = 'loading';

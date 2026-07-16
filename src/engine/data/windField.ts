@@ -1,3 +1,5 @@
+export const WIND_FIELD_DISCLOSURE = 'NBM ~2.5 KM SYNOPTIC BOUNDARY · DIAGNOSTIC SOLVED 10 M FIELD · NOT A 30 M OBSERVATION/FORECAST · MASS-CONSISTENT, NOT CFD/EDDY ACCURATE' as const;
+import type { BBox, EnvironmentField, EnvironmentState } from '../types';
 /**
  * Clean-room neutral, mass-consistent terrain-following diagnostic wind field.
  *
@@ -184,4 +186,51 @@ export function sampleWindInto(series: WindFieldSeries, cell: number, timeMs: nu
   let hi = 0; while (hi < series.validTimesMs.length - 1 && series.validTimesMs[hi + 1] < timeMs) hi++;
   const lo = hi; const next = Math.min(hi + 1, series.validTimesMs.length - 1); const span = series.validTimesMs[next] - series.validTimesMs[lo]; const f = span > 0 ? (timeMs - series.validTimesMs[lo]) / span : 0;
   const a = series.frames[lo], b = series.frames[next]; out.eastMps = a.eastMps[cell] + f * (b.eastMps[cell] - a.eastMps[cell]); out.northMps = a.northMps[cell] + f * (b.northMps[cell] - a.northMps[cell]);
+}
+
+export interface TerrainWindFieldOptions {
+  readonly bbox: BBox;
+  readonly series: WindFieldSeries;
+  readonly startTimeMs?: number;
+  readonly relativeHumidityPct?: number;
+  readonly airTempC?: number;
+}
+
+/** EnvironmentField adapter: solved 10 m vectors are the only wind source. */
+export class TerrainWindEnvironmentField implements EnvironmentField {
+  readonly mode = 'live' as const;
+  readonly series: WindFieldSeries;
+  readonly bbox: BBox;
+  readonly startTimeMs: number;
+  readonly rawNbmComparisonOnly = true;
+  private currentTimeMs: number;
+  private readonly humidity: number;
+  private readonly temperature: number;
+  constructor(options: TerrainWindFieldOptions) {
+    this.series = options.series;
+    this.bbox = { ...options.bbox };
+    this.startTimeMs = options.startTimeMs ?? options.series.validTimesMs[0];
+    this.currentTimeMs = this.startTimeMs;
+    this.humidity = options.relativeHumidityPct ?? 30;
+    this.temperature = options.airTempC ?? 25;
+    if (this.series.rows < 1 || this.series.cols < 1 || this.series.validTimesMs.length < 1) throw new Error('terrain wind series is empty');
+  }
+  resolveTick(simMinutes: number): void {
+    if (!Number.isFinite(simMinutes) || simMinutes < 0) throw new Error('simulation time is invalid');
+    const time = this.startTimeMs + simMinutes * 60_000;
+    if (time < this.series.validTimesMs[0] || time > this.series.validTimesMs.at(-1)!) throw new Error('terrain wind simulation time is outside captured horizon');
+    this.currentTimeMs = time;
+  }
+  sampleInto(lat: number, lng: number, out: EnvironmentState): void {
+    if (lat < this.bbox.south || lat > this.bbox.north || lng < this.bbox.west || lng > this.bbox.east) throw new Error('terrain wind sample outside domain');
+    const col = Math.min(this.series.cols - 1, Math.max(0, Math.floor((lng - this.bbox.west) / (this.bbox.east - this.bbox.west) * this.series.cols)));
+    const row = Math.min(this.series.rows - 1, Math.max(0, Math.floor((this.bbox.north - lat) / (this.bbox.north - this.bbox.south) * this.series.rows)));
+    const vector = { eastMps: 0, northMps: 0 };
+    sampleWindInto(this.series, row * this.series.cols + col, this.currentTimeMs, vector);
+    const speed = Math.hypot(vector.eastMps, vector.northMps);
+    out.windSpeedMps = speed;
+    out.windFromDeg = speed > 0 ? (Math.atan2(-vector.eastMps, -vector.northMps) * 180 / Math.PI + 360) % 360 : 0;
+    out.relHumidityPct = this.humidity;
+    out.airTempC = this.temperature;
+  }
 }
