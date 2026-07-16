@@ -324,7 +324,8 @@ export async function importRunBundle(input: ArrayBuffer | Uint8Array): Promise<
   let manifestJson: unknown;
   try { manifestJson = JSON.parse(textDecoder.decode(manifestBytes)); } catch (error) { throw new RunBundleError(`manifest.json is not valid canonical JSON: ${error instanceof Error ? error.message : String(error)}`); }
   const manifest = parseRunManifest(manifestJson);
-  if (canonicalRunManifest(manifest).byteLength !== manifestBytes.byteLength || canonicalRunManifest(manifest).some((byte, index) => byte !== manifestBytes[index])) throw new RunBundleError('manifest.json is not canonical');
+  const canonicalManifest = canonicalRunManifest(manifest);
+  if (canonicalManifest.byteLength !== manifestBytes.byteLength || canonicalManifest.some((byte, index) => byte !== manifestBytes[index])) throw new RunBundleError('manifest.json is not canonical');
   await assertManifestIdentity(manifest);
   const expectedPaths = ['manifest.json', ...manifest.bundleArtifacts.map((artifact) => artifact.path).sort((a, b) => a.localeCompare(b))];
   if (entries.length !== expectedPaths.length || entries.some((entry, index) => entry.path !== expectedPaths[index])) throw new RunBundleError('ZIP entries are missing, extra, or not in canonical order');

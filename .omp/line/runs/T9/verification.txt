@@ -1,0 +1,8 @@
+T9 focused verification
+
+PASS — npx vitest run src/engine/__tests__/runBundle.test.ts src/engine/__tests__/storePortableImport.test.ts src/engine/__tests__/storeReadiness.test.ts src/engine/__tests__/storeOfflineFallback.test.ts src/engine/__tests__/storeWeather.test.ts src/engine/__tests__/completeProfile.test.ts src/engine/__tests__/usgs3dep.test.ts src/engine/__tests__/landfireEvt.test.ts src/engine/__tests__/liveMoisture.test.ts src/engine/__tests__/openMeteo.test.ts src/ui/__tests__/SimulationPanel.test.ts
+Result: 11 test files passed; 101 tests passed.
+
+PASS — npm run build
+Result: TypeScript no-emit check passed; Vite transformed 146 modules and completed production build in 1.96s.
+Note: Vite emitted the existing advisory that some chunks exceed 500 kB; build exit was successful.

@@ -325,7 +325,8 @@ describe('strict pixel-center bilinear coverage', () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(new ArrayBuffer(8), { status: 200, headers: { 'content-type': 'image/tiff' } })));
     const grid = new SimGrid(CONFIG);
     const statuses: ElevationDataStatus[] = [];
-    await usgs3depElevation((status) => statuses.push(status)).fill(grid);
+    const provider = usgs3depElevation((status) => statuses.push(status));
+    await provider.fill(grid);
     expect([...grid.elevation]).toEqual([11, 12, 21, 22]);
     expect(statuses.map((status) => status.mode)).toEqual(['loading', 'ready']);
     const ready = statuses[1];
@@ -341,6 +342,20 @@ describe('strict pixel-center bilinear coverage', () => {
       validCells: 4,
       totalCells: 4,
     });
+    const prepared = provider.prepared?.();
+    expect(prepared).toMatchObject({
+      providerId: 'usgs-3dep-bare-earth',
+      providerVersion: '3dep-dynamic-f32-v1',
+      coverage: { coveredCells: 4, totalCells: 4, percent: 100 },
+      nodata: { count: 0 },
+      rawArtifacts: [{ role: 'geotiff', contentType: 'image/tiff', bytes: expect.any(ArrayBuffer) }],
+    });
+    expect(prepared?.rawArtifacts[0].bytes.byteLength).toBe(8);
+    expect(prepared?.retrievedAtMs).toBeGreaterThanOrEqual(prepared?.requestedAtMs ?? Infinity);
+    const firstRawCopy = new Uint8Array(prepared!.rawArtifacts[0].bytes);
+    firstRawCopy[0] = 255;
+    const secondPrepared = provider.prepared?.();
+    expect(new Uint8Array(secondPrepared!.rawArtifacts[0].bytes)[0]).toBe(0);
   });
 
   it('does not alter destination elevation when any target cell fails', async () => {

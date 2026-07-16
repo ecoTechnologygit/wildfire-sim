@@ -43,6 +43,7 @@ export function SimulationPanel() {
   const canInteract = engineStatus === 'ready';
   const replay = inputProfile === 'offline-fallback' || inputProfile === 'imported-replay';
   const validTimes = runManifest ? Object.values(runManifest.inputs).flatMap((input) => input.validTimesMs) : [];
+  const replayAgeHours = runManifest ? Math.max(0, (Date.now() - runManifest.capturedAtMs) / 3_600_000).toFixed(1) : null;
   const downloadPortableBundle = async () => {
     const bytes = await exportRunBundle();
     if (!bytes) return;
@@ -72,7 +73,7 @@ export function SimulationPanel() {
       {replay && (
         <div className="panel-note" role="status">
           <strong>REPLAY — NOT CURRENT CONDITIONS</strong>
-          {runManifest && <> · CAPTURED {new Date(runManifest.capturedAtMs).toISOString()} · VALID {validTimes.length ? validTimes.map((time) => new Date(time).toISOString()).join(', ') : 'NO PROVIDER VALID TIME'}</>}
+          {runManifest && <> · CAPTURED {new Date(runManifest.capturedAtMs).toISOString()} · AGE {replayAgeHours}H · VALID {validTimes.length ? validTimes.map((time) => new Date(time).toISOString()).join(', ') : 'NO PROVIDER VALID TIME'}</>}
         </div>
       )}
       {runManifest && (
@@ -80,7 +81,7 @@ export function SimulationPanel() {
           <div className="ctl-row" aria-label="Current run provenance">
             <span className="ctl-label">CURRENT PROVENANCE</span>
             <span className="ctl-value ctl-detail">
-              {runManifest.inputProfile.toUpperCase()} · {runManifest.fallbackDecision.toUpperCase()} · {Object.values(runManifest.providers).map((provider) => `${provider.role} ${provider.source.mode}`).join(' · ')}
+              {inputProfile.toUpperCase()} · SOURCE {runManifest.inputProfile.toUpperCase()} · {runManifest.fallbackDecision.toUpperCase()} · {Object.values(runManifest.providers).map((provider) => `${provider.role} ${provider.source.mode}`).join(' · ')}
             </span>
             <span className="badge badge-ready">VERIFIED</span>
           </div>

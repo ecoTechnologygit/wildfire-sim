@@ -1,7 +1,7 @@
 import { createElement, isValidElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
-const actions = vi.hoisted(() => ({ refresh: vi.fn(), replay: vi.fn(), remove: vi.fn(), setPolicy: vi.fn(), retryLive: vi.fn(), retryOffline: vi.fn(), cancel: vi.fn() }));
+const actions = vi.hoisted(() => ({ refresh: vi.fn(), replay: vi.fn(), remove: vi.fn(), setPolicy: vi.fn(), retryLive: vi.fn(), retryOffline: vi.fn(), cancel: vi.fn(), exportBundle: vi.fn(async () => null), importBundle: vi.fn(async () => undefined) }));
 const view = vi.hoisted(() => ({
   state: {
     gridInfo: { rows: 2, cols: 3, cellSizeM: 30, seed: 1 },
@@ -102,5 +102,74 @@ describe('moisture-input replay, degraded-live, and spotting controls', () => {
     expect(actions.retryLive).toHaveBeenCalledOnce();
     expect(actions.retryOffline).toHaveBeenCalledWith('cp1-1700000000000-0123456789abcdef');
     expect(actions.cancel).toHaveBeenCalledOnce();
+  });
+
+  it('prominently discloses historical replay and exposes concise plus detailed portable provenance', () => {
+    actions.exportBundle.mockClear();
+    Object.assign(view.state as unknown as Record<string, unknown>, {
+      engineStatus: 'ready',
+      engineDetail: 'REPLAY — NOT CURRENT CONDITIONS · captured source times preserved',
+      inputProfile: 'imported-replay',
+      archiveStatus: 'imported',
+      archiveDetail: 'Imported verified historical replay rm1-0123456789abcdef01234567.',
+      exportRunBundle: actions.exportBundle,
+      importRunBundle: actions.importBundle,
+      runManifest: {
+        schemaVersion: 1,
+        id: 'rm1-0123456789abcdef01234567',
+        generationId: 7,
+        createdMs: Date.UTC(2001, 0, 2),
+        capturedAtMs: Date.UTC(2001, 0, 2),
+        inputProfile: 'live',
+        selectedProfileId: null,
+        sourcePolicy: 'live-only:verified',
+        fallbackDecision: 'none',
+        engine: { name: 'emberline', version: '0.1.0', modelVersion: 'rothermel-v1' },
+        configuration: { rows: 2, cols: 3, cellSizeM: 30, crs: 'EPSG:4326' },
+        inputs: {
+          elevation: { id: 'usgs-3dep-bare-earth', mode: 'live', validTimesMs: [] },
+          fuel: { id: 'landfire-lf2024-fbfm40', mode: 'live', validTimesMs: [] },
+          moisture: { id: 'gridmet-nbm-nelson', mode: 'live', validTimesMs: [Date.UTC(2001, 0, 1)] },
+          evt: { id: 'landfire-lf2024-evt', mode: 'live', validTimesMs: [] },
+          weather: { id: 'manual-environment', mode: 'manual', validTimesMs: [] },
+        },
+        providers: {
+          moisture: {
+            role: 'moisture',
+            providerId: 'gridmet-nbm-nelson',
+            providerVersion: 'gridmet-nbm-v1',
+            source: { mode: 'live', urls: ['https://example.test/moisture'] },
+            retrievedAtMs: Date.UTC(2001, 0, 1, 1),
+            validTimesMs: [Date.UTC(2001, 0, 1)],
+            coverage: { coveredCells: 6, totalCells: 6, percent: 100 },
+            resolution: { x: 30, y: 30, unit: 'm' },
+            nodata: { count: 0 },
+          },
+        },
+        bundleArtifacts: [{
+          role: 'raw',
+          path: 'raw/moisture/01-source.bin',
+          contentType: 'application/x-netcdf',
+          byteLength: 4096,
+          sha256: 'a'.repeat(64),
+          sourceRelationship: { providerId: 'gridmet-nbm-nelson', sourceRole: 'moisture' },
+        }],
+      },
+    });
+    const markup = renderToStaticMarkup(createElement(SimulationPanel));
+    expect(markup).toContain('REPLAY — NOT CURRENT CONDITIONS');
+    expect(markup).toContain('2001-01-02T00:00:00.000Z');
+    expect(markup).toContain('2001-01-01T00:00:00.000Z');
+    expect(markup).toMatch(/AGE [0-9]+\.[0-9]H/);
+    expect(markup).toContain('IMPORTED-REPLAY · SOURCE LIVE');
+    expect(markup).toContain('CURRENT PROVENANCE');
+    expect(markup).toContain('INSPECT RUN MANIFEST');
+    expect(markup).toContain('COVERAGE 6/6 (100%)');
+    expect(markup).toContain('raw/moisture/01-source.bin');
+    expect(markup).toContain(`SHA-256 ${'a'.repeat(64)}`);
+    expect(markup).toContain('IMPORT ZIP');
+    const tree = SimulationPanel();
+    visit(tree, (label, click) => { if (label === 'EXPORT ZIP') click?.(); });
+    expect(actions.exportBundle).toHaveBeenCalledOnce();
   });
 });

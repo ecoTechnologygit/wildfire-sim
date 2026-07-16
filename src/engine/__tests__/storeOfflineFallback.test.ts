@@ -158,6 +158,11 @@ describe('store complete-profile lifecycle', () => {
       weather: { id: 'open-meteo-forecast', mode: 'captured', validTimesMs: [controls.weatherCurrentMs, ...controls.weatherValidTimesMs] },
     });
     expect(fallbackState.runManifest?.artifacts).toEqual(saved.artifacts);
+    expect(fallbackState.runManifest?.fallbackDecision).toBe('operator-captured-profile');
+    expect(fallbackState.runManifest?.sourcePolicy).toBe('explicit-exact-captured-profile');
+    expect(Object.values(fallbackState.runManifest!.providers).every((provider) => provider.source.mode === 'captured')).toBe(true);
+    expect(fallbackState.runManifest?.bundleArtifacts.filter((artifact) => artifact.role === 'raw')).toHaveLength(5);
+    expect(fallbackState.runManifest?.bundleArtifacts.filter((artifact) => artifact.role === 'normalized').every((artifact) => artifact.sourceRelationship.derivedFromPaths.length > 0)).toBe(true);
     expect(bytes(fallbackEngine.grid.elevation)).toEqual(capturedBytes.elevation);
     expect(bytes(fallbackEngine.grid.fuel)).toEqual(capturedBytes.fuel);
     expect(bytes(fallbackEngine.grid.deadFuelMoisture1hPct)).toEqual(capturedBytes.moisture1h);

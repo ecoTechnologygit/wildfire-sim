@@ -117,6 +117,8 @@ describe('canonical run manifest and portable ZIP', () => {
   it('canonicalizes object keys and emits byte-identical archives', async () => {
     expect(canonicalJson({ z: 1, a: { y: 2, x: 3 } })).toBe('{"a":{"x":3,"y":2},"z":1}');
     const sample = await fixture();
+    expect(Object.isFrozen(sample.manifest)).toBe(true);
+    expect(Object.isFrozen(sample.manifest.providers.moisture.validTimesMs)).toBe(true);
     const first = await exportRunBundle(sample.manifest, sample.artifactBytes);
     const second = await exportRunBundle(sample.manifest, sample.artifactBytes);
     expect(second).toEqual(first);

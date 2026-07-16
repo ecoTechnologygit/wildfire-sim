@@ -114,7 +114,8 @@ function makeSpec(grid: GridConfig, base?: Generation, patch?: Partial<Pick<Gene
 }
 function updatePending(generation: Generation): void {
   if (!storeCreated || preparing !== generation) return;
-  useSimStore.setState({ fuelData: generation.fuel, elevationData: generation.elevation, moistureData: generation.moisture, spottingData: generation.spotting, engineDetail: generation.spec.profile === 'offline-fallback' ? 'Validating explicit offline fallback profile…' : 'Preparing complete live replacement inputs…' });
+  const detail = generation.spec.profile === 'live' ? 'Preparing complete live replacement inputs…' : generation.spec.profile === 'offline-fallback' ? 'Validating explicit offline fallback profile…' : 'Validating network-isolated portable replay…';
+  useSimStore.setState({ fuelData: generation.fuel, elevationData: generation.elevation, moistureData: generation.moisture, spottingData: generation.spotting, engineDetail: detail });
 }
 function buildGeneration(spec: GenerationSpec, retainedGenerationId: number | null = null): Generation {
   const publication: GenerationPublication = { state: 'private' };
@@ -409,7 +410,7 @@ function watch(generation: Generation): void {
   const completion = Promise.all([generation.engine.ready, generation.engine.spottingReady]).then(
     async () => {
       if (preparing !== generation) return;
-      if (generation.spec.profile === 'offline-fallback') {
+      if (generation.spec.profile !== 'live') {
         generation.fuel = { mode: 'replay', detail: 'Captured verified fuel artifact' };
         generation.elevation = { mode: 'ready', detail: 'Captured verified elevation artifact' };
         generation.moisture = { ...generation.moisture, mode: 'ready', replay: true, detail: 'Captured verified dead-fuel moisture artifacts' };
