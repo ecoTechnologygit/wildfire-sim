@@ -1,16 +1,31 @@
-# T7 decision
+# T7 fixture-source decision
 
 ## Decision
 
-Implemented the evidence-independent replay-validation core as pure modules and made fixture preparation fail closed. The headless runner instantiates the ordinary `SimulationEngine` with replay-mode pinned providers; it does not reproduce or replace any propagation behavior.
+No fixture was pinned. The two strongest **public, queryable NIFC candidates** have stable incident IDs and multiple timestamped polygons, but neither has the per-dataset, redistributable EGP provenance and Northern-California Douglas-fir proof required by T7. The ordinary-engine offline harness and its fail-closed empty-catalog state remain unchanged.
 
-## Why
+## Authoritative source findings
 
-The public EGP data page states that its catalog requires an NIFC AGOL login and says only that datasets are “primarily public domain.” It does not provide two public, stable, licensed, downloadable Northern California Douglas-fir progression records. The task explicitly forbids inventing a fixture, using mutable/network truth, or substituting final perimeter geometry. Therefore the only correct state without a reviewed source handoff is a deterministic offline harness whose `npm run validate` report fails fixture preparation rather than producing a misleading score.
+- [Wildfire EGP data page](https://egp.wildfire.gov/egp/data/) says the catalog is available through NIFC ArcGIS Online and that an account/login is required to access it. Its licensing statement is only “Primarily public domain under U.S. Government licensing” and explicitly says that some datasets have access controls. That is not a dataset-specific redistribution grant.
+- The public NIFC [Historic Perimeters 2018 item `e51384680f7e47bf9a93c8b61e83bdfc`](https://www.arcgis.com/home/item.html?id=e51384680f7e47bf9a93c8b61e83bdfc) is a closest public source, not verified EGP progression catalog data. Its [REST metadata](https://www.arcgis.com/sharing/rest/content/items/e51384680f7e47bf9a93c8b61e83bdfc?f=pjson) calls it GeoMAC-derived historical perimeters. `licenseInfo` says the data are “provided for informational purposes only” and that the final official perimeter must be obtained from the host unit; it provides no redistribution/derivative-artifact license.
+- The [layer schema](https://services3.arcgis.com/T4QMspbfLg3qTGWY/arcgis/rest/services/Historic_Geomac_Perimeters_2018/FeatureServer/0?f=pjson) exposes `irwinid`, `uniquefireidentifier`, `incidentname`, and `perimeterdatetime`; it marks the date reference UTC and supports GeoJSON queries. The service remains mutable (`dataLastEditDate` is recorded in its metadata), so a later permitted capture would need to commit exact response bytes and SHA-256 hashes.
 
-## Tradeoffs and rejected alternatives
+## Candidate matrix
 
-- Rejected Carr/Dixie/Caldor web-map material: the located public records lacked the required EGP provenance, explicit redistributable progression-data license, or both.
-- Rejected synthetic or final-perimeter fixtures: they would erase interval-arrival truth and violate the card.
-- Used cell-centre rasterization and cardinal burned/non-burned boundary cells: both are deterministic, explicit, and shared by prediction and observation.
-- Kept held-out scores and ratchet inputs separate from training reports so calibration cannot silently move the gate.
+| Candidate / potential role | Stable incident and direct public geometry evidence | Ignition and timestamp evidence | Northern California Douglas-fir evidence | Explicit redistribution / immutable-artifact result |
+| --- | --- | --- | --- | --- |
+| **Carr Fire** — potential training | IRWIN `6315dd52-1b00-4daf-b57b-3b1e6e0453d1`; unique identifier `2018-CAWNP-001084`; [NIFC attribute query](https://services3.arcgis.com/T4QMspbfLg3qTGWY/arcgis/rest/services/Historic_Geomac_Perimeters_2018/FeatureServer/0/query?where=incidentname%3D%27CARR%27%26outFields=OBJECTID%2Cincidentname%2Cirwinid%2Cuniquefireidentifier%2Cperimeterdatetime%2Cgisacres%2Cstate%26returnGeometry=false%26orderByFields=perimeterdatetime%26f=pjson); [two post-ignition GeoJSON polygons, objects 869 and 848](https://services3.arcgis.com/T4QMspbfLg3qTGWY/arcgis/rest/services/Historic_Geomac_Perimeters_2018/FeatureServer/0/query?objectIds=869%2C848%26outFields=OBJECTID%2Cincidentname%2Cirwinid%2Cuniquefireidentifier%2Cperimeterdatetime%2Cgisacres%26returnGeometry=true%26f=geojson). | [CAL FIRE record](https://www.fire.ca.gov/incidents/2018/7/23/carr-fire) records start `2018-07-23 1:15 PM`, Shasta/Trinity Counties. Service records object 869 at `2018-07-24T10:20:00Z` and 848 at `2018-07-24T22:20:00Z` (UTC schema). Earlier objects predate CAL FIRE’s recorded start when interpreted as UTC, so they must not be used without source clarification. | Northern California is established by CAL FIRE’s Shasta/Trinity location, but no reviewed source ties the selected geometry/grid to Douglas-fir forest. | **Fails.** The NIFC item’s “informational purposes only” text is not a redistribution license; the public source is not confirmed as EGP catalog progression data. Do not capture/commit its response until NIFC supplies written terms for the exact data or a licensed EGP item. |
+| **Hirz Fire** — potential held-out | IRWIN `2e282fde-92e2-4829-8599-bcefaac96047`; unique identifier `2018-CASHF-001223`; [NIFC attribute query](https://services3.arcgis.com/T4QMspbfLg3qTGWY/arcgis/rest/services/Historic_Geomac_Perimeters_2018/FeatureServer/0/query?where=incidentname%3D%27HIRZ%27%26outFields=OBJECTID%2Cincidentname%2Cirwinid%2Cuniquefireidentifier%2Cperimeterdatetime%2Cgisacres%2Cstate%26returnGeometry=false%26orderByFields=perimeterdatetime%26f=pjson); [two GeoJSON polygons, objects 4178 and 4275](https://services3.arcgis.com/T4QMspbfLg3qTGWY/arcgis/rest/services/Historic_Geomac_Perimeters_2018/FeatureServer/0/query?objectIds=4178%2C4275%26outFields=OBJECTID%2Cincidentname%2Cirwinid%2Cuniquefireidentifier%2Cperimeterdatetime%2Cgisacres%26returnGeometry=true%26f=geojson). | [CAL FIRE record](https://www.fire.ca.gov/incidents/2018/8/9/hirz-fire) records start `2018-08-09 1:55 AM`, Shasta County, at the Shasta-Trinity National Forest. Service records objects 4178 and 4275 at `2018-08-09T13:30:00Z` and `2018-08-10T23:57:00Z`, respectively. | Northern California and the USFS Shasta-Trinity location are established, but no reviewed source demonstrates that the selected progression footprint/grid is Douglas-fir forest. | **Fails.** Same non-grant `licenseInfo`, mutable public service, and absent proof that this is an EGP progression item. It cannot legally be reduced and committed under the card as written. |
+
+## Required human-provided evidence before pinning
+
+1. An NIFC/EGP catalog item or download URL for each incident that is publicly accessible or an authorized export accompanied by permanent provenance; it must expressly identify the time-resolved progression data and its IRWIN ID.
+2. A dataset-specific license or written owner permission that authorizes repository redistribution of the raw/reduced progression geometries and required source inputs. “Primarily public domain,” public service access, and “informational purposes only” are insufficient.
+3. An authoritative vegetation source, or reviewed spatial overlay result with its own provenance/license, that shows the chosen compact common grid contains Northern California Douglas-fir forest for each incident.
+4. Once all three are supplied, capture the exact raw/reduced bytes, source/acquisition metadata, transformations, and SHA-256 hashes, then create the two role-separated manifests and baseline only from the committed artifacts.
+
+## Rejected alternatives
+
+- Did not treat GeoMAC/NIFC public feature-service access as a grant to redistribute its polygons.
+- Did not use final MTBS/NIFC perimeter data, web-map screenshots, or inferred vegetation as a substitute for timestamped EGP truth and explicit licensing.
+- Did not select Carr’s early polygons because the service’s UTC timestamps precede CAL FIRE’s recorded ignition time; this is an evidence-quality warning, not a datum to normalize away.
