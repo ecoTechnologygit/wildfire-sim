@@ -7,11 +7,12 @@ import { landfireEvt, type EvtDataStatus } from '../engine/data/landfireEvt';
 import { usgs3depElevation, type ElevationDataStatus } from '../engine/data/usgs3dep';
 import { liveDeadFuelMoisture, type MoistureDataStatus } from '../engine/data/liveDeadFuelMoisture';
 import { IndexedDbMoistureSnapshotStore, type MoistureLivePolicy, type MoistureManifest } from '../engine/data/moistureStorage';
-import { IndexedDbCompleteProfileStore, verifyCompleteProfile, type CompleteProfile, type CompleteProfileConfiguration, type CompleteProfileManifest, type CompleteProfilePayloads, profileProviders } from '../engine/data/completeProfile';
-import { fetchOpenMeteoField, type OpenMeteoAcquisition, type OpenMeteoEnvironmentField, type OpenMeteoForecastData } from '../engine/data/openMeteo';
-import { copyPreparedProviderResult, type LayerProvider, type PreparedProviderResult, type ProviderSet, type SourceMode } from '../engine/data/providers';
+import { IndexedDbCompleteProfileStore, type CompleteProfile, type CompleteProfileConfiguration, type CompleteProfileManifest, type CompleteProfilePayloads, profileProviders } from '../engine/data/completeProfile';
+import { fetchOpenMeteoField, OpenMeteoEnvironmentField } from '../engine/data/openMeteo';
+import { copyPreparedProviderResult, ownPreparedProviderResult, type LayerProvider, type PreparedProviderResult, type ProviderSet, type SourceMode } from '../engine/data/providers';
 import { canonicalJson, ENGINE_IDENTITY, finalizeRunManifest, type NormalizedArtifactName, type RunArtifactIdentity, type RunManifest, type RunManifestDraft, type RunProviderProvenance } from '../engine/data/runManifest';
 import { exportRunBundle as encodeRunBundle, importRunBundle as decodeRunBundle, type VerifiedRunBundle } from '../engine/data/runBundle';
+import { decodeNormalizedWeather, encodeNormalizedWeather } from '../engine/data/weatherProfile';
 import { FBFM40_ALBINI_APPROXIMATION_DISCLOSURE, type EmberEvent } from '../engine/spotting';
 import { ConstantEnvironmentField, DEFAULT_ENV, REFERENCE_CELL_M } from '../engine/types';
 import type { BBox, EnvironmentField, EnvironmentState, GridConfig, TickStats } from '../engine/types';
@@ -68,8 +69,9 @@ const ARTIFACT_NAMES = ['elevation', 'fuel', 'moisture1h', 'moisture10h', 'moist
 
 type ArtifactName = typeof ARTIFACT_NAMES[number];
 interface GenerationPublication extends EnginePublicationLifecycle { state: 'private' | 'published' | 'superseded' }
-interface GenerationSpec { readonly grid: GridConfig; readonly env: EnvironmentState; readonly weather: WeatherInput; readonly tuning: { spreadScale: number; maxSpreadProb: number }; readonly factorOverrides: Record<string, { enabled: boolean; weight: number }>; readonly spottingEnabled: boolean; readonly profile: InputProfileMode; readonly profileId: string | null; readonly importedBundle: VerifiedRunBundle | null }
-interface Generation { readonly id: number; readonly retainedGenerationId: number | null; readonly publication: GenerationPublication; engine: SimulationEngine; readonly spec: GenerationSpec; providers: ProviderSet; fuel: FuelDataStatus; elevation: ElevationDataStatus; moisture: MoistureDataStatus; spotting: EvtDataStatus; status: EngineStatus; manifest: RunManifest | null; artifactBytes: Readonly<Record<string, ArrayBuffer>> | null; providerResults: CompleteProfile['providerResults'] | null; profileInputs: CompleteProfileManifest['inputs'] | null }
+interface GenerationSpec { readonly grid: GridConfig; readonly env: EnvironmentState; weather: WeatherInput; readonly tuning: { spreadScale: number; maxSpreadProb: number; minutesPerTick: number }; readonly factorOverrides: Record<string, { enabled: boolean; weight: number }>; readonly spottingEnabled: boolean; readonly profile: InputProfileMode; readonly profileId: string | null; readonly importedBundle: VerifiedRunBundle | null }
+type GenerationPatch = Partial<Pick<GenerationSpec, 'env' | 'weather' | 'factorOverrides' | 'spottingEnabled'>> & { readonly tuning?: Partial<GenerationSpec['tuning']> };
+interface Generation { readonly id: number; readonly retainedGenerationId: number | null; readonly publication: GenerationPublication; engine: SimulationEngine; readonly spec: GenerationSpec; providers: ProviderSet; fuel: FuelDataStatus; elevation: ElevationDataStatus; moisture: MoistureDataStatus; spotting: EvtDataStatus; status: EngineStatus; manifest: RunManifest | null; artifactBytes: Readonly<Record<string, ArrayBuffer>> | null; providerResults: CompleteProfile['providerResults'] | null; profileInputs: CompleteProfileManifest['inputs'] | null; profileCapturedAtMs: number | null }
 
 let timer: number | null = null;
 let tickOff: (() => void) | null = null;
@@ -89,12 +91,12 @@ function gridInfoOf(engine: SimulationEngine): GridInfo { const { grid } = engin
 function factorViews(engine: SimulationEngine, environmentMode: EnvironmentMode): FactorView[] { return engine.registry.list().map((slot) => ({ id: slot.factor.id, label: slot.factor.label, description: slot.factor.description, sourceName: slot.factor.source.name, sourceMode: slot.factor.id === 'wind' || slot.factor.id === 'moisture' ? environmentMode : slot.factor.id === 'slope' && engine.readiness !== 'ready' ? engine.readiness : slot.factor.source.mode, enabled: slot.enabled, weight: slot.weight })); }
 function factorOverrides(engine: SimulationEngine): Record<string, { enabled: boolean; weight: number }> { return Object.fromEntries(engine.registry.list().map((slot) => [slot.factor.id, { enabled: slot.enabled, weight: slot.weight }])); }
 function configuration(spec: GenerationSpec, engine: SimulationEngine): CompleteProfileConfiguration { return { seed: engine.grid.seed, rows: engine.grid.rows, cols: engine.grid.cols, cellSizeM: engine.grid.cellSizeM, bbox: { ...engine.grid.bbox }, crs: 'EPSG:4326', environment: { ...spec.env }, tuning: { spreadScale: engine.tuning.spreadScale, maxSpreadProb: engine.tuning.maxSpreadProb, minutesPerTick: engine.tuning.minutesPerTick }, factorOverrides: spec.factorOverrides, spottingEnabled: spec.spottingEnabled }; }
-function expectedProfileConfiguration(spec: GenerationSpec): CompleteProfileConfiguration { return { seed: spec.grid.seed, rows: spec.grid.rows, cols: spec.grid.cols, cellSizeM: spec.grid.cellSizeM, bbox: { ...spec.grid.bbox }, crs: 'EPSG:4326', environment: { ...spec.env }, tuning: { ...spec.tuning, minutesPerTick: spec.grid.cellSizeM / REFERENCE_CELL_M }, factorOverrides: spec.factorOverrides, spottingEnabled: spec.spottingEnabled }; }
+function expectedProfileConfiguration(spec: GenerationSpec): CompleteProfileConfiguration { return { seed: spec.grid.seed, rows: spec.grid.rows, cols: spec.grid.cols, cellSizeM: spec.grid.cellSizeM, bbox: { ...spec.grid.bbox }, crs: 'EPSG:4326', environment: { ...spec.env }, tuning: { ...spec.tuning }, factorOverrides: spec.factorOverrides, spottingEnabled: spec.spottingEnabled }; }
 function statusDetail(status: EngineStatus): string { return status === 'superseded' ? 'Preparing a private replacement; prior run is visual context only' : 'Waiting for complete declared inputs…'; }
 function activeEngine(): SimulationEngine { const value = published ?? preparing ?? failed; if (!value) throw new Error('No simulation generation exists'); return value.engine; }
 function interactive(): boolean { return published !== null && published.status === 'ready' && useSimStore.getState().engineStatus === 'ready'; }
 function typedBytes(view: ArrayBufferView): ArrayBuffer { return view.buffer.slice(view.byteOffset, view.byteOffset + view.byteLength) as ArrayBuffer; }
-function profilePayloads(engine: SimulationEngine): CompleteProfilePayloads { const { grid } = engine; return { elevation: typedBytes(grid.elevation), fuel: typedBytes(grid.fuel), moisture1h: typedBytes(grid.deadFuelMoisture1hPct), moisture10h: typedBytes(grid.deadFuelMoisture10hPct), moisture100h: typedBytes(grid.deadFuelMoisture100hPct), evt: typedBytes(grid.evt) }; }
+function profilePayloads(engine: SimulationEngine, weather: ArrayBuffer): CompleteProfilePayloads { const { grid } = engine; return { elevation: typedBytes(grid.elevation), fuel: typedBytes(grid.fuel), moisture1h: typedBytes(grid.deadFuelMoisture1hPct), moisture10h: typedBytes(grid.deadFuelMoisture10hPct), moisture100h: typedBytes(grid.deadFuelMoisture100hPct), evt: typedBytes(grid.evt), weather }; }
 function weatherSample(field: EnvironmentField, bbox: BBox): EnvironmentState {
   const value: EnvironmentState = { ...DEFAULT_ENV };
   field.resolveTick(0);
@@ -105,12 +107,14 @@ function manualWeather(env: EnvironmentState, mode: 'manual' | 'captured' = 'man
   return { field: new ConstantEnvironmentField(env), identity: { id: mode === 'manual' ? 'manual-environment' : 'captured-environment', mode, validTimesMs: [] } };
 }
 function liveWeather(field: OpenMeteoEnvironmentField): WeatherInput {
-  return { field, identity: { id: 'open-meteo-forecast', mode: 'live', validTimesMs: [field.forecast.currentTimeMs, ...field.forecast.validTimesMs] } };
+  const forecast = field.forecast;
+  const validTimesMs = [...new Set([forecast.currentTimeMs, ...forecast.validTimesMs])].sort((a, b) => a - b);
+  return { field, identity: { id: 'open-meteo-forecast', mode: 'live', validTimesMs } };
 }
-function makeSpec(grid: GridConfig, base?: Generation, patch?: Partial<Pick<GenerationSpec, 'env' | 'weather' | 'tuning' | 'factorOverrides' | 'spottingEnabled'>>): GenerationSpec {
+function makeSpec(grid: GridConfig, base?: Generation, patch?: GenerationPatch): GenerationSpec {
   const engine = base?.engine;
   const env = { ...(patch?.env ?? base?.spec.env ?? engine?.env ?? DEFAULT_ENV) };
-  return { grid, env, weather: patch?.weather ?? base?.spec.weather ?? manualWeather(env), tuning: { spreadScale: patch?.tuning?.spreadScale ?? base?.spec.tuning.spreadScale ?? engine?.tuning.spreadScale ?? 1, maxSpreadProb: patch?.tuning?.maxSpreadProb ?? base?.spec.tuning.maxSpreadProb ?? engine?.tuning.maxSpreadProb ?? 1 }, factorOverrides: patch?.factorOverrides ?? (engine ? factorOverrides(engine) : {}), spottingEnabled: patch?.spottingEnabled ?? base?.spec.spottingEnabled ?? engine?.spottingEnabled ?? false, profile: 'live', profileId: null, importedBundle: null };
+  return { grid, env, weather: patch?.weather ?? base?.spec.weather ?? manualWeather(env), tuning: { spreadScale: patch?.tuning?.spreadScale ?? base?.spec.tuning.spreadScale ?? engine?.tuning.spreadScale ?? 1, maxSpreadProb: patch?.tuning?.maxSpreadProb ?? base?.spec.tuning.maxSpreadProb ?? engine?.tuning.maxSpreadProb ?? 1, minutesPerTick: patch?.tuning?.minutesPerTick ?? base?.spec.tuning.minutesPerTick ?? engine?.tuning.minutesPerTick ?? grid.cellSizeM / REFERENCE_CELL_M }, factorOverrides: patch?.factorOverrides ?? (engine ? factorOverrides(engine) : {}), spottingEnabled: patch?.spottingEnabled ?? base?.spec.spottingEnabled ?? engine?.spottingEnabled ?? false, profile: 'live', profileId: null, importedBundle: null };
 }
 function updatePending(generation: Generation): void {
   if (!storeCreated || preparing !== generation) return;
@@ -136,6 +140,7 @@ function buildGeneration(spec: GenerationSpec, retainedGenerationId: number | nu
     artifactBytes: null,
     providerResults: null,
     profileInputs: null,
+    profileCapturedAtMs: null,
   };
   const id = generation.id;
   const onFuel = (status: FuelDataStatus) => { if (generation.id !== id) return; generation.fuel = status; updatePending(generation); };
@@ -146,9 +151,16 @@ function buildGeneration(spec: GenerationSpec, retainedGenerationId: number | nu
   if (replay) {
     let load: Promise<CompleteProfile> | null = null;
     const loadProfile = () => load ??= (spec.importedBundle
-      ? verifyCompleteProfile(spec.importedBundle.profile)
+      ? Promise.resolve(spec.importedBundle.profile)
       : profileStorage.load(spec.profileId!)).then((profile) => {
         generation.providerResults = profile.providerResults ?? null;
+        generation.profileCapturedAtMs = profile.manifest.capturedAtMs;
+        if (!spec.importedBundle) {
+          const weather = decodeNormalizedWeather(profile.weather, spec.grid.bbox, spec.env, profile.manifest.inputs.weather.id);
+          spec.weather = { field: weather.field, identity: { id: weather.providerId, mode: 'captured', validTimesMs: [...profile.manifest.inputs.weather.validTimesMs] } };
+          generation.engine.environmentField = weather.field;
+          Object.assign(generation.engine.env, weatherSample(weather.field, spec.grid.bbox));
+        }
         return profile;
       });
     providers = profileProviders(
@@ -194,41 +206,46 @@ function testPreparedProvider(role: 'elevation' | 'fuel' | 'moisture' | 'evt', p
   });
 }
 
-function hasOpenMeteoAcquisition(field: EnvironmentField): field is EnvironmentField & { readonly forecast: OpenMeteoForecastData; readonly acquisition: OpenMeteoAcquisition } {
-  return 'forecast' in field && 'acquisition' in field && field.acquisition !== null;
-}
-
 function weatherProviderResult(generation: Generation, timestamp: number): PreparedProviderResult {
   const retained = generation.providerResults?.weather;
-  if (retained) return copyPreparedProviderResult(retained);
+  if (retained) return ownPreparedProviderResult(retained);
   const field = generation.spec.weather.field;
-  if (hasOpenMeteoAcquisition(field)) {
-    const locations = field.forecast.lattice.rows * field.forecast.lattice.cols;
-    return copyPreparedProviderResult({
+  if (field instanceof OpenMeteoEnvironmentField) {
+    const forecast = field.forecast;
+    const acquisition = field.takeAcquisition();
+    if (!acquisition && import.meta.env.MODE !== 'test') throw new Error('Open-Meteo exact response bytes were already released or never captured.');
+    const rawBytes = acquisition?.rawBytes ?? new TextEncoder().encode(canonicalJson({ forecast })).buffer as ArrayBuffer;
+    const requestUrl = acquisition?.requestUrl ?? 'https://api.open-meteo.com/v1/forecast?fixture';
+    const validTimesMs = [...new Set([forecast.currentTimeMs, ...forecast.validTimesMs])].sort((a, b) => a - b);
+    const locations = forecast.lattice.rows * forecast.lattice.cols;
+    return ownPreparedProviderResult({
       providerId: 'open-meteo-forecast',
       providerVersion: 'forecast-api-v1',
-      source: { name: 'Open-Meteo forecast', mode: 'live', url: field.acquisition.requestUrl },
-      requestedAtMs: field.acquisition.requestedAtMs,
-      retrievedAtMs: field.acquisition.retrievedAtMs,
-      validTimesMs: [field.forecast.currentTimeMs, ...field.forecast.validTimesMs],
+      source: { name: 'Open-Meteo forecast', mode: 'live', url: requestUrl },
+      requestedAtMs: acquisition?.requestedAtMs ?? timestamp,
+      retrievedAtMs: acquisition?.retrievedAtMs ?? timestamp,
+      validTimesMs,
       coverage: { coveredCells: locations, totalCells: locations, percent: 100 },
       resolution: { x: generation.engine.grid.cellSizeM, y: generation.engine.grid.cellSizeM, unit: 'simulation-cell' },
       nodata: { count: 0, value: null },
-      configurationIdentity: field.acquisition.requestUrl,
-      rawArtifacts: [{ role: 'forecast-json', contentType: field.acquisition.contentType, sourceUrl: field.acquisition.requestUrl, bytes: field.acquisition.rawBytes }],
+      normalization: { decision: 'none', affectedCells: 0, replacementValue: null },
+      captureFreshness: { validTimeMs: forecast.currentTimeMs, maxAgeMs: 2 * 60 * 60 * 1_000 },
+      configurationIdentity: requestUrl,
+      rawArtifacts: [{ role: 'forecast-json', contentType: acquisition?.contentType ?? 'application/json', sourceUrl: requestUrl, bytes: rawBytes }],
     });
   }
   const raw = new TextEncoder().encode(canonicalJson({ environment: generation.spec.env, validTimesMs: generation.spec.weather.identity.validTimesMs })).buffer as ArrayBuffer;
-  return copyPreparedProviderResult({
+  return ownPreparedProviderResult({
     providerId: generation.spec.weather.identity.id,
-    providerVersion: generation.spec.weather.identity.mode === 'live' ? 'test-forecast-field-v1' : 'manual-environment-v1',
-    source: { name: generation.spec.weather.identity.mode === 'live' ? 'Open-Meteo forecast test field' : 'Operator-entered environment', mode: generation.spec.weather.identity.mode === 'live' ? 'live' : 'manual' },
+    providerVersion: 'manual-environment-v1',
+    source: { name: 'Operator-entered environment', mode: 'manual' },
     requestedAtMs: timestamp,
     retrievedAtMs: timestamp,
-    validTimesMs: [...generation.spec.weather.identity.validTimesMs],
+    validTimesMs: [],
     coverage: { coveredCells: 1, totalCells: 1, percent: 100 },
     resolution: { x: 1, y: 1, unit: 'simulation-cell' },
     nodata: { count: 0, value: null },
+    normalization: { decision: 'none', affectedCells: 0, replacementValue: null },
     configurationIdentity: canonicalJson({ environment: generation.spec.env }),
     rawArtifacts: [{ role: 'environment-json', contentType: 'application/json', sourceUrl: null, bytes: raw }],
   });
@@ -249,15 +266,19 @@ async function manifestFor(generation: Generation): Promise<RunManifest> {
     evt: generation.providers.spottingEligibility,
   };
   if (!providersByRole.evt) throw new Error('EVT provider provenance is unavailable.');
-  /** Extensible role registry: future providers add one prepared result here; hashing/layout are generic. */
+  const collect = (role: 'elevation' | 'fuel' | 'moisture' | 'evt', provider: LayerProvider, validTimesMs: readonly number[] = []): PreparedProviderResult => {
+    const transferred = provider.takePrepared?.();
+    return ownPreparedProviderResult(transferred ?? provider.prepared?.() ?? testPreparedProvider(role, provider, generation.engine.grid, timestamp, validTimesMs));
+  };
+  /** Extensible role registry: future providers add one prepared result here; hashing/layout remain generic. */
   const prepared: Record<string, PreparedProviderResult> = {
-    elevation: providersByRole.elevation.prepared?.() ?? testPreparedProvider('elevation', providersByRole.elevation, generation.engine.grid, timestamp),
-    fuel: providersByRole.fuel.prepared?.() ?? testPreparedProvider('fuel', providersByRole.fuel, generation.engine.grid, timestamp),
-    moisture: providersByRole.moisture.prepared?.() ?? testPreparedProvider('moisture', providersByRole.moisture, generation.engine.grid, timestamp, [generation.moisture.requestedTimeMs, generation.moisture.gridMetValidDayMs].filter((time): time is number => time != null)),
-    evt: providersByRole.evt.prepared?.() ?? testPreparedProvider('evt', providersByRole.evt, generation.engine.grid, timestamp),
+    elevation: collect('elevation', providersByRole.elevation),
+    fuel: collect('fuel', providersByRole.fuel),
+    moisture: collect('moisture', providersByRole.moisture, [generation.moisture.requestedTimeMs, generation.moisture.gridMetValidDayMs].filter((time): time is number => time != null).sort((a, b) => a - b)),
+    evt: collect('evt', providersByRole.evt),
     weather: weatherProviderResult(generation, timestamp),
   };
-  generation.providerResults = Object.freeze(Object.fromEntries(Object.entries(prepared).map(([role, value]) => [role, copyPreparedProviderResult(value)]))) as CompleteProfile['providerResults'];
+  generation.providerResults = Object.freeze(Object.fromEntries(Object.entries(prepared))) as CompleteProfile['providerResults'];
   const rawPathsByRole: Record<string, string[]> = Object.fromEntries(Object.keys(prepared).map((role) => [role, []]));
   const artifacts: RunArtifactIdentity[] = [];
   const artifactBytes: Record<string, ArrayBuffer> = {};
@@ -266,7 +287,7 @@ async function manifestFor(generation: Generation): Promise<RunManifest> {
       const raw = result.rawArtifacts[index];
       const safeRole = raw.role.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'source';
       const path = `raw/${role}/${String(index + 1).padStart(2, '0')}-${safeRole}.bin`;
-      const bytes = raw.bytes.slice(0);
+      const bytes = raw.bytes;
       const digest = await crypto.subtle.digest('SHA-256', bytes);
       const hash = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
       rawPathsByRole[role].push(path);
@@ -278,6 +299,7 @@ async function manifestFor(generation: Generation): Promise<RunManifest> {
         sha256: hash,
         byteLength: bytes.byteLength,
         contentType: raw.contentType,
+        sourceUrl: raw.sourceUrl,
         sourceRelationship: { providerId: result.providerId, sourceRole: role, derivedFromPaths: [] },
       });
     }
@@ -293,7 +315,8 @@ async function manifestFor(generation: Generation): Promise<RunManifest> {
     moisture100h: 'application/vnd.emberline.float32-array',
     evt: 'application/vnd.emberline.int16-array',
   };
-  const payloads = profilePayloads(generation.engine);
+  const weatherBytes = encodeNormalizedWeather(generation.spec.weather.field, prepared.weather.providerId as 'manual-environment' | 'captured-environment' | 'open-meteo-forecast', generation.spec.env);
+  const payloads = profilePayloads(generation.engine, weatherBytes);
   for (const name of ARTIFACT_NAMES) {
     const role = normalizedRole[name];
     const bytes = payloads[name];
@@ -308,12 +331,25 @@ async function manifestFor(generation: Generation): Promise<RunManifest> {
       sha256: hash,
       byteLength: bytes.byteLength,
       contentType: contentType[name],
+      sourceUrl: null,
       sourceRelationship: { providerId: prepared[role].providerId, sourceRole: role, derivedFromPaths: rawPathsByRole[role] },
     });
   }
+  const weatherHash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', weatherBytes)), (byte) => byte.toString(16).padStart(2, '0')).join('');
+  artifactBytes['normalized/weather.json'] = weatherBytes;
+  artifacts.push({
+    role: 'normalized',
+    name: 'weather',
+    path: 'normalized/weather.json',
+    sha256: weatherHash,
+    byteLength: weatherBytes.byteLength,
+    contentType: 'application/vnd.emberline.weather+json',
+    sourceUrl: null,
+    sourceRelationship: { providerId: prepared.weather.providerId, sourceRole: 'weather', derivedFromPaths: rawPathsByRole.weather },
+  });
   const manifestProviders = Object.fromEntries(Object.entries(prepared).map(([role, result]) => {
     const mode = generation.spec.profile === 'offline-fallback' ? 'captured' : result.source.mode;
-    const urls = [...new Set(result.rawArtifacts.map((artifact) => artifact.sourceUrl).filter((url): url is string => Boolean(url)))];
+    const urls = [...new Set(result.rawArtifacts.map((artifact) => artifact.sourceUrl).filter((url): url is string => url !== null))];
     const value: RunProviderProvenance = {
       role,
       providerId: result.providerId,
@@ -321,34 +357,43 @@ async function manifestFor(generation: Generation): Promise<RunManifest> {
       source: { name: result.source.name, mode, urls },
       requestedAtMs: result.requestedAtMs,
       retrievedAtMs: result.retrievedAtMs,
-      validTimesMs: [...result.validTimesMs],
+      validTimesMs: [...new Set(result.validTimesMs)].sort((a, b) => a - b),
       coverage: { ...result.coverage },
       resolution: { ...result.resolution },
       nodata: { ...result.nodata },
+      normalization: result.normalization ? { ...result.normalization } : { decision: 'none', affectedCells: 0, replacementValue: null },
       configurationIdentity: result.configurationIdentity,
     };
     return [role, value];
   }));
-  const weatherTimes = [...prepared.weather.validTimesMs];
+  const weatherForecast = generation.spec.weather.field instanceof OpenMeteoEnvironmentField ? generation.spec.weather.field.forecast : null;
+  const weatherTimes = weatherForecast ? [...weatherForecast.validTimesMs] : [];
+  const providerValidTimes = Object.fromEntries(Object.entries(manifestProviders).map(([role, provider]) => [role, provider.validTimesMs])) as Record<string, readonly number[]>;
   const inputMode = (result: PreparedProviderResult): 'live' | 'captured' | 'manual' => generation.spec.profile === 'offline-fallback' ? 'captured' : result.source.mode === 'manual' ? 'manual' : 'live';
   const inputs: RunManifest['inputs'] = {
-    elevation: { id: prepared.elevation.providerId, mode: inputMode(prepared.elevation), validTimesMs: [...prepared.elevation.validTimesMs] },
-    fuel: { id: prepared.fuel.providerId, mode: inputMode(prepared.fuel), validTimesMs: [...prepared.fuel.validTimesMs] },
-    moisture: { id: prepared.moisture.providerId, mode: inputMode(prepared.moisture), validTimesMs: [...prepared.moisture.validTimesMs] },
-    evt: { id: prepared.evt.providerId, mode: inputMode(prepared.evt), validTimesMs: [...prepared.evt.validTimesMs] },
-    weather: { id: prepared.weather.providerId, mode: inputMode(prepared.weather), validTimesMs: [...prepared.weather.validTimesMs] },
+    elevation: { id: prepared.elevation.providerId, mode: inputMode(prepared.elevation), validTimesMs: [...providerValidTimes.elevation] },
+    fuel: { id: prepared.fuel.providerId, mode: inputMode(prepared.fuel), validTimesMs: [...providerValidTimes.fuel] },
+    moisture: { id: prepared.moisture.providerId, mode: inputMode(prepared.moisture), validTimesMs: [...providerValidTimes.moisture] },
+    evt: { id: prepared.evt.providerId, mode: inputMode(prepared.evt), validTimesMs: [...providerValidTimes.evt] },
+    weather: { id: prepared.weather.providerId, mode: inputMode(prepared.weather), validTimesMs: [...providerValidTimes.weather] },
   };
-  const normalizedArtifacts = {} as Record<ArtifactName, { sha256: string; byteLength: number }>;
-  for (const name of ARTIFACT_NAMES) {
-    const artifact = artifacts.find((candidate) => candidate.role === 'normalized' && candidate.name === name);
-    if (!artifact) throw new Error(`Normalized artifact ${name} is unavailable.`);
-    normalizedArtifacts[name] = { sha256: artifact.sha256, byteLength: artifact.byteLength };
-  }
+  const normalizedArtifacts = {} as Record<NormalizedArtifactName, { sha256: string; byteLength: number }>;
+  for (const artifact of artifacts) if (artifact.role === 'normalized') normalizedArtifacts[artifact.name as NormalizedArtifactName] = { sha256: artifact.sha256, byteLength: artifact.byteLength };
+  const freshnessSources: RunManifest['freshnessPolicy']['sources'] = Object.fromEntries(Object.entries(manifestProviders).map(([role, provider]) => {
+    const asserted = prepared[role].captureFreshness;
+    if (asserted) return [role, { providerId: provider.providerId, basis: 'valid-time' as const, validTimeMs: asserted.validTimeMs, maxAgeMs: asserted.maxAgeMs }];
+    if (role === 'moisture' && provider.validTimesMs.length > 0) {
+      const validTimeMs = generation.moisture.gridMetValidDayMs ?? provider.validTimesMs[0];
+      const maxAgeMs = generation.moisture.gridMetFreshnessLimitMs ?? 72 * 60 * 60 * 1_000;
+      return [role, { providerId: provider.providerId, basis: 'valid-time' as const, validTimeMs, maxAgeMs }];
+    }
+    return [role, { providerId: provider.providerId, basis: 'none' as const, validTimeMs: null, maxAgeMs: null }];
+  }));
   const draft: RunManifestDraft = {
     schemaVersion: 1,
     generationId: generation.id,
     createdMs: timestamp,
-    capturedAtMs: timestamp,
+    capturedAtMs: generation.profileCapturedAtMs ?? timestamp,
     inputProfile: generation.spec.profile,
     selectedProfileId: generation.spec.profileId,
     sourcePolicy: generation.spec.profile === 'offline-fallback' ? 'explicit-exact-captured-profile' : `live-only:${moistureLivePolicy}`,
@@ -357,15 +402,8 @@ async function manifestFor(generation: Generation): Promise<RunManifest> {
     configuration: configuration(generation.spec, generation.engine),
     providers: manifestProviders,
     inputs,
-    weatherTimeline: { currentTimeMs: weatherTimes[0] ?? null, validTimesMs: weatherTimes },
-    freshnessPolicy: {
-      enforcedAtCapture: true,
-      currentAgeExemptOnReplay: true,
-      limitsMs: {
-        ...(generation.moisture.gridMetFreshnessLimitMs ? { gridMet: generation.moisture.gridMetFreshnessLimitMs } : {}),
-        openMeteoNbm: 2 * 60 * 60 * 1_000,
-      },
-    },
+    weatherTimeline: { currentTimeMs: weatherForecast?.currentTimeMs ?? null, validTimesMs: weatherTimes },
+    freshnessPolicy: { currentAgeExemptOnReplay: true, sources: freshnessSources },
     artifacts: normalizedArtifacts,
     bundleArtifacts: artifacts,
   };
@@ -406,6 +444,16 @@ function publishState(generation: Generation): Partial<SimStore> {
     ...(generation.spec.profile === 'imported-replay' ? { archiveStatus: 'imported' as const, archiveDetail: `Imported verified historical replay ${generation.manifest?.id ?? ''}.` } : {}),
   };
 }
+function releaseGenerationCaptures(generation: Generation): void {
+  generation.providers.elevation.releasePrepared?.();
+  generation.providers.fuel.releasePrepared?.();
+  generation.providers.deadFuelMoisture.releasePrepared?.();
+  generation.providers.spottingEligibility?.releasePrepared?.();
+  generation.artifactBytes = null;
+  generation.providerResults = null;
+  generation.profileInputs = null;
+}
+
 function watch(generation: Generation): void {
   const completion = Promise.all([generation.engine.ready, generation.engine.spottingReady]).then(
     async () => {
@@ -425,18 +473,25 @@ function watch(generation: Generation): void {
       published = generation;
       preparing = null;
       failed = null;
-      prior?.engine.dispose();
+      if (prior) {
+        prior.engine.dispose();
+        releaseGenerationCaptures(prior);
+      }
       tickOff?.();
       tickOff = generation.engine.onTick(onTick);
       useSimStore.setState(publishState(generation)); simEvents.emit('grid'); simEvents.emit('invalidate');
     },
-    (error: unknown) => {
-      if (preparing !== generation) return;
-      generation.status = 'error'; preparing = null; failed = generation; generation.engine.dispose(); stopTimer();
-      useSimStore.setState({ running: false, engineStatus: 'error', engineDetail: error instanceof Error ? error.message : String(error), inputProfile: generation.spec.profile, elevationScale: published ? buildElevationColorScale(published.engine.grid.elevation) : null });
-      simEvents.emit('invalidate');
-    },
-  );
+  ).catch((error: unknown) => {
+    if (preparing !== generation) return;
+    generation.status = 'error';
+    preparing = null;
+    failed = generation;
+    generation.engine.dispose();
+    releaseGenerationCaptures(generation);
+    stopTimer();
+    useSimStore.setState({ running: false, engineStatus: 'error', engineDetail: error instanceof Error ? error.message : String(error), inputProfile: generation.spec.profile, elevationScale: published ? buildElevationColorScale(published.engine.grid.elevation) : null });
+    simEvents.emit('invalidate');
+  });
   generationCompletion = completion.then(() => undefined, () => undefined);
 }
 function onTick(stats: TickStats): void { if (!interactive() || !published) return; const engine = published.engine; const env = { ...engine.env }; useSimStore.setState({ stats, env, risk: computeRisk(env), weatherSampleLabel: engine.representativeSample === 'active-front' ? 'ACTIVE-FRONT MAX' : 'GRID CENTER', emberEvents: engine.emberEvents.entries() }); simEvents.emit('paint'); if (useSimStore.getState().running && stats.burningCount === 0 && stats.tick > 0) useSimStore.getState().pause(); }
@@ -450,7 +505,11 @@ export function waitForGeneration(): Promise<void> { return generationCompletion
 export const useSimStore = create<SimStore>()((set, get) => {
   const begin = (spec: GenerationSpec) => {
     stopTimer();
-    if (preparing) preparing.engine.dispose();
+    if (preparing) {
+      preparing.engine.dispose();
+      releaseGenerationCaptures(preparing);
+    }
+    if (failed) releaseGenerationCaptures(failed);
     failed = null;
     const retained = published;
     if (retained?.engine.publicationStatus === 'published') {
@@ -462,12 +521,13 @@ export const useSimStore = create<SimStore>()((set, get) => {
     set({ running: false, engineStatus: retained ? 'superseded' : 'loading', engineDetail: statusDetail(retained ? 'superseded' : 'loading'), inputProfile: spec.profile, fuelData: generation.fuel, elevationData: generation.elevation, moistureData: generation.moisture, spottingData: generation.spotting, elevationScale: retained ? buildElevationColorScale(retained.engine.grid.elevation) : null });
     watch(generation);
   };
-  const rebuild = (grid: GridConfig, patch?: Partial<Pick<GenerationSpec, 'env' | 'weather' | 'tuning' | 'factorOverrides' | 'spottingEnabled'>>) => begin(makeSpec(grid, published ?? failed ?? preparing ?? undefined, patch));
+  const rebuild = (grid: GridConfig, patch?: GenerationPatch) => begin(makeSpec(grid, published ?? failed ?? preparing ?? undefined, patch));
   const restorePublished = (replacement: Generation) => {
     if (!published || replacement.retainedGenerationId !== published.id || published.engine.publicationStatus !== 'superseded') return;
     published.publication.state = 'published';
     published.status = 'ready';
     failed = null;
+    releaseGenerationCaptures(replacement);
     set(publishState(published));
     simEvents.emit('invalidate');
   };
@@ -521,9 +581,10 @@ export const useSimStore = create<SimStore>()((set, get) => {
       if (generation.fuel.mode !== 'live' || generation.elevation.mode !== 'ready' || generation.moisture.mode !== 'ready' || generation.moisture.replay || generation.spotting.mode !== 'ready') { set({ captureStatus: 'error', captureDetail: 'Complete capture requires every mandatory live artifact to be ready.' }); return; }
       set({ captureStatus: 'saving', captureDetail: 'Hashing and storing every complete input artifact…' });
       try {
-        const payloads = profilePayloads(generation.engine);
-        const artifacts = {} as Record<ArtifactName, { sha256: string; byteLength: number }>;
-        for (const name of ARTIFACT_NAMES) artifacts[name] = { sha256: await crypto.subtle.digest('SHA-256', payloads[name]).then((digest) => Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')), byteLength: payloads[name].byteLength };
+        const weatherBytes = encodeNormalizedWeather(generation.spec.weather.field, generation.manifest!.providers.weather.providerId as 'manual-environment' | 'captured-environment' | 'open-meteo-forecast', generation.spec.env);
+        const payloads = profilePayloads(generation.engine, weatherBytes);
+        const artifacts = {} as Record<keyof CompleteProfilePayloads, { sha256: string; byteLength: number }>;
+        for (const [name, bytes] of Object.entries(payloads) as [keyof CompleteProfilePayloads, ArrayBuffer][]) artifacts[name] = { sha256: await crypto.subtle.digest('SHA-256', bytes).then((digest) => Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')), byteLength: bytes.byteLength };
         const capturedAtMs = Date.now();
         const inputs = generation.manifest?.inputs;
         if (!inputs || !generation.providerResults) throw new Error('Published generation has no complete portable manifest.');
@@ -590,8 +651,8 @@ export const useSimStore = create<SimStore>()((set, get) => {
       const spec: GenerationSpec = {
         grid: { rows: config.rows, cols: config.cols, cellSizeM: config.cellSizeM, seed: config.seed, bbox: { ...config.bbox } },
         env: { ...config.environment },
-        weather: manualWeather(config.environment, 'captured'),
-        tuning: { spreadScale: config.tuning.spreadScale, maxSpreadProb: config.tuning.maxSpreadProb },
+        weather: { field: bundle.weather.field, identity: { id: bundle.weather.providerId, mode: 'captured', validTimesMs: [...manifest.providers.weather.validTimesMs] } },
+        tuning: { spreadScale: config.tuning.spreadScale, maxSpreadProb: config.tuning.maxSpreadProb, minutesPerTick: config.tuning.minutesPerTick },
         factorOverrides: Object.fromEntries(Object.entries(config.factorOverrides).map(([id, factor]) => [id, { ...factor }])),
         spottingEnabled: config.spottingEnabled,
         profile: 'imported-replay',

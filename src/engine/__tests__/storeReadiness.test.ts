@@ -59,7 +59,7 @@ describe('atomic private-to-published input generations', () => {
     await waitForGeneration();
 
     const replacement = getEngine();
-    expect(useSimStore.getState().engineStatus).toBe('ready');
+    expect(useSimStore.getState().engineStatus, useSimStore.getState().engineDetail).toBe('ready');
     expect(replacement).not.toBe(prior);
     expect(replacement.grid.elevation[0]).toBe(600);
     expect(replacement.runnable).toBe(true);

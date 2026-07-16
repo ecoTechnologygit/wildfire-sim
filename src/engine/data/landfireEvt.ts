@@ -200,7 +200,16 @@ export function landfireEvt(onStatus?: (status: EvtDataStatus) => void): LayerPr
         if (activeRequest === request) activeRequest = null;
       }
     },
-    dispose: abortActiveRequest,
+    dispose() {
+      abortActiveRequest();
+      completed = null;
+    },
     prepared: () => completed ? copyPreparedProviderResult(completed) : null,
+    takePrepared: () => {
+      const result = completed;
+      completed = null;
+      return result;
+    },
+    releasePrepared: () => { completed = null; },
   };
 }

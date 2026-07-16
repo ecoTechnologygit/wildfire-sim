@@ -139,12 +139,16 @@ describe('Open-Meteo lattice and request', () => {
   it('uses a single fetch and aborts a stalled request at the timeout', async () => {
     const lattice = createWeatherLattice(BBOX);
     const payload = completeResponse(lattice);
-    const successfulFetch = vi.fn(async () => ({
-      ok: true,
-      status: 200,
-      json: async () => payload,
-    }) as Response);
-    await fetchOpenMeteoField(BBOX, { fetchImpl: successfulFetch as typeof fetch, timeoutMs: 100 });
+    const exactText = ` ${JSON.stringify(payload)}
+`;
+    const successfulFetch = vi.fn(async () => new Response(exactText, { status: 200, headers: { 'content-type': 'application/json' } }));
+    const field = await fetchOpenMeteoField(BBOX, { fetchImpl: successfulFetch as typeof fetch, timeoutMs: 100 });
+    const inspection = field.acquisition!;
+    new Uint8Array(inspection.rawBytes)[0] ^= 0xff;
+    expect(new TextDecoder().decode(field.acquisition!.rawBytes)).toBe(exactText);
+    const transferred = field.takeAcquisition()!;
+    expect(new TextDecoder().decode(transferred.rawBytes)).toBe(exactText);
+    expect(field.acquisition).toBeNull();
     expect(successfulFetch).toHaveBeenCalledTimes(1);
 
     const stalledFetch = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
@@ -234,7 +238,7 @@ describe('Open-Meteo validation', () => {
     };
     field.sampleInto((BBOX.south + BBOX.north) / 2, (BBOX.west + BBOX.east) / 2, sample);
 
-    expect(field.forecast.lattice).toBe(lattice);
+    expect(field.forecast.lattice).toStrictEqual(lattice);
     expect(parsed.windSpeedMps[0]).toBe(4);
     expect(parsed.windSpeedMps[168]).toBe(5);
     expect(Object.values(sample).every(Number.isFinite)).toBe(true);

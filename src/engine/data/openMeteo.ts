@@ -282,12 +282,31 @@ export function circularLerpDegrees(from: number, to: number, amount: number): n
 /** Lazy forecast field: O(coarse locations) temporal work, O(1) per source sample. */
 export class OpenMeteoEnvironmentField implements EnvironmentField {
   readonly mode = 'live' as const;
+  private readonly ownedForecast: OpenMeteoForecastData;
+  private ownedAcquisition: OpenMeteoAcquisition | null;
   private readonly resolvedWindSpeed: Float32Array;
   private readonly resolvedWindDirection: Float32Array;
   private readonly resolvedHumidity: Float32Array;
   private readonly resolvedTemperature: Float32Array;
 
-  constructor(readonly forecast: OpenMeteoForecastData, readonly acquisition: OpenMeteoAcquisition | null = null) {
+  constructor(forecast: OpenMeteoForecastData, acquisition: OpenMeteoAcquisition | null = null) {
+    this.ownedForecast = {
+      lattice: {
+        bbox: { ...forecast.lattice.bbox },
+        rows: forecast.lattice.rows,
+        cols: forecast.lattice.cols,
+        latitudes: forecast.lattice.latitudes.slice(),
+        longitudes: forecast.lattice.longitudes.slice(),
+      },
+      hours: forecast.hours,
+      validTimesMs: Object.freeze([...forecast.validTimesMs]),
+      currentTimeMs: forecast.currentTimeMs,
+      windSpeedMps: forecast.windSpeedMps.slice(),
+      windFromDeg: forecast.windFromDeg.slice(),
+      relHumidityPct: forecast.relHumidityPct.slice(),
+      airTempC: forecast.airTempC.slice(),
+    };
+    this.ownedAcquisition = acquisition ? Object.freeze({ ...acquisition, rawBytes: acquisition.rawBytes.slice(0) }) : null;
     const count = forecast.lattice.rows * forecast.lattice.cols;
     this.resolvedWindSpeed = new Float32Array(count);
     this.resolvedWindDirection = new Float32Array(count);
@@ -296,33 +315,59 @@ export class OpenMeteoEnvironmentField implements EnvironmentField {
     this.resolveTick(0);
   }
 
+  /** Defensive inspection snapshot; callers cannot mutate the active field. */
+  get forecast(): OpenMeteoForecastData {
+    const forecast = this.ownedForecast;
+    return {
+      lattice: {
+        bbox: { ...forecast.lattice.bbox },
+        rows: forecast.lattice.rows,
+        cols: forecast.lattice.cols,
+        latitudes: forecast.lattice.latitudes.slice(),
+        longitudes: forecast.lattice.longitudes.slice(),
+      },
+      hours: forecast.hours,
+      validTimesMs: Object.freeze([...forecast.validTimesMs]),
+      currentTimeMs: forecast.currentTimeMs,
+      windSpeedMps: forecast.windSpeedMps.slice(),
+      windFromDeg: forecast.windFromDeg.slice(),
+      relHumidityPct: forecast.relHumidityPct.slice(),
+      airTempC: forecast.airTempC.slice(),
+    };
+  }
+
+  /** Defensive inspection snapshot; publication uses `takeAcquisition` to transfer the sole backing. */
+  get acquisition(): OpenMeteoAcquisition | null {
+    return this.ownedAcquisition ? Object.freeze({ ...this.ownedAcquisition, rawBytes: this.ownedAcquisition.rawBytes.slice(0) }) : null;
+  }
+
+  takeAcquisition(): OpenMeteoAcquisition | null {
+    const acquisition = this.ownedAcquisition;
+    this.ownedAcquisition = null;
+    return acquisition;
+  }
+
   resolveTick(simMinutes: number): void {
-    const last = this.forecast.hours - 1;
+    const forecast = this.ownedForecast;
+    const last = forecast.hours - 1;
     const hour = Math.min(Math.max(simMinutes / 60, 0), last);
     const h0 = Math.floor(hour);
     const h1 = Math.min(h0 + 1, last);
     const amount = hour - h0;
     const count = this.resolvedWindSpeed.length;
     for (let location = 0; location < count; location++) {
-      const offset = location * this.forecast.hours;
+      const offset = location * forecast.hours;
       const a = offset + h0;
       const b = offset + h1;
-      this.resolvedWindSpeed[location] = this.forecast.windSpeedMps[a] +
-        (this.forecast.windSpeedMps[b] - this.forecast.windSpeedMps[a]) * amount;
-      this.resolvedWindDirection[location] = circularLerpDegrees(
-        this.forecast.windFromDeg[a],
-        this.forecast.windFromDeg[b],
-        amount,
-      );
-      this.resolvedHumidity[location] = this.forecast.relHumidityPct[a] +
-        (this.forecast.relHumidityPct[b] - this.forecast.relHumidityPct[a]) * amount;
-      this.resolvedTemperature[location] = this.forecast.airTempC[a] +
-        (this.forecast.airTempC[b] - this.forecast.airTempC[a]) * amount;
+      this.resolvedWindSpeed[location] = forecast.windSpeedMps[a] + (forecast.windSpeedMps[b] - forecast.windSpeedMps[a]) * amount;
+      this.resolvedWindDirection[location] = circularLerpDegrees(forecast.windFromDeg[a], forecast.windFromDeg[b], amount);
+      this.resolvedHumidity[location] = forecast.relHumidityPct[a] + (forecast.relHumidityPct[b] - forecast.relHumidityPct[a]) * amount;
+      this.resolvedTemperature[location] = forecast.airTempC[a] + (forecast.airTempC[b] - forecast.airTempC[a]) * amount;
     }
   }
 
   sampleInto(lat: number, lng: number, out: EnvironmentState): void {
-    const { bbox, rows, cols } = this.forecast.lattice;
+    const { bbox, rows, cols } = this.ownedForecast.lattice;
     const x = Math.min(Math.max(((lng - bbox.west) / (bbox.east - bbox.west)) * (cols - 1), 0), cols - 1);
     const y = Math.min(Math.max(((lat - bbox.south) / (bbox.north - bbox.south)) * (rows - 1), 0), rows - 1);
     const col0 = Math.min(Math.floor(x), cols - 2);
@@ -334,7 +379,6 @@ export class OpenMeteoEnvironmentField implements EnvironmentField {
     const se = sw + 1;
     const nw = row1 * cols + col0;
     const ne = nw + 1;
-
     out.windSpeedMps = bilinear(this.resolvedWindSpeed, sw, se, nw, ne, fx, fy);
     const southDirection = circularLerpDegrees(this.resolvedWindDirection[sw], this.resolvedWindDirection[se], fx);
     const northDirection = circularLerpDegrees(this.resolvedWindDirection[nw], this.resolvedWindDirection[ne], fx);
@@ -365,19 +409,19 @@ export async function fetchOpenMeteoField(
     const requestedAtMs = Date.now();
     const response = await (options.fetchImpl ?? fetch)(requestUrl, { signal: controller.signal });
     if (!response.ok) throw new Error(`Open-Meteo request failed (${response.status})`);
+    if (typeof response.arrayBuffer !== 'function') throw new Error('Open-Meteo response does not expose exact response bytes');
+    const rawBytes = await response.arrayBuffer();
+    const retrievedAtMs = Date.now();
     let payload: unknown;
-    let rawBytes: ArrayBuffer;
-    if (typeof response.arrayBuffer === 'function') {
-      rawBytes = await response.arrayBuffer();
-      payload = JSON.parse(new TextDecoder().decode(rawBytes));
-    } else {
-      payload = await response.json();
-      rawBytes = new TextEncoder().encode(JSON.stringify(payload)).buffer as ArrayBuffer;
+    try {
+      payload = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(rawBytes));
+    } catch {
+      throw new Error('Open-Meteo response is not valid UTF-8 JSON');
     }
     return new OpenMeteoEnvironmentField(parseOpenMeteoResponse(payload, lattice), {
       requestUrl,
       requestedAtMs,
-      retrievedAtMs: Date.now(),
+      retrievedAtMs,
       contentType: response.headers?.get('content-type') ?? 'application/json',
       rawBytes,
     });

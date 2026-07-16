@@ -1,11 +1,13 @@
 # T9 decision
 
-T9 extends T8 rather than replacing it: `RunManifest` retains T8’s top-level `inputProfile`, selected profile, five input identities, and six normalized hashes, then adds schema identity, engine/model identity, full configuration, structured provider provenance, freshness policy, and detailed portable artifact entries.
+T9 extends T8’s atomic private-generation lifecycle with one canonical, deep-frozen `RunManifest`; it does not create a parallel replay path. The manifest records exact configuration (including `minutesPerTick`), provider identities/times/coverage/nodata/normalization, capture-time freshness assertions, and canonical artifact relationships.
 
-Providers expose a post-fill `prepared()` snapshot. Production publication fails if mandatory prepared provenance is absent; a test-only adapter exists solely for legacy store fixtures. Results defensively copy raw bytes, and manifest creation awaits engine/spotting readiness before hashing provider and normalized artifacts.
+Live weather is a seventh normalized artifact. Its canonical JSON contains the full validated lattice, hourly timeline, and every weather array, so import reconstructs the same `OpenMeteoEnvironmentField` and preserves spatial/temporal sampling rather than a center-cell display sample.
 
-Portable archives use a small deterministic ZIP Store implementation instead of adding a dependency. Fixed timestamps, canonical entry order, canonical JSON, and no compression make identical inputs byte-identical. Import parses and cross-checks the complete central/local layout before reading entry bodies, then verifies CRC, SHA-256, lengths, relationships, schema, coverage, configuration, and normalized geometry.
+Portable archives use deterministic ZIP Store with fixed timestamps, canonical order/JSON, CRC, SHA-256, exact required paths, bounded resources, and strict central/local-header checks. Import validates relationships, configuration/grid domains, coverage/nodata semantics, normalized value domains, and weather equivalence before a private engine can publish.
 
-Imported manifests retain their original capture assertion; the store separately marks the new local generation `imported-replay`. Replay providers consume only verified normalized bytes through T8’s private lifecycle, so import never calls live providers and the prior published run is untouched until atomic success.
+Freshness is evaluated at original capture time, not import time. Each time-sensitive provider assertion names a provider-valid instant and inclusive maximum age; request ≤ retrieval ≤ capture is mandatory. Verified replay may be arbitrarily old now without weakening the original assertion.
 
-The detailed artifact collector is role-extensible: new providers register one `PreparedProviderResult` and automatically receive canonical raw paths/hashes/relationships. Only T8’s six normalized arrays are hard-coded; future state layers must explicitly add their own normalized replay contract rather than masquerade raw audit bytes as replay state.
+Raw bytes have one post-publication backing owner. Providers copy network/storage bytes at their trust boundary, return defensive inspection copies, transfer the owned backing with `takePrepared`, and release captures on failure/supersession. Manifest artifact maps and retained provenance intentionally alias that one backing; import defensively copies archive input and each accepted entry once.
+
+The prepared-result collector remains role-extensible: a new provider registers one `PreparedProviderResult`; generic code derives canonical raw paths, hashes, URLs, and relationships. Normalized replay artifacts remain explicit contracts rather than treating audit bytes as replay state.

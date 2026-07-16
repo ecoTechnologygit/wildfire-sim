@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
 
-const controls = vi.hoisted(() => ({ providerBuilds: 0, oldValidTimeMs: Date.UTC(2001, 0, 1) }));
+const controls = vi.hoisted(() => ({ providerBuilds: 0, oldValidTimeMs: Date.now() - 1_000 }));
 
 vi.mock('../data/usgs3dep', () => ({
   usgs3depElevation: (onStatus?: (status: { mode: 'ready'; detail: string }) => void) => {
@@ -29,7 +29,7 @@ vi.mock('../data/liveDeadFuelMoisture', () => ({
     return {
       id: 'moisture-test', source: { name: 'moisture test', mode: 'live' as const, url: 'https://example.test/moisture' },
       fill(grid: { deadFuelMoisture1hPct: Float32Array; deadFuelMoisture10hPct: Float32Array; deadFuelMoisture100hPct: Float32Array }) { grid.deadFuelMoisture1hPct.fill(6); grid.deadFuelMoisture10hPct.fill(7); grid.deadFuelMoisture100hPct.fill(8); options?.onStatus?.({ mode: 'ready', detail: '100% coverage', replay: false, snapshotId: 'test', requestedTimeMs: controls.oldValidTimeMs, gridMetValidDayMs: controls.oldValidTimeMs - 86_400_000, gridMetFreshnessLimitMs: 172_800_000 }); },
-      prepared() { const bytes = new TextEncoder().encode('moisture raw').buffer; return { providerId: 'gridmet-nbm-nelson', providerVersion: 'test-v1', source: { name: 'moisture test', mode: 'live' as const, url: 'https://example.test/moisture' }, requestedAtMs: controls.oldValidTimeMs, retrievedAtMs: controls.oldValidTimeMs + 1, validTimesMs: [controls.oldValidTimeMs, controls.oldValidTimeMs - 86_400_000], coverage: { coveredCells: 160000, totalCells: 160000, percent: 100 }, resolution: { x: 30, y: 30, unit: 'simulation-cell' as const }, nodata: { count: 0, value: null }, configurationIdentity: 'moisture-test', rawArtifacts: [{ role: 'response', contentType: 'application/octet-stream', sourceUrl: 'https://example.test/moisture', bytes }] }; },
+      prepared() { const bytes = new TextEncoder().encode('moisture raw').buffer; return { providerId: 'gridmet-nbm-nelson', providerVersion: 'test-v1', source: { name: 'moisture test', mode: 'live' as const, url: 'https://example.test/moisture' }, requestedAtMs: controls.oldValidTimeMs, retrievedAtMs: controls.oldValidTimeMs + 1, validTimesMs: [controls.oldValidTimeMs - 86_400_000, controls.oldValidTimeMs], coverage: { coveredCells: 160000, totalCells: 160000, percent: 100 }, resolution: { x: 30, y: 30, unit: 'simulation-cell' as const }, nodata: { count: 0, value: null }, configurationIdentity: 'moisture-test', rawArtifacts: [{ role: 'response', contentType: 'application/octet-stream', sourceUrl: 'https://example.test/moisture', bytes }] }; },
     };
   },
 }));
@@ -77,7 +77,10 @@ describe('portable store import lifecycle', () => {
     const network = vi.fn(async () => { throw new Error('NETWORK MUST NOT RUN DURING IMPORT'); });
     vi.stubGlobal('fetch', network);
     const buildsBeforeImport = controls.providerBuilds;
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2040-01-01T00:00:00Z'));
     await state.importRunBundle(archive!);
+    vi.useRealTimers();
     state = useSimStore.getState();
     expect(network).not.toHaveBeenCalled();
     expect(controls.providerBuilds).toBe(buildsBeforeImport);

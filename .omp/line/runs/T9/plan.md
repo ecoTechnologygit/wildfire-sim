@@ -20,3 +20,10 @@
 - Exercise store import with network functions made fatal, atomic failure retention, replay age disclosure, state-affecting generation replacement, and display-only stability.
 - Exercise manifest inspection/replay disclosure and archive controls in UI.
 - Run only touched Vitest files and `npm run build`.
+
+## Review rework #1
+1. Make weather a seventh canonical normalized replay artifact carrying the complete lattice, timeline, and weather arrays; reconstruct an `OpenMeteoEnvironmentField` from verified imported bytes and apply every recorded tuning value.
+2. Replace freshness booleans with per-provider capture-time policies tied to declared valid instants and enforce request/retrieval/capture ordering plus inclusive age bounds.
+3. Make artifact role/path/provider/source-role relationships canonical and validate exact raw and normalized sets, explicit raw source URLs, geometry/configuration domains, coverage/nodata, and declared normalization/fallback decisions.
+4. Establish single-owner artifact byte storage with defensive provider trust-boundary copies, exact Open-Meteo response capture, and release of superseded generation captures.
+5. Add focused adversarial bundle, production acquisition, weather-equivalence, transition, retention, and post-construction failure tests; run only touched Vitest files and the build.

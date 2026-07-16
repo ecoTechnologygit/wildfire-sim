@@ -1,7 +1,9 @@
 import type { CompleteProfile, CompleteProfileInputId, CompleteProfilePayloads } from './completeProfile';
-import { canonicalRunManifest, NORMALIZED_ARTIFACT_NAMES, parseRunManifest, type NormalizedArtifactName, type RunManifest, type RunManifestDraft, finalizeRunManifest } from './runManifest';
+import { canonicalRunManifest, GRID_NORMALIZED_ARTIFACT_NAMES, parseRunManifest, type NormalizedArtifactName, type RunManifest, type RunManifestDraft, finalizeRunManifest } from './runManifest';
 import { sha256 } from './moistureStorage';
-import { copyPreparedProviderResult, type PreparedProviderResult } from './providers';
+import { ownPreparedProviderResult, type PreparedProviderResult } from './providers';
+import { decodeNormalizedWeather, type DecodedWeatherProfile } from './weatherProfile';
+import { FBFM, FUEL_BY_CODE } from '../types';
 
 export const RUN_BUNDLE_LIMITS = Object.freeze({
   archiveBytes: 64 * 1024 * 1024,
@@ -48,6 +50,7 @@ interface InspectedZipEntry {
 export interface VerifiedRunBundle {
   readonly manifest: RunManifest;
   readonly profile: CompleteProfile;
+  readonly weather: DecodedWeatherProfile;
   /** Defensive copies keyed by every manifest artifact path. */
   readonly artifactBytes: Readonly<Record<string, ArrayBuffer>>;
 }
@@ -243,9 +246,10 @@ export async function exportRunBundle(manifestValue: RunManifest, artifactBytes:
 function normalizedProfile(manifest: RunManifest, bytesByPath: Readonly<Record<string, ArrayBuffer>>): CompleteProfile {
   const byName = Object.fromEntries(manifest.bundleArtifacts.filter((artifact) => artifact.role === 'normalized').map((artifact) => [artifact.name, artifact]));
   const payloads = {} as Record<NormalizedArtifactName, ArrayBuffer>;
-  for (const name of NORMALIZED_ARTIFACT_NAMES) payloads[name] = bytesByPath[byName[name].path].slice(0);
+  for (const name of GRID_NORMALIZED_ARTIFACT_NAMES) payloads[name] = bytesByPath[byName[name].path];
+  payloads.weather = bytesByPath[byName.weather.path];
   const cells = manifest.configuration.rows * manifest.configuration.cols;
-  const expectedBytes: Record<NormalizedArtifactName, number> = {
+  const expectedBytes: Record<typeof GRID_NORMALIZED_ARTIFACT_NAMES[number], number> = {
     elevation: cells * Float32Array.BYTES_PER_ELEMENT,
     fuel: cells,
     moisture1h: cells * Float32Array.BYTES_PER_ELEMENT,
@@ -253,7 +257,20 @@ function normalizedProfile(manifest: RunManifest, bytesByPath: Readonly<Record<s
     moisture100h: cells * Float32Array.BYTES_PER_ELEMENT,
     evt: cells * Int16Array.BYTES_PER_ELEMENT,
   };
-  for (const name of NORMALIZED_ARTIFACT_NAMES) if (payloads[name].byteLength !== expectedBytes[name]) throw new RunBundleError(`normalized artifact ${name} does not match manifest geometry`);
+  for (const name of GRID_NORMALIZED_ARTIFACT_NAMES) if (payloads[name].byteLength !== expectedBytes[name]) throw new RunBundleError(`normalized artifact ${name} does not match manifest geometry`);
+  const elevation = new Float32Array(payloads.elevation);
+  if (elevation.some((value) => !Number.isFinite(value))) throw new RunBundleError('normalized elevation contains non-finite cells');
+  const fuel = new Uint8Array(payloads.fuel);
+  if (fuel.some((value) => FUEL_BY_CODE[value] === undefined)) throw new RunBundleError('normalized fuel contains an unsupported FBFM40 code');
+  for (const name of ['moisture1h', 'moisture10h', 'moisture100h'] as const) {
+    if (new Float32Array(payloads[name]).some((value) => !Number.isFinite(value) || value < 0 || value > 100)) throw new RunBundleError(`normalized ${name} contains out-of-domain cells`);
+  }
+  const fuelNormalization = manifest.providers.fuel.normalization;
+  if (fuelNormalization.decision === 'unknown-to-barren') {
+    let barrenCells = 0;
+    for (const value of fuel) if (value === FBFM.NB9) barrenCells++;
+    if (barrenCells < fuelNormalization.affectedCells) throw new RunBundleError('normalized fuel does not contain its declared unknown-to-barren replacements');
+  }
   const inputId = (role: 'elevation' | 'fuel' | 'moisture' | 'evt' | 'weather'): CompleteProfileInputId => {
     const id = manifest.inputs[role].id;
     const allowed: readonly CompleteProfileInputId[] = [
@@ -268,7 +285,7 @@ function normalizedProfile(manifest: RunManifest, bytesByPath: Readonly<Record<s
     if (!allowed.includes(id as CompleteProfileInputId)) throw new RunBundleError(`provider ${role} has an unsupported complete-profile identity`);
     return id as CompleteProfileInputId;
   };
-  const artifacts = Object.fromEntries(NORMALIZED_ARTIFACT_NAMES.map((name) => [name, { sha256: byName[name].sha256, byteLength: byName[name].byteLength }])) as CompleteProfile['manifest']['artifacts'];
+  const artifacts = Object.fromEntries([...GRID_NORMALIZED_ARTIFACT_NAMES, 'weather' as const].map((name) => [name, { sha256: byName[name].sha256, byteLength: byName[name].byteLength }])) as CompleteProfile['manifest']['artifacts'];
   const providerResults = Object.fromEntries(Object.entries(manifest.providers).map(([role, provider]) => {
     const raw = manifest.bundleArtifacts.filter((artifact) => artifact.role === 'raw' && artifact.sourceRelationship.sourceRole === role);
     const result: PreparedProviderResult = {
@@ -282,14 +299,21 @@ function normalizedProfile(manifest: RunManifest, bytesByPath: Readonly<Record<s
       resolution: { ...provider.resolution },
       nodata: { ...provider.nodata },
       configurationIdentity: provider.configurationIdentity,
-      rawArtifacts: raw.map((artifact, index) => ({
+      normalization: { ...provider.normalization },
+      ...(manifest.freshnessPolicy.sources[role].basis === 'valid-time' ? {
+        captureFreshness: {
+          validTimeMs: manifest.freshnessPolicy.sources[role].validTimeMs!,
+          maxAgeMs: manifest.freshnessPolicy.sources[role].maxAgeMs!,
+        },
+      } : {}),
+      rawArtifacts: raw.map((artifact) => ({
         role: artifact.name,
         contentType: artifact.contentType,
-        sourceUrl: provider.source.urls[index] ?? provider.source.urls[0] ?? null,
+        sourceUrl: artifact.sourceUrl,
         bytes: bytesByPath[artifact.path],
       })),
     };
-    return [role, copyPreparedProviderResult(result)];
+    return [role, ownPreparedProviderResult(result)];
   })) as CompleteProfile['providerResults'];
   return {
     manifest: {
@@ -314,7 +338,7 @@ function normalizedProfile(manifest: RunManifest, bytesByPath: Readonly<Record<s
 
 /** Central-directory-first validation; entry bodies are read only after the full layout is accepted. */
 export async function importRunBundle(input: ArrayBuffer | Uint8Array): Promise<VerifiedRunBundle> {
-  const archive = input instanceof Uint8Array ? input : new Uint8Array(input);
+  const archive = (input instanceof Uint8Array ? input : new Uint8Array(input)).slice();
   const entries = inspectStoredZip(archive);
   if (entries[0]?.path !== 'manifest.json') throw new RunBundleError('manifest.json must be the first entry');
   const manifestEntry = entries[0];
@@ -340,5 +364,13 @@ export async function importRunBundle(input: ArrayBuffer | Uint8Array): Promise<
     if (await sha256(copy) !== identity.sha256) throw new RunBundleError(`artifact ${entry.path} SHA-256 mismatch`);
     bytesByPath[entry.path] = copy;
   }
-  return { manifest, profile: normalizedProfile(manifest, bytesByPath), artifactBytes: Object.freeze(bytesByPath) };
+  const profile = normalizedProfile(manifest, bytesByPath);
+  const weatherIdentity = manifest.bundleArtifacts.find((artifact) => artifact.role === 'normalized' && artifact.name === 'weather');
+  if (!weatherIdentity) throw new RunBundleError('normalized weather artifact is missing');
+  const weather = decodeNormalizedWeather(bytesByPath[weatherIdentity.path], manifest.configuration.bbox, manifest.configuration.environment, manifest.providers.weather.providerId);
+  if (weather.currentTimeMs !== manifest.weatherTimeline.currentTimeMs || weather.validTimesMs.length !== manifest.weatherTimeline.validTimesMs.length
+    || weather.validTimesMs.some((time, index) => time !== manifest.weatherTimeline.validTimesMs[index])) {
+    throw new RunBundleError('normalized weather timeline does not match manifest provenance');
+  }
+  return { manifest, profile, weather, artifactBytes: Object.freeze(bytesByPath) };
 }

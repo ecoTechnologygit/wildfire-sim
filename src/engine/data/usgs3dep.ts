@@ -383,5 +383,12 @@ export function usgs3depElevation(onStatus?: (status: ElevationDataStatus) => vo
       }
     },
     prepared: () => completed ? copyPreparedProviderResult(completed) : null,
+    takePrepared: () => {
+      const result = completed;
+      completed = null;
+      return result;
+    },
+    releasePrepared: () => { completed = null; },
+    dispose: () => { completed = null; },
   };
 }

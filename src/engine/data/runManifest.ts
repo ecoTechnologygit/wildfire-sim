@@ -9,7 +9,8 @@ export const ENGINE_IDENTITY = Object.freeze({
   version: '0.1.0',
   modelVersion: 'rothermel-1972+albini-spotting-research-v1',
 });
-export const NORMALIZED_ARTIFACT_NAMES = ['elevation', 'fuel', 'moisture1h', 'moisture10h', 'moisture100h', 'evt'] as const;
+export const GRID_NORMALIZED_ARTIFACT_NAMES = ['elevation', 'fuel', 'moisture1h', 'moisture10h', 'moisture100h', 'evt'] as const;
+export const NORMALIZED_ARTIFACT_NAMES = [...GRID_NORMALIZED_ARTIFACT_NAMES, 'weather'] as const;
 export type NormalizedArtifactName = typeof NORMALIZED_ARTIFACT_NAMES[number];
 export const REQUIRED_PROVIDER_ROLES = ['elevation', 'fuel', 'moisture', 'evt', 'weather'] as const;
 export type RequiredProviderRole = typeof REQUIRED_PROVIDER_ROLES[number];
@@ -29,6 +30,11 @@ export interface RunProviderProvenance {
   readonly coverage: { readonly coveredCells: number; readonly totalCells: number; readonly percent: number };
   readonly resolution: { readonly x: number; readonly y: number; readonly unit: 'm' | 'degree' | 'simulation-cell' };
   readonly nodata: { readonly count: number; readonly value: number | null };
+  readonly normalization: {
+    readonly decision: 'none' | 'unknown-to-barren';
+    readonly affectedCells: number;
+    readonly replacementValue: number | null;
+  };
   readonly configurationIdentity: string;
 }
 
@@ -39,6 +45,8 @@ export interface RunArtifactIdentity {
   readonly sha256: string;
   readonly byteLength: number;
   readonly contentType: string;
+  /** Exact URL for this raw response; normalized artifacts always use null. */
+  readonly sourceUrl: string | null;
   readonly sourceRelationship: {
     readonly providerId: string;
     readonly sourceRole: string;
@@ -52,6 +60,13 @@ export interface RunInputIdentity {
   readonly validTimesMs: readonly number[];
 }
 
+export interface CaptureFreshnessAssertion {
+  readonly providerId: string;
+  readonly basis: 'none' | 'valid-time';
+  readonly validTimeMs: number | null;
+  readonly maxAgeMs: number | null;
+}
+
 export interface RunManifest {
   readonly schemaVersion: 1;
   readonly id: string;
@@ -59,24 +74,19 @@ export interface RunManifest {
   readonly createdMs: number;
   readonly capturedAtMs: number;
   readonly inputProfile: 'live' | 'offline-fallback' | 'imported-replay';
-  /** T8-compatible selected profile identity. */
   readonly selectedProfileId: string | null;
   readonly sourcePolicy: string;
   readonly fallbackDecision: 'none' | 'operator-captured-profile' | 'imported-bundle';
   readonly engine: typeof ENGINE_IDENTITY;
   readonly configuration: CompleteProfileConfiguration;
   readonly providers: Readonly<Record<string, RunProviderProvenance>>;
-  /** T8-compatible selected input identities retained as part of the expanded schema. */
   readonly inputs: Readonly<Record<RequiredProviderRole, RunInputIdentity>>;
   readonly weatherTimeline: { readonly currentTimeMs: number | null; readonly validTimesMs: readonly number[] };
   readonly freshnessPolicy: {
-    readonly enforcedAtCapture: true;
     readonly currentAgeExemptOnReplay: true;
-    readonly limitsMs: Readonly<Record<string, number>>;
+    readonly sources: Readonly<Record<string, CaptureFreshnessAssertion>>;
   };
-  /** T8 normalized prepared-array identities. */
   readonly artifacts: Readonly<Record<NormalizedArtifactName, { readonly sha256: string; readonly byteLength: number }>>;
-  /** Portable raw and normalized ZIP entry identities and source relationships. */
   readonly bundleArtifacts: readonly RunArtifactIdentity[];
 }
 
@@ -113,39 +123,53 @@ function text(value: unknown, label: string): string {
 function exactKeys(value: Record<string, unknown>, keys: readonly string[], label: string): void {
   const actual = Object.keys(value).sort();
   const expected = [...keys].sort();
-  if (actual.length !== expected.length || actual.some((key, index) => key !== expected[index])) {
-    throw new RunManifestError(`${label} has unsupported or missing fields`);
-  }
+  if (actual.length !== expected.length || actual.some((key, index) => key !== expected[index])) throw new RunManifestError(`${label} has unsupported or missing fields`);
 }
 
 function times(value: unknown, label: string): number[] {
   if (!Array.isArray(value)) throw new RunManifestError(`${label} must be an array`);
-  return value.map((item, index) => safeInteger(item, `${label}[${index}]`));
+  const output = value.map((item, index) => safeInteger(item, `${label}[${index}]`));
+  if (output.some((item, index) => index > 0 && item <= output[index - 1])) throw new RunManifestError(`${label} must be unique and strictly increasing`);
+  return output;
+}
+
+function sameValues(a: readonly unknown[], b: readonly unknown[]): boolean {
+  return a.length === b.length && a.every((value, index) => value === b[index]);
 }
 
 function safeArtifactPath(path: string): boolean {
-  return path.length <= 240
-    && !path.startsWith('/')
-    && !path.startsWith('\\')
-    && !/^[A-Za-z]:/.test(path)
-    && !path.includes('\\')
-    && path.split('/').every((segment) => segment.length > 0 && segment !== '.' && segment !== '..')
+  return path.length <= 240 && !path.startsWith('/') && !path.startsWith('\\') && !/^[A-Za-z]:/.test(path)
+    && !path.includes('\\') && path.split('/').every((segment) => segment.length > 0 && segment !== '.' && segment !== '..')
     && /^[A-Za-z0-9._/-]+$/.test(path);
 }
 
+function safeRoleName(value: string): string {
+  return value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'source';
+}
+
+const PROVIDER_IDS: Readonly<Record<RequiredProviderRole, readonly string[]>> = {
+  elevation: ['usgs-3dep-bare-earth'],
+  fuel: ['landfire-lf2024-fbfm40'],
+  moisture: ['gridmet-nbm-nelson'],
+  evt: ['landfire-lf2024-evt'],
+  weather: ['manual-environment', 'open-meteo-forecast', 'captured-environment'],
+};
+
 function parseProvider(value: unknown, key: string): RunProviderProvenance {
   const provider = plainRecord(value, `providers.${key}`);
-  exactKeys(provider, ['role', 'providerId', 'providerVersion', 'source', 'requestedAtMs', 'retrievedAtMs', 'validTimesMs', 'coverage', 'resolution', 'nodata', 'configurationIdentity'], `providers.${key}`);
+  exactKeys(provider, ['role', 'providerId', 'providerVersion', 'source', 'requestedAtMs', 'retrievedAtMs', 'validTimesMs', 'coverage', 'resolution', 'nodata', 'normalization', 'configurationIdentity'], `providers.${key}`);
   const role = text(provider.role, `providers.${key}.role`);
-  if (role !== key) throw new RunManifestError(`providers.${key}.role does not match its key`);
+  if (role !== key || !/^[a-z][a-z0-9-]*$/.test(role)) throw new RunManifestError(`providers.${key}.role does not match its canonical key`);
+  const providerId = text(provider.providerId, `providers.${key}.providerId`);
+  if ((REQUIRED_PROVIDER_ROLES as readonly string[]).includes(key) && !PROVIDER_IDS[key as RequiredProviderRole].includes(providerId)) throw new RunManifestError(`providers.${key}.providerId is unsupported for its role`);
   const source = plainRecord(provider.source, `providers.${key}.source`);
   exactKeys(source, ['name', 'mode', 'urls'], `providers.${key}.source`);
   const modes = ['manual', 'synthetic', 'live', 'replay', 'planned', 'captured', 'imported-replay'];
   if (!modes.includes(String(source.mode))) throw new RunManifestError(`providers.${key}.source.mode is unsupported`);
-  if (!Array.isArray(source.urls) || source.urls.some((url) => typeof url !== 'string' || url.length === 0)) throw new RunManifestError(`providers.${key}.source.urls is malformed`);
+  if (!Array.isArray(source.urls) || source.urls.some((url) => typeof url !== 'string' || url.length === 0) || new Set(source.urls).size !== source.urls.length) throw new RunManifestError(`providers.${key}.source.urls is malformed or duplicated`);
   const requestedAtMs = safeInteger(provider.requestedAtMs, `providers.${key}.requestedAtMs`);
   const retrievedAtMs = safeInteger(provider.retrievedAtMs, `providers.${key}.retrievedAtMs`);
-  if (retrievedAtMs < requestedAtMs) throw new RunManifestError(`providers.${key} retrieval precedes its request`);
+  if (requestedAtMs < 0 || retrievedAtMs < requestedAtMs) throw new RunManifestError(`providers.${key} request/retrieval order is invalid`);
   const coverage = plainRecord(provider.coverage, `providers.${key}.coverage`);
   exactKeys(coverage, ['coveredCells', 'totalCells', 'percent'], `providers.${key}.coverage`);
   const coveredCells = safeInteger(coverage.coveredCells, `providers.${key}.coverage.coveredCells`);
@@ -161,10 +185,20 @@ function parseProvider(value: unknown, key: string): RunProviderProvenance {
   exactKeys(nodata, ['count', 'value'], `providers.${key}.nodata`);
   const count = safeInteger(nodata.count, `providers.${key}.nodata.count`);
   const nodataValue = nodata.value === null ? null : finite(nodata.value, `providers.${key}.nodata.value`);
-  if (count < 0) throw new RunManifestError(`providers.${key}.nodata.count is invalid`);
+  if (count < 0 || count > totalCells) throw new RunManifestError(`providers.${key}.nodata.count contradicts coverage totals`);
+  const normalization = plainRecord(provider.normalization, `providers.${key}.normalization`);
+  exactKeys(normalization, ['decision', 'affectedCells', 'replacementValue'], `providers.${key}.normalization`);
+  if (normalization.decision !== 'none' && normalization.decision !== 'unknown-to-barren') throw new RunManifestError(`providers.${key}.normalization.decision is unsupported`);
+  const affectedCells = safeInteger(normalization.affectedCells, `providers.${key}.normalization.affectedCells`);
+  const replacementValue = normalization.replacementValue === null ? null : finite(normalization.replacementValue, `providers.${key}.normalization.replacementValue`);
+  if (affectedCells < 0 || affectedCells > totalCells) throw new RunManifestError(`providers.${key}.normalization.affectedCells is invalid`);
+  if (normalization.decision === 'none' && (affectedCells !== 0 || replacementValue !== null)) throw new RunManifestError(`providers.${key}.normalization none decision is contradictory`);
+  if (normalization.decision === 'unknown-to-barren' && (key !== 'fuel' || affectedCells !== count || replacementValue !== 99)) throw new RunManifestError(`providers.${key}.normalization unknown-to-barren decision is untruthful`);
+  if (key === 'fuel' && count > 0 && normalization.decision !== 'unknown-to-barren') throw new RunManifestError('providers.fuel does not disclose unknown-to-barren normalization');
+  if (key !== 'fuel' && count !== 0) throw new RunManifestError(`providers.${key}.nodata contradicts complete role coverage`);
   return {
     role,
-    providerId: text(provider.providerId, `providers.${key}.providerId`),
+    providerId,
     providerVersion: text(provider.providerVersion, `providers.${key}.providerVersion`),
     source: { name: text(source.name, `providers.${key}.source.name`), mode: source.mode as RunProviderProvenance['source']['mode'], urls: [...source.urls] as string[] },
     requestedAtMs,
@@ -173,48 +207,74 @@ function parseProvider(value: unknown, key: string): RunProviderProvenance {
     coverage: { coveredCells, totalCells, percent },
     resolution: { x, y, unit: resolution.unit as RunProviderProvenance['resolution']['unit'] },
     nodata: { count, value: nodataValue },
+    normalization: { decision: normalization.decision, affectedCells, replacementValue } as RunProviderProvenance['normalization'],
     configurationIdentity: text(provider.configurationIdentity, `providers.${key}.configurationIdentity`),
   };
 }
 
 function parseArtifact(value: unknown, index: number): RunArtifactIdentity {
-  const artifact = plainRecord(value, `artifacts[${index}]`);
-  exactKeys(artifact, ['role', 'name', 'path', 'sha256', 'byteLength', 'contentType', 'sourceRelationship'], `artifacts[${index}]`);
-  if (artifact.role !== 'normalized' && artifact.role !== 'raw') throw new RunManifestError(`artifacts[${index}].role is invalid`);
-  const path = text(artifact.path, `artifacts[${index}].path`);
-  if (!safeArtifactPath(path) || path === 'manifest.json') throw new RunManifestError(`artifacts[${index}].path is unsafe or reserved`);
-  const hash = text(artifact.sha256, `artifacts[${index}].sha256`);
-  if (!/^[a-f0-9]{64}$/.test(hash)) throw new RunManifestError(`artifacts[${index}].sha256 is malformed`);
-  const byteLength = safeInteger(artifact.byteLength, `artifacts[${index}].byteLength`);
-  if (byteLength <= 0) throw new RunManifestError(`artifacts[${index}].byteLength must be positive`);
-  const relationship = plainRecord(artifact.sourceRelationship, `artifacts[${index}].sourceRelationship`);
-  exactKeys(relationship, ['providerId', 'sourceRole', 'derivedFromPaths'], `artifacts[${index}].sourceRelationship`);
-  if (!Array.isArray(relationship.derivedFromPaths) || relationship.derivedFromPaths.some((item) => typeof item !== 'string')) throw new RunManifestError(`artifacts[${index}].sourceRelationship.derivedFromPaths is malformed`);
+  const artifact = plainRecord(value, `bundleArtifacts[${index}]`);
+  exactKeys(artifact, ['role', 'name', 'path', 'sha256', 'byteLength', 'contentType', 'sourceUrl', 'sourceRelationship'], `bundleArtifacts[${index}]`);
+  if (artifact.role !== 'normalized' && artifact.role !== 'raw') throw new RunManifestError(`bundleArtifacts[${index}].role is invalid`);
+  const path = text(artifact.path, `bundleArtifacts[${index}].path`);
+  if (!safeArtifactPath(path) || path === 'manifest.json') throw new RunManifestError(`bundleArtifacts[${index}].path is unsafe or reserved`);
+  const hash = text(artifact.sha256, `bundleArtifacts[${index}].sha256`);
+  if (!/^[a-f0-9]{64}$/.test(hash)) throw new RunManifestError(`bundleArtifacts[${index}].sha256 is malformed`);
+  const byteLength = safeInteger(artifact.byteLength, `bundleArtifacts[${index}].byteLength`);
+  if (byteLength <= 0) throw new RunManifestError(`bundleArtifacts[${index}].byteLength must be positive`);
+  if (artifact.sourceUrl !== null && (typeof artifact.sourceUrl !== 'string' || artifact.sourceUrl.length === 0)) throw new RunManifestError(`bundleArtifacts[${index}].sourceUrl is malformed`);
+  const relationship = plainRecord(artifact.sourceRelationship, `bundleArtifacts[${index}].sourceRelationship`);
+  exactKeys(relationship, ['providerId', 'sourceRole', 'derivedFromPaths'], `bundleArtifacts[${index}].sourceRelationship`);
+  if (!Array.isArray(relationship.derivedFromPaths) || relationship.derivedFromPaths.some((item) => typeof item !== 'string') || new Set(relationship.derivedFromPaths).size !== relationship.derivedFromPaths.length) throw new RunManifestError(`bundleArtifacts[${index}].sourceRelationship.derivedFromPaths is malformed`);
   return {
     role: artifact.role,
-    name: text(artifact.name, `artifacts[${index}].name`),
+    name: text(artifact.name, `bundleArtifacts[${index}].name`),
     path,
     sha256: hash,
     byteLength,
-    contentType: text(artifact.contentType, `artifacts[${index}].contentType`),
+    contentType: text(artifact.contentType, `bundleArtifacts[${index}].contentType`),
+    sourceUrl: artifact.sourceUrl as string | null,
     sourceRelationship: {
-      providerId: text(relationship.providerId, `artifacts[${index}].sourceRelationship.providerId`),
-      sourceRole: text(relationship.sourceRole, `artifacts[${index}].sourceRelationship.sourceRole`),
+      providerId: text(relationship.providerId, `bundleArtifacts[${index}].sourceRelationship.providerId`),
+      sourceRole: text(relationship.sourceRole, `bundleArtifacts[${index}].sourceRelationship.sourceRole`),
       derivedFromPaths: [...relationship.derivedFromPaths] as string[],
     },
   };
 }
 
+const NORMALIZED_ROLE: Readonly<Record<NormalizedArtifactName, RequiredProviderRole>> = {
+  elevation: 'elevation', fuel: 'fuel', moisture1h: 'moisture', moisture10h: 'moisture', moisture100h: 'moisture', evt: 'evt', weather: 'weather',
+};
+const NORMALIZED_PATH: Readonly<Record<NormalizedArtifactName, string>> = {
+  elevation: 'normalized/elevation.bin', fuel: 'normalized/fuel.bin', moisture1h: 'normalized/moisture1h.bin', moisture10h: 'normalized/moisture10h.bin', moisture100h: 'normalized/moisture100h.bin', evt: 'normalized/evt.bin', weather: 'normalized/weather.json',
+};
+const NORMALIZED_CONTENT_TYPE: Readonly<Record<NormalizedArtifactName, string>> = {
+  elevation: 'application/vnd.emberline.float32-array', fuel: 'application/vnd.emberline.uint8-array', moisture1h: 'application/vnd.emberline.float32-array', moisture10h: 'application/vnd.emberline.float32-array', moisture100h: 'application/vnd.emberline.float32-array', evt: 'application/vnd.emberline.int16-array', weather: 'application/vnd.emberline.weather+json',
+};
+
 function parseDraft(source: Record<string, unknown>): RunManifestDraft {
   if (!['live', 'offline-fallback', 'imported-replay'].includes(String(source.inputProfile))) throw new RunManifestError('inputProfile is unsupported');
-  if (source.selectedProfileId !== null && typeof source.selectedProfileId !== 'string') throw new RunManifestError('selectedProfileId is malformed');
+  if (source.selectedProfileId !== null && (typeof source.selectedProfileId !== 'string' || source.selectedProfileId.length === 0)) throw new RunManifestError('selectedProfileId is malformed');
   if (!['none', 'operator-captured-profile', 'imported-bundle'].includes(String(source.fallbackDecision))) throw new RunManifestError('fallbackDecision is unsupported');
+  if (source.inputProfile === 'live' && (source.selectedProfileId !== null || source.fallbackDecision !== 'none')) throw new RunManifestError('live profile fallback relationship is contradictory');
+  if (source.inputProfile === 'offline-fallback' && (source.selectedProfileId === null || source.fallbackDecision !== 'operator-captured-profile')) throw new RunManifestError('offline fallback relationship is contradictory');
   const engine = plainRecord(source.engine, 'engine');
   exactKeys(engine, ['name', 'version', 'modelVersion'], 'engine');
   if (engine.name !== ENGINE_IDENTITY.name || engine.version !== ENGINE_IDENTITY.version || engine.modelVersion !== ENGINE_IDENTITY.modelVersion) throw new RunManifestError('engine/model version is unsupported');
+  const configuration = parseCompleteProfileConfiguration(source.configuration);
+  const cells = configuration.rows * configuration.cols;
+  const capturedAtMs = safeInteger(source.capturedAtMs, 'capturedAtMs');
+  const createdMs = safeInteger(source.createdMs, 'createdMs');
+  if (capturedAtMs < 0 || createdMs < capturedAtMs) throw new RunManifestError('created/capture time order is invalid');
   const providerSource = plainRecord(source.providers, 'providers');
   for (const role of REQUIRED_PROVIDER_ROLES) if (!(role in providerSource)) throw new RunManifestError(`required provider ${role} is missing`);
   const providers = Object.fromEntries(Object.entries(providerSource).map(([key, value]) => [key, parseProvider(value, key)]));
+  for (const [role, provider] of Object.entries(providers)) {
+    if (provider.retrievedAtMs > capturedAtMs) throw new RunManifestError(`providers.${role} retrieval follows capture`);
+    if ((role === 'elevation' || role === 'fuel' || role === 'evt') && provider.coverage.totalCells !== cells) throw new RunManifestError(`providers.${role} coverage total does not match grid geometry`);
+    if (role === 'moisture' && provider.coverage.totalCells > cells) throw new RunManifestError('providers.moisture coverage exceeds the fuel lattice');
+    if (role !== 'fuel' && provider.normalization.decision !== 'none') throw new RunManifestError(`providers.${role} declares an impossible normalization`);
+  }
   const inputSource = plainRecord(source.inputs, 'inputs');
   exactKeys(inputSource, REQUIRED_PROVIDER_ROLES, 'inputs');
   const inputs = {} as Record<RequiredProviderRole, RunInputIdentity>;
@@ -222,26 +282,38 @@ function parseDraft(source: Record<string, unknown>): RunManifestDraft {
     const input = plainRecord(inputSource[role], `inputs.${role}`);
     exactKeys(input, ['id', 'mode', 'validTimesMs'], `inputs.${role}`);
     if (!['live', 'captured', 'manual'].includes(String(input.mode))) throw new RunManifestError(`inputs.${role}.mode is unsupported`);
-    inputs[role] = {
-      id: text(input.id, `inputs.${role}.id`),
-      mode: input.mode as RunInputIdentity['mode'],
-      validTimesMs: times(input.validTimesMs, `inputs.${role}.validTimesMs`),
-    };
-    if (inputs[role].id !== providers[role].providerId) throw new RunManifestError(`inputs.${role}.id does not match provider identity`);
+    inputs[role] = { id: text(input.id, `inputs.${role}.id`), mode: input.mode as RunInputIdentity['mode'], validTimesMs: times(input.validTimesMs, `inputs.${role}.validTimesMs`) };
+    if (inputs[role].id !== providers[role].providerId || !sameValues(inputs[role].validTimesMs, providers[role].validTimesMs)) throw new RunManifestError(`inputs.${role} does not match provider identity and valid times`);
   }
   const weather = plainRecord(source.weatherTimeline, 'weatherTimeline');
   exactKeys(weather, ['currentTimeMs', 'validTimesMs'], 'weatherTimeline');
   const currentTimeMs = weather.currentTimeMs === null ? null : safeInteger(weather.currentTimeMs, 'weatherTimeline.currentTimeMs');
   const weatherTimes = times(weather.validTimesMs, 'weatherTimeline.validTimesMs');
+  if (providers.weather.providerId === 'open-meteo-forecast') {
+    if (currentTimeMs === null || !providers.weather.validTimesMs.includes(currentTimeMs) || weatherTimes.length === 0 || weatherTimes.some((time) => !providers.weather.validTimesMs.includes(time))) throw new RunManifestError('weather timeline does not match live weather provenance');
+  } else if (currentTimeMs !== null || weatherTimes.length !== 0 || providers.weather.validTimesMs.length !== 0) throw new RunManifestError('constant weather cannot declare a forecast timeline');
   const freshness = plainRecord(source.freshnessPolicy, 'freshnessPolicy');
-  exactKeys(freshness, ['enforcedAtCapture', 'currentAgeExemptOnReplay', 'limitsMs'], 'freshnessPolicy');
-  if (freshness.enforcedAtCapture !== true || freshness.currentAgeExemptOnReplay !== true) throw new RunManifestError('freshness policy is incompatible with historical replay');
-  const rawLimits = plainRecord(freshness.limitsMs, 'freshnessPolicy.limitsMs');
-  const limitsMs: Record<string, number> = {};
-  for (const [key, value] of Object.entries(rawLimits)) {
-    const limit = safeInteger(value, `freshnessPolicy.limitsMs.${key}`);
-    if (limit <= 0) throw new RunManifestError(`freshnessPolicy.limitsMs.${key} must be positive`);
-    limitsMs[key] = limit;
+  exactKeys(freshness, ['currentAgeExemptOnReplay', 'sources'], 'freshnessPolicy');
+  if (freshness.currentAgeExemptOnReplay !== true) throw new RunManifestError('freshness policy is incompatible with historical replay');
+  const rawFreshnessSources = plainRecord(freshness.sources, 'freshnessPolicy.sources');
+  exactKeys(rawFreshnessSources, Object.keys(providers), 'freshnessPolicy.sources');
+  const freshnessSources: Record<string, CaptureFreshnessAssertion> = {};
+  for (const [role, provider] of Object.entries(providers)) {
+    const assertion = plainRecord(rawFreshnessSources[role], `freshnessPolicy.sources.${role}`);
+    exactKeys(assertion, ['providerId', 'basis', 'validTimeMs', 'maxAgeMs'], `freshnessPolicy.sources.${role}`);
+    if (assertion.providerId !== provider.providerId) throw new RunManifestError(`freshnessPolicy.sources.${role}.providerId does not match provider`);
+    if (assertion.basis !== 'none' && assertion.basis !== 'valid-time') throw new RunManifestError(`freshnessPolicy.sources.${role}.basis is unsupported`);
+    if (assertion.basis === 'none') {
+      if (assertion.validTimeMs !== null || assertion.maxAgeMs !== null || provider.validTimesMs.length !== 0) throw new RunManifestError(`freshnessPolicy.sources.${role} none assertion is contradictory`);
+      freshnessSources[role] = { providerId: provider.providerId, basis: 'none', validTimeMs: null, maxAgeMs: null };
+    } else {
+      const validTimeMs = safeInteger(assertion.validTimeMs, `freshnessPolicy.sources.${role}.validTimeMs`);
+      const maxAgeMs = safeInteger(assertion.maxAgeMs, `freshnessPolicy.sources.${role}.maxAgeMs`);
+      if (maxAgeMs <= 0 || !provider.validTimesMs.includes(validTimeMs)) throw new RunManifestError(`freshnessPolicy.sources.${role} is not tied to a provider valid instant`);
+      const age = capturedAtMs - validTimeMs;
+      if (age < 0 || age > maxAgeMs) throw new RunManifestError(`freshnessPolicy.sources.${role} was stale or future-dated at capture`);
+      freshnessSources[role] = { providerId: provider.providerId, basis: 'valid-time', validTimeMs, maxAgeMs };
+    }
   }
   if (!Array.isArray(source.bundleArtifacts)) throw new RunManifestError('bundleArtifacts must be an array');
   const bundleArtifacts = source.bundleArtifacts.map(parseArtifact);
@@ -253,19 +325,28 @@ function parseDraft(source: Record<string, unknown>): RunManifestDraft {
     if (!provider || provider.providerId !== artifact.sourceRelationship.providerId) throw new RunManifestError(`artifact ${artifact.path} has an invalid provider relationship`);
   }
   const normalized = bundleArtifacts.filter((artifact) => artifact.role === 'normalized');
-  for (const name of NORMALIZED_ARTIFACT_NAMES) {
-    const matches = normalized.filter((artifact) => artifact.name === name && artifact.path === `normalized/${name}.bin`);
-    if (matches.length !== 1) throw new RunManifestError(`normalized artifact ${name} is missing or duplicated`);
-    if (matches[0].sourceRelationship.derivedFromPaths.length === 0) throw new RunManifestError(`normalized artifact ${name} has no raw source relationship`);
-  }
-  if (normalized.length !== NORMALIZED_ARTIFACT_NAMES.length) throw new RunManifestError('extra normalized artifacts are unsupported');
+  if (normalized.length !== NORMALIZED_ARTIFACT_NAMES.length) throw new RunManifestError('normalized artifact required set is incomplete or contains extras');
   const rawArtifacts = bundleArtifacts.filter((artifact) => artifact.role === 'raw');
   for (const [role, provider] of Object.entries(providers)) {
-    if (!rawArtifacts.some((artifact) => artifact.sourceRelationship.sourceRole === role && artifact.sourceRelationship.providerId === provider.providerId)) throw new RunManifestError(`provider ${role} has no raw audit artifact`);
+    const ownedRaw = rawArtifacts.filter((artifact) => artifact.sourceRelationship.sourceRole === role && artifact.sourceRelationship.providerId === provider.providerId);
+    if (ownedRaw.length === 0) throw new RunManifestError(`provider ${role} has no raw audit artifact`);
+    ownedRaw.forEach((artifact, index) => {
+      const expectedPath = `raw/${role}/${String(index + 1).padStart(2, '0')}-${safeRoleName(artifact.name)}.bin`;
+      if (artifact.path !== expectedPath || artifact.sourceRelationship.derivedFromPaths.length !== 0) throw new RunManifestError(`raw artifact ${artifact.path} violates canonical role/path semantics`);
+    });
+    const urls = [...new Set(ownedRaw.map((artifact) => artifact.sourceUrl).filter((url): url is string => url !== null))];
+    if (!sameValues(provider.source.urls, urls)) throw new RunManifestError(`provider ${role} source URLs do not match its raw artifacts`);
   }
-  for (const artifact of normalized) {
-    for (const sourcePath of artifact.sourceRelationship.derivedFromPaths) {
-      if (!rawArtifacts.some((raw) => raw.path === sourcePath)) throw new RunManifestError(`artifact ${artifact.path} refers to missing raw source ${sourcePath}`);
+  for (const name of NORMALIZED_ARTIFACT_NAMES) {
+    const matches = normalized.filter((artifact) => artifact.name === name);
+    if (matches.length !== 1) throw new RunManifestError(`normalized artifact ${name} is missing or duplicated`);
+    const artifact = matches[0];
+    const role = NORMALIZED_ROLE[name];
+    const provider = providers[role];
+    const ownedPaths = rawArtifacts.filter((raw) => raw.sourceRelationship.sourceRole === role && raw.sourceRelationship.providerId === provider.providerId).map((raw) => raw.path);
+    if (artifact.path !== NORMALIZED_PATH[name] || artifact.contentType !== NORMALIZED_CONTENT_TYPE[name] || artifact.sourceUrl !== null
+      || artifact.sourceRelationship.sourceRole !== role || artifact.sourceRelationship.providerId !== provider.providerId || !sameValues(artifact.sourceRelationship.derivedFromPaths, ownedPaths)) {
+      throw new RunManifestError(`normalized artifact ${name} violates canonical path, role, or derivation semantics`);
     }
   }
   const normalizedSource = plainRecord(source.artifacts, 'artifacts');
@@ -276,25 +357,25 @@ function parseDraft(source: Record<string, unknown>): RunManifestDraft {
     exactKeys(identity, ['sha256', 'byteLength'], `artifacts.${name}`);
     const hash = text(identity.sha256, `artifacts.${name}.sha256`);
     const byteLength = safeInteger(identity.byteLength, `artifacts.${name}.byteLength`);
-    const bundleIdentity = normalized.find((artifact) => artifact.name === name);
-    if (!/^[a-f0-9]{64}$/.test(hash) || byteLength <= 0 || bundleIdentity?.sha256 !== hash || bundleIdentity.byteLength !== byteLength) throw new RunManifestError(`artifacts.${name} does not match its normalized bundle entry`);
+    const bundleIdentity = normalized.find((artifact) => artifact.name === name)!;
+    if (!/^[a-f0-9]{64}$/.test(hash) || byteLength <= 0 || bundleIdentity.sha256 !== hash || bundleIdentity.byteLength !== byteLength) throw new RunManifestError(`artifacts.${name} does not match its normalized bundle entry`);
     normalizedArtifacts[name] = { sha256: hash, byteLength };
   }
   return {
     schemaVersion: RUN_MANIFEST_SCHEMA_VERSION,
     generationId: safeInteger(source.generationId, 'generationId'),
-    createdMs: safeInteger(source.createdMs, 'createdMs'),
-    capturedAtMs: safeInteger(source.capturedAtMs, 'capturedAtMs'),
+    createdMs,
+    capturedAtMs,
     inputProfile: source.inputProfile as RunManifest['inputProfile'],
     selectedProfileId: source.selectedProfileId as string | null,
     sourcePolicy: text(source.sourcePolicy, 'sourcePolicy'),
     fallbackDecision: source.fallbackDecision as RunManifest['fallbackDecision'],
     engine: ENGINE_IDENTITY,
-    configuration: parseCompleteProfileConfiguration(source.configuration),
+    configuration,
     providers,
     inputs,
     weatherTimeline: { currentTimeMs, validTimesMs: weatherTimes },
-    freshnessPolicy: { enforcedAtCapture: true, currentAgeExemptOnReplay: true, limitsMs },
+    freshnessPolicy: { currentAgeExemptOnReplay: true, sources: freshnessSources },
     artifacts: normalizedArtifacts,
     bundleArtifacts,
   };
@@ -313,21 +394,14 @@ function normalizeJson(value: unknown, label = 'value'): unknown {
   if (value === null || typeof value === 'string' || typeof value === 'boolean') return value;
   if (typeof value === 'number') {
     if (!Number.isFinite(value)) throw new RunManifestError(`${label} contains a non-finite number`);
-    return Object.is(value, -0) ? 0 : value;
+    return value;
   }
-  if (Array.isArray(value)) return value.map((item, index) => normalizeJson(item, `${label}[${index}]`));
+  if (Array.isArray(value)) return value.map((entry, index) => normalizeJson(entry, `${label}[${index}]`));
   if (typeof value === 'object') {
-    const prototype = Object.getPrototypeOf(value);
-    if (prototype !== Object.prototype && prototype !== null) throw new RunManifestError(`${label} contains an unsupported object`);
-    const source = value as Record<string, unknown>;
-    const output: Record<string, unknown> = {};
-    for (const key of Object.keys(source).sort()) {
-      if (source[key] === undefined) throw new RunManifestError(`${label}.${key} is undefined`);
-      output[key] = normalizeJson(source[key], `${label}.${key}`);
-    }
-    return output;
+    const record = value as Record<string, unknown>;
+    return Object.fromEntries(Object.keys(record).sort().map((key) => [key, normalizeJson(record[key], `${label}.${key}`)]));
   }
-  throw new RunManifestError(`${label} contains an unsupported value`);
+  throw new RunManifestError(`${label} contains a non-JSON value`);
 }
 
 export function canonicalJson(value: unknown): string {
@@ -335,9 +409,9 @@ export function canonicalJson(value: unknown): string {
 }
 
 export async function finalizeRunManifest(draft: RunManifestDraft): Promise<RunManifest> {
-  const parsedDraft = parseDraft(plainRecord(draft, 'manifest draft'));
-  const digest = await sha256(new TextEncoder().encode(canonicalJson(parsedDraft)).buffer as ArrayBuffer);
-  return parseRunManifest({ ...parsedDraft, id: `rm1-${digest.slice(0, 24)}` });
+  const parsed = parseDraft(plainRecord(draft, 'manifest draft'));
+  const digest = await sha256(new TextEncoder().encode(canonicalJson(parsed)).buffer as ArrayBuffer);
+  return deepFreeze({ ...parsed, id: `rm1-${digest.slice(0, 24)}` });
 }
 
 export function canonicalRunManifest(manifest: RunManifest): Uint8Array {

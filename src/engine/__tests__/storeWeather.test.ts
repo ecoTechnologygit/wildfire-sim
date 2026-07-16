@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { FBFM, type EnvironmentField, type EnvironmentState } from '../types';
+import { FBFM, type EnvironmentField } from '../types';
+import { OpenMeteoEnvironmentField } from '../data/openMeteo';
 
 const mocks = vi.hoisted(() => ({ fetchWeather: vi.fn() }));
+const WEATHER_TIME = Math.floor(Date.now() / 3_600_000) * 3_600_000;
 
-vi.mock('../data/openMeteo', () => ({ fetchOpenMeteoField: mocks.fetchWeather }));
+vi.mock('../data/openMeteo', async (importOriginal) => ({ ...(await importOriginal()), fetchOpenMeteoField: mocks.fetchWeather }));
 vi.mock('../data/landfire', () => ({
   landfireFuel: () => ({
     id: 'fuel-test',
@@ -46,20 +48,32 @@ vi.mock('../data/landfireEvt', () => ({
 
 import { getEngine, useSimStore, waitForGeneration } from '../../state/store';
 
-class TrackingField implements EnvironmentField {
-  readonly mode = 'live' as const;
+class TrackingField extends OpenMeteoEnvironmentField {
   readonly resolved: number[] = [];
-  readonly forecast = { currentTimeMs: Date.UTC(2026, 6, 15), validTimesMs: [Date.UTC(2026, 6, 15), Date.UTC(2026, 6, 15, 1)] };
 
-  resolveTick(minutes: number): void {
-    this.resolved.push(minutes);
+  constructor() {
+    const bbox = { west: -121.61, east: -121.60, south: 39.75, north: 39.76 };
+    super({
+      lattice: {
+        bbox,
+        rows: 2,
+        cols: 2,
+        latitudes: new Float64Array([bbox.south, bbox.south, bbox.north, bbox.north]),
+        longitudes: new Float64Array([bbox.west, bbox.east, bbox.west, bbox.east]),
+      },
+      hours: 2,
+      currentTimeMs: WEATHER_TIME,
+      validTimesMs: [WEATHER_TIME, WEATHER_TIME + 3_600_000],
+      windSpeedMps: new Float32Array(8).fill(12),
+      windFromDeg: new Float32Array(8).fill(350),
+      relHumidityPct: new Float32Array(8).fill(18),
+      airTempC: new Float32Array(8).fill(36),
+    });
   }
 
-  sampleInto(_lat: number, _lng: number, out: EnvironmentState): void {
-    out.windSpeedMps = 12;
-    out.windFromDeg = 350;
-    out.relHumidityPct = 18;
-    out.airTempC = 36;
+  override resolveTick(minutes: number): void {
+    super.resolveTick(minutes);
+    this.resolved?.push(minutes);
   }
 }
 
@@ -82,10 +96,10 @@ describe('weather store transitions', () => {
     await useSimStore.getState().fetchLiveWeather();
     await waitForGeneration();
     let state = useSimStore.getState();
-    expect(state.environmentMode).toBe('live');
+    expect(state.environmentMode, state.engineDetail).toBe('live');
     expect(state.weatherStatus).toBe('live');
     expect(state.env).toEqual({ windSpeedMps: 12, windFromDeg: 350, relHumidityPct: 18, airTempC: 36 });
-    expect(state.runManifest?.inputs.weather).toEqual({ id: 'open-meteo-forecast', mode: 'live', validTimesMs: [Date.UTC(2026, 6, 15), Date.UTC(2026, 6, 15), Date.UTC(2026, 6, 15, 1)] });
+    expect(state.runManifest?.inputs.weather).toEqual({ id: 'open-meteo-forecast', mode: 'live', validTimesMs: [WEATHER_TIME, WEATHER_TIME + 3_600_000] });
 
     const publishedLive = getEngine();
     state.setEnvField({ airTempC: 41 });

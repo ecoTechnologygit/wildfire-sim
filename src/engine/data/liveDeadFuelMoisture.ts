@@ -276,6 +276,7 @@ export function liveDeadFuelMoisture(options: Options = {}): LayerProvider {
           coverage: { coveredCells: prepared.valid, totalCells: prepared.burnable || grid.size, percent: 100 },
           resolution: { x: grid.cellSizeM, y: grid.cellSizeM, unit: 'simulation-cell' },
           nodata: { count: 0, value: null },
+          captureFreshness: { validTimeMs: prepared.selected.validDayMs, maxAgeMs: gridMetFreshnessLimitMs },
           configurationIdentity: `${gridUrl}|${nbmUrl}|${storedPolicy}`,
           rawArtifacts: [
             { role: 'gridmet-netcdf', contentType: 'application/x-netcdf', sourceUrl: gridUrl, bytes: gridBytes },
@@ -300,7 +301,14 @@ export function liveDeadFuelMoisture(options: Options = {}): LayerProvider {
     dispose() {
       activeRequest?.abort();
       activeRequest = null;
+      completed = null;
     },
     prepared: () => completed ? copyPreparedProviderResult(completed) : null,
+    takePrepared: () => {
+      const result = completed;
+      completed = null;
+      return result;
+    },
+    releasePrepared: () => { completed = null; },
   };
 }

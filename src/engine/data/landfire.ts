@@ -168,6 +168,7 @@ export function landfireFuel(onStatus?: (status: FuelDataStatus) => void): Layer
           coverage: { coveredCells: grid.size, totalCells: grid.size, percent: 100 },
           resolution: { x: raster.dLng, y: raster.dLat, unit: 'degree' },
           nodata: { count: unknown, value: null },
+          normalization: { decision: unknown > 0 ? 'unknown-to-barren' : 'none', affectedCells: unknown, replacementValue: unknown > 0 ? FBFM.NB9 : null },
           configurationIdentity: raster.sourceUrl,
           rawArtifacts: [{ role: 'geotiff', contentType: 'image/tiff', sourceUrl: raster.sourceUrl, bytes: raster.rawBytes }],
         });
@@ -184,7 +185,14 @@ export function landfireFuel(onStatus?: (status: FuelDataStatus) => void): Layer
     dispose() {
       activeRequest?.abort();
       activeRequest = null;
+      completed = null;
     },
     prepared: () => completed ? copyPreparedProviderResult(completed) : null,
+    takePrepared: () => {
+      const result = completed;
+      completed = null;
+      return result;
+    },
+    releasePrepared: () => { completed = null; },
   };
 }

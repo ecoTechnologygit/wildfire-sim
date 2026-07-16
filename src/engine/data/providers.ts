@@ -51,6 +51,15 @@ export interface PreparedProviderResult {
   readonly coverage: ProviderCoverage;
   readonly resolution: ProviderResolution;
   readonly nodata: ProviderNodata;
+  readonly normalization?: {
+    readonly decision: 'none' | 'unknown-to-barren';
+    readonly affectedCells: number;
+    readonly replacementValue: number | null;
+  };
+  readonly captureFreshness?: {
+    readonly validTimeMs: number;
+    readonly maxAgeMs: number;
+  };
   readonly configurationIdentity: string;
   readonly rawArtifacts: readonly PreparedRawArtifact[];
 }
@@ -64,7 +73,24 @@ export function copyPreparedProviderResult(value: PreparedProviderResult): Prepa
     coverage: Object.freeze({ ...value.coverage }),
     resolution: Object.freeze({ ...value.resolution }),
     nodata: Object.freeze({ ...value.nodata }),
+    normalization: Object.freeze(value.normalization ? { ...value.normalization } : { decision: 'none' as const, affectedCells: 0, replacementValue: null }),
+    captureFreshness: value.captureFreshness ? Object.freeze({ ...value.captureFreshness }) : undefined,
     rawArtifacts: Object.freeze(value.rawArtifacts.map((artifact) => Object.freeze({ ...artifact, bytes: artifact.bytes.slice(0) }))),
+  });
+}
+
+/** Freezes already-private backing stores without copying; used only after an ownership transfer. */
+export function ownPreparedProviderResult(value: PreparedProviderResult): PreparedProviderResult {
+  return Object.freeze({
+    ...value,
+    source: Object.freeze({ ...value.source }),
+    validTimesMs: Object.freeze([...value.validTimesMs]),
+    coverage: Object.freeze({ ...value.coverage }),
+    resolution: Object.freeze({ ...value.resolution }),
+    nodata: Object.freeze({ ...value.nodata }),
+    normalization: Object.freeze(value.normalization ? { ...value.normalization } : { decision: 'none' as const, affectedCells: 0, replacementValue: null }),
+    captureFreshness: value.captureFreshness ? Object.freeze({ ...value.captureFreshness }) : undefined,
+    rawArtifacts: Object.freeze(value.rawArtifacts.map((artifact) => Object.freeze({ ...artifact }))),
   });
 }
 
@@ -86,6 +112,10 @@ export interface LayerProvider {
   dispose?(): void;
   /** Available only after `fill` has completed successfully. */
   prepared?(): PreparedProviderResult | null;
+  /** Transfers provider-owned capture bytes exactly once to the generation artifact owner. */
+  takePrepared?(): PreparedProviderResult | null;
+  /** Releases capture bytes when a private or superseded generation is discarded. */
+  releasePrepared?(): void;
 }
 
 export interface ProviderSet {
