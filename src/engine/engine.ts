@@ -193,27 +193,21 @@ export class SimulationEngine {
     for (const slot of this.registry.list()) enqueue(() => slot.factor.prepare?.({ grid: this.grid, env: this.env }));
     if (opts.providers.spottingEligibility) {
       this.spottingStatus = 'loading';
-      const markUnavailable = (error: unknown) => {
-        this.spottingStatus = 'unavailable';
-        this.spottingError = error instanceof Error ? error.message : String(error);
-      };
-      const prepareSpottingEligibility = () => {
-        try {
-          const work = opts.providers.spottingEligibility!.fill(this.grid);
-          if (work && typeof work.then === 'function') {
-            void work.then(
-              () => { this.spottingStatus = 'ready'; },
-              markUnavailable,
-            );
-          } else this.spottingStatus = 'ready';
-        } catch (error) {
-          markUnavailable(error);
-        }
-      };
-      // EVT is mandatory for spotting but must not hold ordinary local spread
-      // hostage to an external request. Until this settles, spotting is inert.
-      if (rasterPrerequisites.length === 0) prepareSpottingEligibility();
-      else void Promise.all(rasterPrerequisites).then(prepareSpottingEligibility, markUnavailable);
+      // A configured EVT provider is part of the declared input manifest. It
+      // therefore settles with the required generation inputs rather than
+      // changing a ready generation later in the background.
+      pending.push(
+        Promise.all(rasterPrerequisites)
+          .then(() => opts.providers.spottingEligibility!.fill(this.grid))
+          .then(
+            () => { this.spottingStatus = 'ready'; },
+            (error: unknown) => {
+              this.spottingStatus = 'unavailable';
+              this.spottingError = error instanceof Error ? error.message : String(error);
+              throw error;
+            },
+          ),
+      );
     }
     if (pending.length === 0) {
       try {

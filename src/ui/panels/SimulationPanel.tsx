@@ -11,6 +11,12 @@ export function SimulationPanel() {
   const moistureData = useSimStore((s) => s.moistureData);
   const moistureLivePolicy = useSimStore((s) => s.moistureLivePolicy);
   const moistureSnapshots = useSimStore((s) => s.moistureSnapshots) ?? [];
+  const engineStatus = useSimStore((s) => s.engineStatus ?? 'loading');
+  const engineDetail = useSimStore((s) => s.engineDetail ?? 'Waiting for complete declared inputs…');
+  const inputProfile = useSimStore((s) => s.inputProfile ?? 'live');
+  const completeProfiles = useSimStore((s) => s.completeProfiles) ?? [];
+  const captureStatus = useSimStore((s) => s.captureStatus ?? 'idle');
+  const captureDetail = useSimStore((s) => s.captureDetail ?? '');
   const spottingEnabled = useSimStore((s) => s.spottingEnabled ?? false);
   const spottingData = useSimStore((s) => s.spottingData ?? UNAVAILABLE_SPOTTING);
   const spottingTransportDisclosure = useSimStore((s) => s.spottingTransportDisclosure ?? 'RESEARCH-ONLY · SPHERICAL-PROXY');
@@ -20,10 +26,16 @@ export function SimulationPanel() {
   const setSpreadScale = useSimStore((s) => s.setSpreadScale);
   const rerollSeed = useSimStore((s) => s.rerollSeed);
   const captureViewArea = useSimStore((s) => s.captureViewArea);
-  const refreshMoistureSnapshots = useSimStore((s) => s.refreshMoistureSnapshots);
-  const replayMoistureSnapshot = useSimStore((s) => s.replayMoistureSnapshot);
-  const deleteMoistureSnapshot = useSimStore((s) => s.deleteMoistureSnapshot);
+  const refreshMoistureSnapshots = useSimStore((s) => s.refreshMoistureSnapshots ?? (async () => undefined));
+  const replayMoistureSnapshot = useSimStore((s) => s.replayMoistureSnapshot ?? (() => undefined));
+  const deleteMoistureSnapshot = useSimStore((s) => s.deleteMoistureSnapshot ?? (async () => undefined));
   const setMoistureLivePolicy = useSimStore((s) => s.setMoistureLivePolicy);
+  const refreshCompleteProfiles = useSimStore((s) => s.refreshCompleteProfiles ?? (async () => undefined));
+  const saveCompleteOfflineProfile = useSimStore((s) => s.saveCompleteOfflineProfile ?? (async () => undefined));
+  const retryLive = useSimStore((s) => s.retryLive ?? (() => undefined));
+  const retryOfflineFallback = useSimStore((s) => s.retryOfflineFallback ?? (() => undefined));
+  const cancelReplacement = useSimStore((s) => s.cancelReplacement ?? (() => undefined));
+  const canInteract = engineStatus === 'ready';
 
   return (
     <section className="panel">
@@ -31,13 +43,25 @@ export function SimulationPanel() {
         <h2 className="panel-title">SIMULATION</h2>
         <span className="panel-sub">DETERMINISTIC CA</span>
       </header>
-
+      <div className="ctl-row" title={engineDetail}>
+        <span className="ctl-label">INPUT GENERATION</span>
+        <span className="ctl-value ctl-detail">{engineDetail}</span>
+        <span className={`badge badge-${engineStatus}`}>{engineStatus.toUpperCase()}</span>
+      </div>
+      {engineStatus === 'superseded' && <p className="panel-note">The prior run remains as non-interactive visual context while its replacement is prepared privately.</p>}
+      {engineStatus === 'error' && (
+        <div className="ctl-row">
+          <span className="ctl-label">RECOVERY</span>
+          <button type="button" className="mini-btn" onClick={retryLive}>RETRY LIVE</button>
+          <button type="button" className="mini-btn" onClick={cancelReplacement}>CANCEL</button>
+        </div>
+      )}
       <div className="ctl-row">
         <span className="ctl-label">AREA</span>
         <span className="ctl-value">
           {gridInfo.cols} × {gridInfo.rows} · {Math.round(gridInfo.cellSizeM)} M/CELL
         </span>
-        <button type="button" className="mini-btn" onClick={captureViewArea} title="Rebuild the grid over the current map view">
+        <button type="button" className="mini-btn" disabled={!canInteract} onClick={captureViewArea} title="Prepare a replacement grid over the current map view">
           CAPTURE VIEW
         </button>
       </div>
@@ -45,7 +69,7 @@ export function SimulationPanel() {
       <div className="ctl-row">
         <span className="ctl-label">SEED</span>
         <span className="ctl-value">{gridInfo.seed}</span>
-        <button type="button" className="mini-btn" onClick={rerollSeed} title="Rebuild inputs with a new simulation seed">
+        <button type="button" className="mini-btn" disabled={!canInteract} onClick={rerollSeed} title="Prepare complete inputs with a new simulation seed">
           NEW SEED
         </button>
       </div>
@@ -70,8 +94,8 @@ export function SimulationPanel() {
       )}
       <div className="ctl-row" role="radiogroup" aria-label="100-hour gridMET freshness policy">
         <span className="ctl-label">100H LIVE POLICY</span>
-        <button type="button" role="radio" aria-checked={moistureLivePolicy === 'verified'} className="mini-btn" disabled={moistureData?.replay} onClick={() => setMoistureLivePolicy('verified')}>VERIFIED ≤48H</button>
-        <button type="button" role="radio" aria-checked={moistureLivePolicy === 'degraded'} className="mini-btn" disabled={moistureData?.replay} onClick={() => setMoistureLivePolicy('degraded')}>DEGRADED ≤72H</button>
+        <button type="button" role="radio" aria-checked={moistureLivePolicy === 'verified'} className="mini-btn" disabled={!canInteract || moistureData?.replay} onClick={() => setMoistureLivePolicy('verified')}>VERIFIED ≤48H</button>
+        <button type="button" role="radio" aria-checked={moistureLivePolicy === 'degraded'} className="mini-btn" disabled={!canInteract || moistureData?.replay} onClick={() => setMoistureLivePolicy('degraded')}>DEGRADED ≤72H</button>
       </div>
       {moistureLivePolicy === 'degraded' && !moistureData?.replay && (
         <p className="panel-note">
@@ -83,7 +107,7 @@ export function SimulationPanel() {
         <span className="ctl-label">EMBER SPOTTING</span>
         <span className="ctl-value ctl-detail">{spottingData.detail}</span>
         <label className="switch" title="Enable research-only nonlocal ember proposals">
-          <input type="checkbox" checked={spottingEnabled} disabled={spottingData.mode !== 'ready'} onChange={(event) => setSpottingEnabled(event.target.checked)} />
+          <input type="checkbox" checked={spottingEnabled} disabled={!canInteract || spottingData.mode !== 'ready'} onChange={(event) => setSpottingEnabled(event.target.checked)} />
           <span>ON</span>
         </label>
         <span className={`badge badge-${spottingData.mode}`}>{spottingData.mode.toUpperCase()}</span>
@@ -104,17 +128,35 @@ export function SimulationPanel() {
         </div>
       ))}
       <div className="ctl-row">
+        <span className="ctl-label">COMPLETE OFFLINE PROFILE</span>
+        <button type="button" className="mini-btn" disabled={!canInteract || inputProfile !== 'live' || captureStatus === 'saving'} onClick={() => void saveCompleteOfflineProfile()}>SAVE COMPLETE PROFILE</button>
+        <button type="button" className="mini-btn" onClick={() => void refreshCompleteProfiles()}>REFRESH LOCAL</button>
+      </div>
+      {captureDetail && <p className="panel-note" data-status={captureStatus}>{captureDetail}</p>}
+      {completeProfiles.map((profile) => {
+        const ageHours = ((Date.now() - profile.capturedAtMs) / 3_600_000).toFixed(1);
+        return (
+          <div className="ctl-row" key={profile.id}>
+            <span className="ctl-value ctl-detail">
+              REPLAY OF {new Date(profile.capturedAtMs).toISOString()} · {ageHours}H old · moisture valid {profile.sourceValidTimes.moistureRequestedMs == null ? 'unknown' : new Date(profile.sourceValidTimes.moistureRequestedMs).toISOString()} · {profile.id}
+            </span>
+            {engineStatus === 'error' && <button type="button" className="mini-btn" onClick={() => retryOfflineFallback(profile.id)}>RETRY OFFLINE</button>}
+          </div>
+        );
+      })}
+      <p className="panel-note">Offline fallback replays only a deliberately saved complete live profile with matching area, grid, seed, configuration, and every verified artifact hash. It is not a claim about current conditions.</p>
+      <div className="ctl-row">
         <span className="ctl-label">MOISTURE-INPUT REPLAY</span>
         <button type="button" className="mini-btn" onClick={() => void refreshMoistureSnapshots?.()}>REFRESH LOCAL</button>
       </div>
       {moistureSnapshots.map((snapshot) => (
         <div className="ctl-row" key={snapshot.id}>
-          <span className="ctl-value ctl-detail">{new Date(snapshot.requestedTimeMs).toISOString()} · {snapshot.geometry.bbox.west.toFixed(2)},{snapshot.geometry.bbox.south.toFixed(2)}–{snapshot.geometry.bbox.east.toFixed(2)},{snapshot.geometry.bbox.north.toFixed(2)} · {snapshot.livePolicy.toUpperCase()} LIVE · {snapshot.id}</span>
-          <button type="button" className="mini-btn" onClick={() => replayMoistureSnapshot?.(snapshot.id)}>REPLAY</button>
+          <span className="ctl-value ctl-detail">{new Date(snapshot.requestedTimeMs).toISOString()} · {snapshot.geometry.bbox.west.toFixed(2)},{snapshot.geometry.bbox.south.toFixed(2)}–{snapshot.geometry.bbox.east.toFixed(2)},{snapshot.geometry.bbox.north.toFixed(2)} · retained source bytes only · {snapshot.id}</span>
+          <button type="button" className="mini-btn" disabled={!canInteract} onClick={() => replayMoistureSnapshot(snapshot.id)}>REPLAY</button>
           <button type="button" className="mini-btn" onClick={() => void deleteMoistureSnapshot?.(snapshot.id)}>DELETE</button>
         </div>
       ))}
-      <p className="panel-note">Moisture-input replay restores retained source bytes only—not fuels, elevation, weather selection, ignition/fire state, RNG, or a complete simulation run. Local browser storage may be evicted.</p>
+      <p className="panel-note">A moisture cache is not a runnable simulation profile. It cannot substitute fuels, elevation, weather, EVT eligibility, configuration, or a complete manifest.</p>
 
 
       <Slider

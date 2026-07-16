@@ -1,6 +1,5 @@
 import { fromArrayBuffer } from 'geotiff';
 import { FBFM, FUEL_BY_CODE } from '../types';
-import { syntheticFuel } from './synthetic';
 import type { LayerProvider } from './providers';
 import type { SimGrid } from '../grid';
 
@@ -16,9 +15,9 @@ import type { SimGrid } from '../grid';
  * grid-cell center to its source pixel (nearest neighbor) using the raster's
  * own origin and pixel scale.
  *
- * Coverage is CONUS; grids outside it (or offline sessions) keep the
- * synthetic mosaic written first, and the status callback reports the
- * fallback so the UI can badge the layer honestly.
+ * Coverage is CONUS. A live request must completely prepare before its
+ * private generation can publish; offline recovery is supplied by an explicit
+ * captured complete profile, never by an invented fuel mosaic.
  */
 const IMAGE_SERVER =
   'https://lfps.usgs.gov/arcgis/rest/services/Landfire_LF2024/LF2024_FBFM40_CONUS/ImageServer';
@@ -26,7 +25,7 @@ const FETCH_TIMEOUT_MS = 20_000;
 const MAX_REQUEST_SIZE = 2048;
 
 export interface FuelDataStatus {
-  mode: 'loading' | 'live' | 'synthetic';
+  mode: 'loading' | 'live' | 'replay' | 'error';
   detail: string;
 }
 
@@ -79,7 +78,7 @@ export function applyFbfmRaster(grid: SimGrid, raster: FbfmRaster): number {
   return unknown;
 }
 
-export async function fetchFbfm40(grid: SimGrid): Promise<FbfmRaster> {
+export async function fetchFbfm40(grid: SimGrid, signal?: AbortSignal): Promise<FbfmRaster> {
   const { west, south, east, north } = grid.bbox;
   // Because the server fits the bbox inside `size` preserving degree aspect,
   // a square request sized by the LONGER degree axis comes back at ~native
@@ -95,7 +94,7 @@ export async function fetchFbfm40(grid: SimGrid): Promise<FbfmRaster> {
     `&bboxSR=4326&imageSR=4326&size=${size},${size}` +
     '&format=tiff&pixelType=S16&interpolation=RSP_NearestNeighbor&f=image';
 
-  const res = await fetch(url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+  const res = await fetch(url, { signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(FETCH_TIMEOUT_MS)]) : AbortSignal.timeout(FETCH_TIMEOUT_MS) });
   const contentType = res.headers.get('content-type') ?? '';
   if (!res.ok) throw new Error(`LANDFIRE HTTP ${res.status}`);
   // ArcGIS quirk: errors come back as HTTP 200 with a JSON body.
@@ -124,31 +123,41 @@ export async function fetchFbfm40(grid: SimGrid): Promise<FbfmRaster> {
 }
 
 /**
- * Synthetic-first live provider: fallback fuel is written immediately and
- * real data overwrites it when available. The engine remains blocked until
- * this fetch settles and every other mandatory provider is ready.
+ * Live-only LANDFIRE provider. It stages decoded raster data and commits it
+ * only after the complete request succeeds; failures reject the private
+ * generation so recovery remains an explicit operator choice.
  */
 export function landfireFuel(onStatus?: (status: FuelDataStatus) => void): LayerProvider {
+  let activeRequest: AbortController | null = null;
   return {
     id: 'fuel-landfire',
     source: { name: 'LANDFIRE LF2024 FBFM40', mode: 'live', url: 'https://landfire.gov/fuel/fbfm40' },
     async fill(grid) {
-      syntheticFuel.fill(grid);
-      onStatus?.({ mode: 'loading', detail: 'Fetching LANDFIRE FBFM40…' });
+      activeRequest?.abort();
+      const request = new AbortController();
+      activeRequest = request;
+      onStatus?.({ mode: 'loading', detail: 'Fetching complete LANDFIRE FBFM40…' });
       try {
-        const raster = await fetchFbfm40(grid);
-        const unknown = applyFbfmRaster(grid, raster);
+        const raster = await fetchFbfm40(grid, request.signal);
+        if (request.signal.aborted) return;
+        const staged = new Uint8Array(grid.size);
+        const stagingGrid = { ...grid, fuel: staged } as SimGrid;
+        const unknown = applyFbfmRaster(stagingGrid, raster);
+        if (request.signal.aborted) return;
+        grid.fuel.set(staged);
         const pct = ((100 * unknown) / grid.size).toFixed(0);
-        onStatus?.({
-          mode: 'live',
-          detail: unknown > 0 ? `LF2024 · ${pct}% outside coverage → barren` : 'LF2024 · 30 m native',
-        });
-      } catch (err) {
-        onStatus?.({
-          mode: 'synthetic',
-          detail: `Fallback: ${err instanceof Error ? err.message : String(err)}`,
-        });
+        onStatus?.({ mode: 'live', detail: unknown > 0 ? `LF2024 · ${pct}% outside coverage → barren` : 'LF2024 · 30 m native' });
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        onStatus?.({ mode: 'error', detail });
+        throw error;
+      } finally {
+        if (activeRequest === request) activeRequest = null;
       }
+    },
+    dispose() {
+      activeRequest?.abort();
+      activeRequest = null;
     },
   };
 }

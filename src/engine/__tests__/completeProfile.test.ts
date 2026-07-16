@@ -1,0 +1,61 @@
+import { describe, expect, it } from 'vitest';
+import { CompleteProfileUnavailableError, MemoryCompleteProfileStore, exactProfileConfiguration, profileProviders, type CompleteProfile, type CompleteProfileConfiguration } from '../data/completeProfile';
+import { sha256 } from '../data/moistureStorage';
+import { SimGrid } from '../grid';
+
+const configuration: CompleteProfileConfiguration = {
+  seed: 74,
+  rows: 2,
+  cols: 3,
+  cellSizeM: 30,
+  bbox: { west: -121.1, east: -121.0, south: 39.7, north: 39.8 },
+  crs: 'EPSG:4326',
+  environment: { windSpeedMps: 3, windFromDeg: 270, relHumidityPct: 25, airTempC: 29 },
+  tuning: { spreadScale: 1, maxSpreadProb: 1, minutesPerTick: 1 },
+  factorOverrides: {},
+  spottingEnabled: false,
+};
+
+async function profile(): Promise<CompleteProfile> {
+  const payloads = {
+    elevation: new Float32Array([100, 101, 102, 103, 104, 105]).buffer,
+    fuel: new Uint8Array([101, 102, 103, 104, 105, 106]).buffer,
+    moisture1h: new Float32Array([4, 4, 4, 4, 4, 4]).buffer,
+    moisture10h: new Float32Array([6, 6, 6, 6, 6, 6]).buffer,
+    moisture100h: new Float32Array([8, 8, 8, 8, 8, 8]).buffer,
+    evt: new Int16Array([7035, 7035, 7035, 7035, 7035, 7035]).buffer,
+  };
+  const artifacts = Object.fromEntries(await Promise.all(Object.entries(payloads).map(async ([name, bytes]) => [name, { sha256: await sha256(bytes), byteLength: bytes.byteLength }]))) as CompleteProfile['manifest']['artifacts'];
+  return { manifest: { schemaVersion: 1, id: `cp1-1700000000000-${artifacts.elevation.sha256.slice(0, 16)}`, capturedAtMs: 1_700_000_000_000, sourceProfile: 'live-capture', sourceModes: { elevation: 'live', fuel: 'live', moisture: 'live', evt: 'live' }, sourceValidTimes: { moistureRequestedMs: 1_699_999_200_000, moistureGridMetMs: 1_699_920_000_000 }, configuration, artifacts }, ...payloads };
+}
+
+describe('explicit complete offline profiles', () => {
+  it('retains every mandatory artifact with hashes and installs only a verified exact match', async () => {
+    const store = new MemoryCompleteProfileStore();
+    const saved = await profile();
+    await store.save(saved);
+    const source = await store.load(saved.manifest.id);
+    const providers = profileProviders(() => Promise.resolve(source), configuration, () => undefined);
+    const grid = new SimGrid(configuration);
+    await Promise.all([providers.elevation.fill(grid), providers.fuel.fill(grid), providers.deadFuelMoisture.fill(grid), providers.spottingEligibility!.fill(grid)]);
+    expect(grid.elevation).toEqual(new Float32Array(saved.elevation));
+    expect(grid.fuel).toEqual(new Uint8Array(saved.fuel));
+    expect(grid.deadFuelMoisture1hPct).toEqual(new Float32Array(saved.moisture1h));
+    expect(grid.deadFuelMoisture10hPct).toEqual(new Float32Array(saved.moisture10h));
+    expect(grid.deadFuelMoisture100hPct).toEqual(new Float32Array(saved.moisture100h));
+    expect(grid.evt).toEqual(new Int16Array(saved.evt));
+    expect(exactProfileConfiguration(configuration, { ...configuration, seed: configuration.seed + 1 })).toBe(false);
+  });
+
+  it('rejects corruption and configuration drift before an offline provider can install any input', async () => {
+    const store = new MemoryCompleteProfileStore();
+    const saved = await profile();
+    await store.save(saved);
+    const corrupt = await store.load(saved.manifest.id);
+    new Uint8Array(corrupt.fuel)[0] ^= 0xff;
+    await expect(store.save(corrupt)).rejects.toBeInstanceOf(CompleteProfileUnavailableError);
+    const mismatch = { ...configuration, cols: configuration.cols + 1 };
+    const providers = profileProviders(() => store.load(saved.manifest.id), mismatch, () => undefined);
+    await expect(providers.elevation.fill(new SimGrid(mismatch))).rejects.toThrow(/exactly match/);
+  });
+});

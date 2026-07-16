@@ -1,0 +1,180 @@
+import type { BBox, EnvironmentState, SimTuning } from '../types';
+import { sha256 } from './moistureStorage';
+import type { DataSourceRef, ProviderSet } from './providers';
+
+export const COMPLETE_PROFILE_SCHEMA_VERSION = 1;
+export const COMPLETE_PROFILE_DB_NAME = 'emberline-complete-input-profiles-v1';
+export const COMPLETE_PROFILE_ARTIFACTS = ['elevation', 'fuel', 'moisture1h', 'moisture10h', 'moisture100h', 'evt'] as const;
+type ArtifactName = typeof COMPLETE_PROFILE_ARTIFACTS[number];
+
+export interface CompleteProfileConfiguration {
+  readonly seed: number;
+  readonly rows: number;
+  readonly cols: number;
+  readonly cellSizeM: number;
+  readonly bbox: BBox;
+  readonly crs: 'EPSG:4326';
+  readonly environment: EnvironmentState;
+  readonly tuning: Pick<SimTuning, 'spreadScale' | 'maxSpreadProb' | 'minutesPerTick'>;
+  readonly factorOverrides: Readonly<Record<string, { readonly enabled: boolean; readonly weight: number }>>;
+  readonly spottingEnabled: boolean;
+}
+
+export interface CompleteProfileArtifact {
+  readonly sha256: string;
+  readonly byteLength: number;
+}
+
+export interface CompleteProfileManifest {
+  readonly schemaVersion: 1;
+  readonly id: string;
+  readonly capturedAtMs: number;
+  readonly sourceProfile: 'live-capture';
+  readonly sourceModes: Readonly<Record<'elevation' | 'fuel' | 'moisture' | 'evt', 'live'>>;
+  readonly sourceValidTimes: { readonly moistureRequestedMs: number | null; readonly moistureGridMetMs: number | null };
+  readonly configuration: CompleteProfileConfiguration;
+  readonly artifacts: Readonly<Record<ArtifactName, CompleteProfileArtifact>>;
+}
+
+export interface CompleteProfilePayloads {
+  readonly elevation: ArrayBuffer;
+  readonly fuel: ArrayBuffer;
+  readonly moisture1h: ArrayBuffer;
+  readonly moisture10h: ArrayBuffer;
+  readonly moisture100h: ArrayBuffer;
+  readonly evt: ArrayBuffer;
+}
+
+export interface CompleteProfile extends CompleteProfilePayloads { readonly manifest: CompleteProfileManifest }
+export class CompleteProfileUnavailableError extends Error {
+  constructor(detail: string) { super(`COMPLETE PROFILE UNAVAILABLE: ${detail}`); this.name = 'CompleteProfileUnavailableError'; }
+}
+
+function copy(bytes: ArrayBuffer): ArrayBuffer { return bytes.slice(0); }
+function validNumber(value: unknown, label: string): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) throw new CompleteProfileUnavailableError(`${label} is malformed`);
+  return value;
+}
+function record(value: unknown, label: string): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new CompleteProfileUnavailableError(`${label} is malformed`);
+  return value as Record<string, unknown>;
+}
+function validBbox(value: unknown): BBox {
+  const box = record(value, 'configuration.bbox');
+  const west = validNumber(box.west, 'configuration.bbox.west'); const east = validNumber(box.east, 'configuration.bbox.east');
+  const south = validNumber(box.south, 'configuration.bbox.south'); const north = validNumber(box.north, 'configuration.bbox.north');
+  if (!(west < east && south < north)) throw new CompleteProfileUnavailableError('configuration bbox is invalid');
+  return { west, east, south, north };
+}
+function exactBbox(a: BBox, b: BBox): boolean { return a.west === b.west && a.east === b.east && a.south === b.south && a.north === b.north; }
+function artifacts(value: unknown): Record<ArtifactName, CompleteProfileArtifact> {
+  const source = record(value, 'artifacts'); const output = {} as Record<ArtifactName, CompleteProfileArtifact>;
+  for (const name of COMPLETE_PROFILE_ARTIFACTS) {
+    const artifact = record(source[name], `artifacts.${name}`);
+    if (typeof artifact.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(artifact.sha256)) throw new CompleteProfileUnavailableError(`artifacts.${name}.sha256 is malformed`);
+    const byteLength = validNumber(artifact.byteLength, `artifacts.${name}.byteLength`);
+    if (!Number.isSafeInteger(byteLength) || byteLength <= 0) throw new CompleteProfileUnavailableError(`artifacts.${name}.byteLength is malformed`);
+    output[name] = { sha256: artifact.sha256, byteLength };
+  }
+  return output;
+}
+
+/** Runtime-check persisted records before they are allowed to construct an engine. */
+export function parseCompleteProfileManifest(value: unknown): CompleteProfileManifest {
+  const source = record(value, 'manifest');
+  if (source.schemaVersion !== COMPLETE_PROFILE_SCHEMA_VERSION || typeof source.id !== 'string' || !/^cp1-[0-9]+-[a-f0-9]{16}$/.test(source.id)) throw new CompleteProfileUnavailableError('manifest identity is malformed');
+  const capturedAtMs = validNumber(source.capturedAtMs, 'capturedAtMs');
+  if (!Number.isSafeInteger(capturedAtMs)) throw new CompleteProfileUnavailableError('capturedAtMs is malformed');
+  if (source.sourceProfile !== 'live-capture') throw new CompleteProfileUnavailableError('profile did not originate from a live capture');
+  const modes = record(source.sourceModes, 'sourceModes');
+  for (const name of ['elevation', 'fuel', 'moisture', 'evt'] as const) if (modes[name] !== 'live') throw new CompleteProfileUnavailableError(`sourceModes.${name} is not live`);
+  const configurationSource = record(source.configuration, 'configuration');
+  const seed = validNumber(configurationSource.seed, 'configuration.seed'); const rows = validNumber(configurationSource.rows, 'configuration.rows'); const cols = validNumber(configurationSource.cols, 'configuration.cols'); const cellSizeM = validNumber(configurationSource.cellSizeM, 'configuration.cellSizeM');
+  if (!Number.isSafeInteger(seed) || !Number.isSafeInteger(rows) || !Number.isSafeInteger(cols) || rows < 1 || cols < 1 || cellSizeM <= 0 || configurationSource.crs !== 'EPSG:4326') throw new CompleteProfileUnavailableError('configuration is malformed');
+  const environmentSource = record(configurationSource.environment, 'configuration.environment');
+  const environment: EnvironmentState = {
+    windSpeedMps: validNumber(environmentSource.windSpeedMps, 'configuration.environment.windSpeedMps'),
+    windFromDeg: validNumber(environmentSource.windFromDeg, 'configuration.environment.windFromDeg'),
+    relHumidityPct: validNumber(environmentSource.relHumidityPct, 'configuration.environment.relHumidityPct'),
+    airTempC: validNumber(environmentSource.airTempC, 'configuration.environment.airTempC'),
+  };
+  const tuningSource = record(configurationSource.tuning, 'configuration.tuning');
+  const tuning = { spreadScale: validNumber(tuningSource.spreadScale, 'configuration.tuning.spreadScale'), maxSpreadProb: validNumber(tuningSource.maxSpreadProb, 'configuration.tuning.maxSpreadProb'), minutesPerTick: validNumber(tuningSource.minutesPerTick, 'configuration.tuning.minutesPerTick') };
+  const overrides = record(configurationSource.factorOverrides, 'configuration.factorOverrides');
+  const factorOverrides: Record<string, { enabled: boolean; weight: number }> = {};
+  for (const [id, raw] of Object.entries(overrides)) { const factor = record(raw, `configuration.factorOverrides.${id}`); if (typeof factor.enabled !== 'boolean') throw new CompleteProfileUnavailableError(`configuration.factorOverrides.${id}.enabled is malformed`); factorOverrides[id] = { enabled: factor.enabled, weight: validNumber(factor.weight, `configuration.factorOverrides.${id}.weight`) }; }
+  if (typeof configurationSource.spottingEnabled !== 'boolean') throw new CompleteProfileUnavailableError('configuration.spottingEnabled is malformed');
+  const validTimes = record(source.sourceValidTimes, 'sourceValidTimes');
+  for (const name of ['moistureRequestedMs', 'moistureGridMetMs'] as const) if (validTimes[name] !== null && !Number.isSafeInteger(validNumber(validTimes[name], `sourceValidTimes.${name}`))) throw new CompleteProfileUnavailableError(`sourceValidTimes.${name} is malformed`);
+  return { schemaVersion: 1, id: source.id, capturedAtMs, sourceProfile: 'live-capture', sourceModes: { elevation: 'live', fuel: 'live', moisture: 'live', evt: 'live' }, sourceValidTimes: { moistureRequestedMs: validTimes.moistureRequestedMs as number | null, moistureGridMetMs: validTimes.moistureGridMetMs as number | null }, configuration: { seed, rows, cols, cellSizeM, bbox: validBbox(configurationSource.bbox), crs: 'EPSG:4326', environment: { ...environment }, tuning, factorOverrides, spottingEnabled: configurationSource.spottingEnabled }, artifacts: artifacts(source.artifacts) };
+}
+
+export async function verifyCompleteProfile(profile: CompleteProfile): Promise<CompleteProfile> {
+  const manifest = parseCompleteProfileManifest(profile.manifest);
+  const cells = manifest.configuration.rows * manifest.configuration.cols;
+  const expectedBytes: Record<ArtifactName, number> = { elevation: cells * Float32Array.BYTES_PER_ELEMENT, fuel: cells, moisture1h: cells * Float32Array.BYTES_PER_ELEMENT, moisture10h: cells * Float32Array.BYTES_PER_ELEMENT, moisture100h: cells * Float32Array.BYTES_PER_ELEMENT, evt: cells * Int16Array.BYTES_PER_ELEMENT };
+  for (const name of COMPLETE_PROFILE_ARTIFACTS) {
+    const bytes = profile[name]; const artifact = manifest.artifacts[name];
+    if (!(bytes instanceof ArrayBuffer) || bytes.byteLength !== expectedBytes[name] || bytes.byteLength !== artifact.byteLength || await sha256(bytes) !== artifact.sha256) throw new CompleteProfileUnavailableError(`artifact ${name} is missing or corrupt`);
+  }
+  return { manifest, elevation: copy(profile.elevation), fuel: copy(profile.fuel), moisture1h: copy(profile.moisture1h), moisture10h: copy(profile.moisture10h), moisture100h: copy(profile.moisture100h), evt: copy(profile.evt) };
+}
+
+export function exactProfileConfiguration(a: CompleteProfileConfiguration, b: CompleteProfileConfiguration): boolean {
+  return a.seed === b.seed && a.rows === b.rows && a.cols === b.cols && a.cellSizeM === b.cellSizeM && a.crs === b.crs && exactBbox(a.bbox, b.bbox)
+    && JSON.stringify(a.environment) === JSON.stringify(b.environment) && JSON.stringify(a.tuning) === JSON.stringify(b.tuning)
+    && JSON.stringify(a.factorOverrides) === JSON.stringify(b.factorOverrides) && a.spottingEnabled === b.spottingEnabled;
+}
+
+export interface CompleteProfileStore { save(profile: CompleteProfile): Promise<void>; load(id: string): Promise<CompleteProfile>; list(): Promise<readonly CompleteProfileManifest[]>; delete(id: string): Promise<void> }
+export class MemoryCompleteProfileStore implements CompleteProfileStore {
+  readonly profiles = new Map<string, CompleteProfile>();
+  async save(profile: CompleteProfile): Promise<void> { const verified = await verifyCompleteProfile(profile); this.profiles.set(verified.manifest.id, verified); }
+  async load(id: string): Promise<CompleteProfile> { const profile = this.profiles.get(id); if (!profile) throw new CompleteProfileUnavailableError('profile is missing or evicted'); return verifyCompleteProfile(profile); }
+  async list(): Promise<readonly CompleteProfileManifest[]> { return [...this.profiles.values()].map((profile) => parseCompleteProfileManifest(profile.manifest)).sort((a, b) => b.capturedAtMs - a.capturedAtMs); }
+  async delete(id: string): Promise<void> { this.profiles.delete(id); }
+}
+
+function requestResult<T>(request: IDBRequest<T>): Promise<T> { const { promise, resolve, reject } = Promise.withResolvers<T>(); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error ?? new Error('IndexedDB request failed')); return promise; }
+function transactionDone(transaction: IDBTransaction): Promise<void> { const { promise, resolve, reject } = Promise.withResolvers<void>(); transaction.oncomplete = () => resolve(); transaction.onerror = () => reject(transaction.error ?? new Error('IndexedDB transaction failed')); transaction.onabort = () => reject(transaction.error ?? new Error('IndexedDB transaction aborted')); return promise; }
+export class IndexedDbCompleteProfileStore implements CompleteProfileStore {
+  constructor(private readonly dbName = COMPLETE_PROFILE_DB_NAME) {}
+  private async database(): Promise<IDBDatabase> { if (!globalThis.indexedDB) throw new Error('IndexedDB is unavailable; complete offline profiles cannot be saved'); const request = indexedDB.open(this.dbName, 1); request.onupgradeneeded = () => { if (!request.result.objectStoreNames.contains('profiles')) request.result.createObjectStore('profiles', { keyPath: 'manifest.id' }); }; return requestResult(request); }
+  async save(profile: CompleteProfile): Promise<void> { const verified = await verifyCompleteProfile(profile); const db = await this.database(); try { const tx = db.transaction('profiles', 'readwrite'); const done = transactionDone(tx); tx.objectStore('profiles').put(verified); await done; } finally { db.close(); } }
+  async load(id: string): Promise<CompleteProfile> { const db = await this.database(); try { const tx = db.transaction('profiles', 'readonly'); const profile = await requestResult(tx.objectStore('profiles').get(id)); await transactionDone(tx); if (!profile) throw new CompleteProfileUnavailableError('profile is missing or evicted'); return verifyCompleteProfile(profile as CompleteProfile); } finally { db.close(); } }
+  async list(): Promise<readonly CompleteProfileManifest[]> { const db = await this.database(); try { const tx = db.transaction('profiles', 'readonly'); const profiles = await requestResult(tx.objectStore('profiles').getAll()) as CompleteProfile[]; await transactionDone(tx); return profiles.map((profile) => parseCompleteProfileManifest(profile.manifest)).sort((a, b) => b.capturedAtMs - a.capturedAtMs); } finally { db.close(); } }
+  async delete(id: string): Promise<void> { const db = await this.database(); try { const tx = db.transaction('profiles', 'readwrite'); const done = transactionDone(tx); tx.objectStore('profiles').delete(id); await done; } finally { db.close(); } }
+}
+
+export function profileProviders(load: () => Promise<CompleteProfile>, expected: CompleteProfileConfiguration, status: (detail: string) => void): ProviderSet {
+  let loaded: Promise<CompleteProfile> | null = null;
+  const profile = () => loaded ??= load().then((value) => {
+    if (!exactProfileConfiguration(value.manifest.configuration, expected)) throw new CompleteProfileUnavailableError('profile configuration does not exactly match the failed replacement');
+    return value;
+  });
+  const source: DataSourceRef = { name: 'Captured complete live profile', mode: 'replay', note: 'Offline fallback selected explicitly by operator' };
+  return {
+    elevation: {
+      id: 'profile-elevation', source,
+      async fill(grid) { status('Validating captured complete offline profile…'); grid.elevation.set(new Float32Array((await profile()).elevation)); },
+    },
+    fuel: {
+      id: 'profile-fuel', source,
+      async fill(grid) { status('Validating captured complete offline profile…'); grid.fuel.set(new Uint8Array((await profile()).fuel)); },
+    },
+    deadFuelMoisture: {
+      id: 'profile-moisture', source,
+      async fill(grid) {
+        status('Validating captured complete offline profile…');
+        const data = await profile();
+        grid.deadFuelMoisture1hPct.set(new Float32Array(data.moisture1h));
+        grid.deadFuelMoisture10hPct.set(new Float32Array(data.moisture10h));
+        grid.deadFuelMoisture100hPct.set(new Float32Array(data.moisture100h));
+      },
+    },
+    spottingEligibility: {
+      id: 'profile-evt', source,
+      async fill(grid) { status('Validating captured complete offline profile…'); grid.evt.set(new Int16Array((await profile()).evt)); },
+    },
+  };
+}
