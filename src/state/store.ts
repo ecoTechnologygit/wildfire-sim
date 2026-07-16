@@ -16,7 +16,7 @@ import { exportRunBundle as encodeRunBundle, importRunBundle as decodeRunBundle,
 import { decodeNormalizedWeather, encodeNormalizedWeather } from '../engine/data/weatherProfile';
 import { FBFM40_ALBINI_APPROXIMATION_DISCLOSURE, type EmberEvent } from '../engine/spotting';
 import { CROWN_INITIATION_DISCLOSURE, CROWN_MIXED_VINTAGE_PROVENANCE, type CrownThresholdEvent } from '../engine/crown';
-import { TerrainWindEnvironmentField, type WindFieldSeries } from '../engine/data/windField';
+import { TerrainWindEnvironmentField, type WindBoundaryFrame, type WindFieldMesh, type WindFieldSeries, type WindSolveOptions } from '../engine/data/windField';
 import { preparedWindFieldProvider } from '../engine/data/windFieldProvider';
 import { ConstantEnvironmentField, DEFAULT_ENV, REFERENCE_CELL_M } from '../engine/types';
 import type { BBox, EnvironmentField, EnvironmentState, GridConfig, TickStats } from '../engine/types';
@@ -45,6 +45,13 @@ export interface TerrainWindSelection {
   readonly series: WindFieldSeries;
   readonly rawArtifacts: readonly PreparedRawArtifact[];
   readonly sourceUrl?: string;
+  readonly boundaryFrames?: readonly WindBoundaryFrame[];
+  readonly mesh?: WindFieldMesh;
+  readonly solveOptions?: WindSolveOptions;
+  readonly canopyHeightM?: readonly number[];
+  readonly lai?: readonly number[];
+  readonly lifeformClass?: readonly ('shrub' | 'grass' | 'crop' | 'urban' | 'snow' | 'bare' | 'forest' | 'water')[];
+  readonly waterState?: readonly boolean[];
 }
 
 export interface SimStore {
@@ -167,7 +174,7 @@ function buildGeneration(spec: GenerationSpec, retainedGenerationId: number | nu
   const onSpotting = (status: EvtDataStatus) => { if (generation.id !== id) return; generation.spotting = status; updatePending(generation); };
   const onCrown = (status: CbhDataStatus) => { if (generation.id !== id) return; generation.crown = status; updatePending(generation); };
   let providers: ProviderSet;
-  const terrainProvider = spec.terrainWind ? preparedWindFieldProvider(spec.terrainWind) : undefined;
+  const terrainProvider = spec.terrainWind ? preparedWindFieldProvider({ ...spec.terrainWind, onSolved: (series) => { generation.resolvedTerrainWind = { ...spec.terrainWind!, series }; generation.engine.environmentField = new TerrainWindEnvironmentField({ bbox: spec.grid.bbox, series, relativeHumidityPct: spec.env.relHumidityPct, airTempC: spec.env.airTempC }); Object.assign(generation.engine.env, weatherSample(generation.engine.environmentField, spec.grid.bbox)); } }) : undefined;
   if (replay) {
     let load: Promise<CompleteProfile> | null = null;
     const loadProfile = () => load ??= (spec.importedBundle
@@ -310,7 +317,7 @@ async function manifestFor(generation: Generation): Promise<RunManifest> {
   const windCapture = generation.providers.windField ? generation.providers.windField.takePrepared?.() ?? generation.providers.windField.prepared?.() : null;
   if (generation.resolvedTerrainWind && !windCapture) throw new Error('Solved terrain wind provider provenance is unavailable; retaining prior publication.');
   if (windCapture) {
-    const rawArtifacts = generation.resolvedTerrainWind ? [...windCapture.rawArtifacts, { role: 'solved-series', contentType: 'application/vnd.emberline.wind-series+json', sourceUrl: null, bytes: encodeWindSeries(generation.resolvedTerrainWind.series) }] : windCapture.rawArtifacts;
+    const rawArtifacts = generation.resolvedTerrainWind ? [...windCapture.rawArtifacts, { role: 'solved-series', contentType: 'application/vnd.emberline.wind-series+json', sourceUrl: null, bytes: await encodeWindSeries(generation.resolvedTerrainWind.series) }] : windCapture.rawArtifacts;
     prepared.windField = ownPreparedProviderResult({ ...windCapture, rawArtifacts });
   }
   /** Crown CBH is diagnostic-only: a successful capture registers under the dynamic `crown` role (raw audit bytes, no normalized artifact); accepted-unavailable crown state is omitted, never fabricated. */
@@ -414,12 +421,14 @@ async function manifestFor(generation: Generation): Promise<RunManifest> {
     moisture: { id: prepared.moisture.providerId, mode: inputMode(prepared.moisture), validTimesMs: [...providerValidTimes.moisture] },
     evt: { id: prepared.evt.providerId, mode: inputMode(prepared.evt), validTimesMs: [...providerValidTimes.evt] },
     weather: { id: prepared.weather.providerId, mode: inputMode(prepared.weather), validTimesMs: [...providerValidTimes.weather] },
+    ...(prepared.windField && generation.resolvedTerrainWind ? { windField: { id: prepared.windField.providerId, mode: 'captured' as const, validTimesMs: [...generation.resolvedTerrainWind.series.validTimesMs] } } : {}),
   };
   const normalizedArtifacts = {} as Record<NormalizedArtifactName, { sha256: string; byteLength: number }>;
   for (const artifact of artifacts) if (artifact.role === 'normalized') normalizedArtifacts[artifact.name as NormalizedArtifactName] = { sha256: artifact.sha256, byteLength: artifact.byteLength };
   const freshnessSources: RunManifest['freshnessPolicy']['sources'] = Object.fromEntries(Object.entries(manifestProviders).map(([role, provider]) => {
     const asserted = prepared[role].captureFreshness;
     if (asserted) return [role, { providerId: provider.providerId, basis: 'valid-time' as const, validTimeMs: asserted.validTimeMs, maxAgeMs: asserted.maxAgeMs }];
+    if (role === 'windField' && provider.validTimesMs.length > 0) return [role, { providerId: provider.providerId, basis: 'valid-time' as const, validTimeMs: provider.validTimesMs[0], maxAgeMs: Math.max(1, timestamp - provider.validTimesMs[0]) }];
     if (role === 'moisture' && provider.validTimesMs.length > 0) {
       const validTimeMs = generation.moisture.gridMetValidDayMs ?? provider.validTimesMs[0];
       const maxAgeMs = generation.moisture.gridMetFreshnessLimitMs ?? 72 * 60 * 60 * 1_000;
@@ -427,22 +436,26 @@ async function manifestFor(generation: Generation): Promise<RunManifest> {
     }
     return [role, { providerId: provider.providerId, basis: 'none' as const, validTimeMs: null, maxAgeMs: null }];
   }));
-  const windField = generation.spec.terrainWind ? {
-    methodVersion: generation.spec.terrainWind.series.provenance.methodVersion as string,
+  const solvedWindArtifact = artifacts.find((artifact) => artifact.role === 'raw' && artifact.sourceRelationship.sourceRole === 'windField' && artifact.name === 'solved-series');
+  const windSeries = generation.resolvedTerrainWind?.series;
+  const windField = windSeries && solvedWindArtifact ? {
+    methodVersion: windSeries.provenance.methodVersion as string,
     selectedWindMode: 'terrain-solved-10m' as const,
-    horizonStartMs: generation.spec.terrainWind.series.validTimesMs[0],
-    horizonEndMs: generation.spec.terrainWind.series.validTimesMs.at(-1)!,
-    frameHashes: await Promise.all(generation.spec.terrainWind.series.frames.map(async (frame) => crypto.subtle.digest('SHA-256', new Uint8Array([...new Uint8Array(frame.eastMps.buffer), ...new Uint8Array(frame.northMps.buffer), ...new Uint8Array(frame.verticalMps.buffer)]).buffer).then((digest) => Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')))),
+    horizonStartMs: windSeries.validTimesMs[0],
+    horizonEndMs: windSeries.validTimesMs.at(-1)!,
+    frameCount: 25 as const,
+    frameHashes: await Promise.all(windSeries.frames.map(async (frame) => crypto.subtle.digest('SHA-256', new Uint8Array([...new Uint8Array(frame.eastMps.buffer), ...new Uint8Array(frame.northMps.buffer), ...new Uint8Array(frame.verticalMps.buffer)]).buffer).then((digest) => Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')))),
+    solvedSeriesHash: solvedWindArtifact.sha256,
     rawHashes: prepared.windField?.rawArtifacts ? await Promise.all(prepared.windField.rawArtifacts.map(async (artifact) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', artifact.bytes)), (byte) => byte.toString(16).padStart(2, '0')).join(''))) : [],
-    normalizedHashes: await Promise.all(generation.spec.terrainWind.series.frames.map(async (frame) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new Uint8Array(frame.eastMps))), (byte) => byte.toString(16).padStart(2, '0')).join(''))),
+    normalizedHashes: await Promise.all(windSeries.frames.map(async (frame) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new Uint8Array(frame.eastMps))), (byte) => byte.toString(16).padStart(2, '0')).join(''))),
     sourceMetadata: { source: prepared.windField?.source.name ?? 'NOAA NBM trusted decoded capture', qa: 'bitmap=1; finite east/north components', sourceCellIdentities: 'validated NBM source lattice rows/cols' },
     mapping: 'component-wise source lattice to terrain mesh boundary bilinear mapping with bitmap/nodata checks',
-    equations: [generation.spec.terrainWind.series.diagnostics[0]?.equation ?? 'weighted continuity projection'],
+    equations: [windSeries.diagnostics[0]?.equation ?? 'weighted continuity projection'],
     constants: { kappa: 0.4, charnockAlpha: 0.018 },
-    mesh: generation.spec.terrainWind.series.diagnostics[0]?.mesh,
-    boundaries: generation.spec.terrainWind.series.diagnostics[0]?.boundary,
-    weights: generation.spec.terrainWind.series.diagnostics[0]?.weights,
-    convergence: { maxIterations: Math.max(...generation.spec.terrainWind.series.diagnostics.map((diagnostic) => diagnostic.iterations)), maxResidual: Math.max(...generation.spec.terrainWind.series.diagnostics.map((diagnostic) => diagnostic.residualLInf)), allConverged: true as const },
+    mesh: windSeries.diagnostics[0]?.mesh,
+    boundaries: windSeries.diagnostics[0]?.boundary,
+    weights: windSeries.diagnostics[0]?.weights,
+    convergence: { maxIterations: Math.max(...windSeries.diagnostics.map((diagnostic) => diagnostic.iterations)), maxResidual: Math.max(...windSeries.diagnostics.map((diagnostic) => diagnostic.residualLInf)), allConverged: true as const },
     disclosure: 'NBM ~2.5 km boundary gradients; solved 10 m diagnostic output, not a 30 m observation or forecast; mass-consistent, not CFD/eddy accurate',
   } : undefined;
   const draft: RunManifestDraft = {
@@ -690,7 +703,7 @@ export const useSimStore = create<SimStore>()((set, get) => {
       try {
         const weatherBytes = encodeNormalizedWeather(generation.spec.weather.field, generation.manifest!.providers.weather.providerId as 'manual-environment' | 'captured-environment' | 'open-meteo-forecast', generation.spec.env);
         const payloads = profilePayloads(generation.engine, weatherBytes);
-        const artifacts = {} as Record<keyof CompleteProfilePayloads, { sha256: string; byteLength: number }>;
+        const artifacts = {} as Record<string, { sha256: string; byteLength: number }>;
         for (const [name, bytes] of Object.entries(payloads) as [keyof CompleteProfilePayloads, ArrayBuffer][]) artifacts[name] = { sha256: await crypto.subtle.digest('SHA-256', bytes).then((digest) => Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')), byteLength: bytes.byteLength };
         const capturedAtMs = Date.now();
         const inputs = generation.manifest?.inputs;
@@ -706,7 +719,10 @@ export const useSimStore = create<SimStore>()((set, get) => {
           weather: { id: weatherId, mode: inputs.weather.mode, validTimesMs: [...inputs.weather.validTimesMs] },
           ...(generation.resolvedTerrainWind ? { windField: { id: 'captured-environment' as const, mode: 'captured' as const, validTimesMs: [...generation.resolvedTerrainWind.series.validTimesMs] } } : {}),
         };
-        const profile: CompleteProfile = { manifest: { schemaVersion: 1, id: `cp1-${capturedAtMs}-${artifacts.elevation.sha256.slice(0, 16)}`, capturedAtMs, sourceProfile: 'live-capture', inputs: profileInputs, configuration: configuration(generation.spec, generation.engine), artifacts }, ...payloads, ...(generation.resolvedTerrainWind ? { windField: generation.resolvedTerrainWind.series } : {}), providerResults: generation.providerResults };
+        const solvedWind = generation.resolvedTerrainWind ? generation.providerResults?.windField?.rawArtifacts.find((artifact) => artifact.role === 'solved-series') : undefined;
+        if (generation.resolvedTerrainWind && !solvedWind) throw new Error('Solved terrain wind artifact is unavailable for complete profile persistence.');
+        if (solvedWind) artifacts.windField = { sha256: await crypto.subtle.digest('SHA-256', solvedWind.bytes).then((digest) => Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')), byteLength: solvedWind.bytes.byteLength };
+        const profile: CompleteProfile = { manifest: { schemaVersion: 1, id: `cp1-${capturedAtMs}-${artifacts.elevation.sha256.slice(0, 16)}`, capturedAtMs, sourceProfile: 'live-capture', inputs: profileInputs, configuration: configuration(generation.spec, generation.engine), artifacts: artifacts as CompleteProfile['manifest']['artifacts'] }, ...payloads, ...(generation.resolvedTerrainWind && solvedWind ? { windField: generation.resolvedTerrainWind.series, windFieldArtifact: solvedWind.bytes } : {}), providerResults: generation.providerResults };
         await profileStorage.save(profile);
         if (published !== generation || !interactive()) return;
         set({ completeProfiles: await profileStorage.list(), captureStatus: 'saved', captureDetail: `Saved complete live profile ${profile.manifest.id}; captured ${new Date(capturedAtMs).toISOString()}.` });

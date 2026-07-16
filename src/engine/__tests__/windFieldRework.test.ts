@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { mapNbmFrameToBoundary } from '../data/nbmGrib';
-import { TerrainWindEnvironmentField, buildWindFieldSeries, solveWindFrame } from '../data/windField';
+import { TerrainWindEnvironmentField, buildWindFieldSeries, forestRaupachRoughness, solveWindFrame } from '../data/windField';
+import { preparedWindFieldProvider } from '../data/windFieldProvider';
 import { prepareWindFieldInWorker } from '../workers/windFieldWorker';
-
+import { SimGrid } from '../grid';
 function mesh(rows = 3, cols = 3) { return { rows, cols, levels: 4, cellSizeM: 30, terrainM: new Float32Array(Array.from({ length: rows * cols }, (_, i) => (i % cols) * 10)), levelFractions: [0, .25, .6, 1] }; }
 function boundary(rows = 3, cols = 3) { return { validTimeMs: 0, rows, cols, eastMps: new Float32Array(rows * cols).fill(5), northMps: new Float32Array(rows * cols).fill(2) }; }
 
@@ -28,5 +29,20 @@ describe('T11 clean-room 3-D wind contract', () => {
   });
   it('isolates source mutation and samples without allocating vector objects', () => {
     const source = buildWindFieldSeries([boundary(), { ...boundary(), validTimeMs: 1 }], mesh()); const field = new TerrainWindEnvironmentField({ bbox: { west: 0, south: 0, east: 1, north: 1 }, series: source }); const out = { windSpeedMps: 0, windFromDeg: 0, relHumidityPct: 0, airTempC: 0 }; source.frames[0].eastMps[0] = 999; field.sampleInto(.5, .5, out); expect(out.windSpeedMps).toBeLessThan(100);
+  });
+  it('consumes validated roughness/friction in the solved field and interpolates sigma vectors', () => {
+    const rough = forestRaupachRoughness(20, 3);
+    const properties = { z0M: new Float32Array(9).fill(rough.z0M), displacementM: new Float32Array(9).fill(rough.displacementM), frictionVelocityMps: new Float32Array(9).fill(rough.z0M), source: 'forest-raupach' as const };
+    const solved = solveWindFrame(boundary(), { ...mesh(), topHeightM: 100, surface: properties });
+    expect(solved.frame.eastMps.some((value) => value !== 5)).toBe(true);
+    expect(solved.frame.northMps.every(Number.isFinite)).toBe(true);
+  });
+  it('rejects budgets above hard 128 MiB and missing production roughness inputs', async () => {
+    const frames = Array.from({ length: 2 }, (_, i) => ({ ...boundary(), validTimeMs: i + 1 }));
+    await expect(prepareWindFieldInWorker(frames, mesh(), { forceInline: true, budget: { maxMemoryBytes: 128 * 1024 * 1024 + 1 } })).rejects.toThrow(/128 MiB/);
+    const series = buildWindFieldSeries(Array.from({ length: 25 }, (_, i) => ({ ...boundary(), validTimeMs: i + 1 })), mesh());
+    const provider = preparedWindFieldProvider({ series, boundaryFrames: frames, mesh: mesh(), rawArtifacts: [{ role: 'capture', contentType: 'application/grib2', sourceUrl: null, bytes: new ArrayBuffer(16) }] });
+    const grid = new SimGrid({ rows: 3, cols: 3, cellSizeM: 30, bbox: { west: 0, south: 0, east: 1, north: 1 }, seed: 1 });
+    await expect(provider.fill(grid)).rejects.toThrow(/roughness/);
   });
 });

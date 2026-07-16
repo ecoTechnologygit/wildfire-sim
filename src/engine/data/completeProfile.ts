@@ -64,6 +64,8 @@ export interface CompleteProfilePayloads {
 export interface CompleteProfile extends CompleteProfilePayloads {
   readonly manifest: CompleteProfileManifest;
   readonly windField?: WindFieldSeries;
+  /** Canonical solved-series bytes bound to manifest.artifacts.windField. */
+  readonly windFieldArtifact?: ArrayBuffer;
   /** T9 audit bytes/provenance; old T8 profiles remain parseable but are not portable. */
   readonly providerResults?: Readonly<Record<'elevation' | 'fuel' | 'moisture' | 'evt' | 'weather' | 'windField', PreparedProviderResult>>;
 }
@@ -108,6 +110,7 @@ function validBbox(value: unknown): BBox {
 function exactBbox(a: BBox, b: BBox): boolean { return a.west === b.west && a.east === b.east && a.south === b.south && a.north === b.north; }
 function artifacts(value: unknown): Record<ArtifactName, CompleteProfileArtifact> & { readonly windField?: CompleteProfileArtifact } {
   const source = record(value, 'artifacts'); const output = {} as Record<ArtifactName, CompleteProfileArtifact> & { windField?: CompleteProfileArtifact };
+  exactKeys(source, [...COMPLETE_PROFILE_ARTIFACTS, ...(source.windField === undefined ? [] : ['windField'])], 'artifacts');
   for (const name of COMPLETE_PROFILE_ARTIFACTS) {
     const artifact = record(source[name], `artifacts.${name}`);
     if (typeof artifact.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(artifact.sha256)) throw new CompleteProfileUnavailableError(`artifacts.${name}.sha256 is malformed`);
@@ -199,6 +202,7 @@ export function parseCompleteProfileManifest(value: unknown): CompleteProfileMan
   if (!Number.isSafeInteger(capturedAtMs)) throw new CompleteProfileUnavailableError('capturedAtMs is malformed');
   if (source.sourceProfile !== 'live-capture') throw new CompleteProfileUnavailableError('profile did not originate from a live capture');
   const inputsSource = record(source.inputs, 'inputs');
+  exactKeys(inputsSource, ['elevation', 'fuel', 'moisture', 'evt', 'weather', ...(inputsSource.windField === undefined ? [] : ['windField'])], 'inputs');
   const inputs = {} as Record<'elevation' | 'fuel' | 'moisture' | 'evt' | 'weather', CompleteProfileInputIdentity> & { windField?: CompleteProfileInputIdentity };
   for (const name of ['elevation', 'fuel', 'moisture', 'evt', 'weather'] as const) {
     const input = record(inputsSource[name], `inputs.${name}`);
@@ -216,11 +220,37 @@ export function parseCompleteProfileManifest(value: unknown): CompleteProfileMan
     inputs.windField = { id: 'captured-environment', mode: input.mode, validTimesMs: input.validTimesMs.map((time, index) => { const parsed = validNumber(time, `inputs.windField.validTimesMs[${index}]`); if (!Number.isSafeInteger(parsed)) throw new CompleteProfileUnavailableError(`inputs.windField.validTimesMs[${index}] is malformed`); return parsed; }) };
   }
   const configuration = parseCompleteProfileConfiguration(source.configuration);
-  return { schemaVersion: 1, id: source.id, capturedAtMs, sourceProfile: 'live-capture', inputs, configuration, artifacts: artifacts(source.artifacts) };
+  const parsedArtifacts = artifacts(source.artifacts);
+  const hasWindInput = inputs.windField !== undefined;
+  const hasWindArtifact = parsedArtifacts.windField !== undefined;
+  if (hasWindInput !== hasWindArtifact) throw new CompleteProfileUnavailableError('wind input and wind artifact declarations must have exact parity');
+  return { schemaVersion: 1, id: source.id, capturedAtMs, sourceProfile: 'live-capture', inputs, configuration, artifacts: parsedArtifacts };
 }
 
 function cloneWindSeries(series: WindFieldSeries): WindFieldSeries {
   return Object.freeze({ ...series, validTimesMs: Object.freeze([...series.validTimesMs]), frames: Object.freeze(series.frames.map((frame) => Object.freeze({ ...frame, eastMps: new Float32Array(frame.eastMps), northMps: new Float32Array(frame.northMps), verticalMps: new Float32Array(frame.verticalMps) }))), diagnostics: Object.freeze(series.diagnostics.map((diagnostic) => Object.freeze({ ...diagnostic, mesh: Object.freeze({ ...diagnostic.mesh, levelFractions: Object.freeze([...diagnostic.mesh.levelFractions]) }), boundary: Object.freeze({ ...diagnostic.boundary }), weights: Object.freeze({ ...diagnostic.weights }), solver: Object.freeze({ ...diagnostic.solver }) }))) });
+}
+function validateWindSeries(series: WindFieldSeries, expectedTimes: readonly number[]): void {
+  if (series.rows < 1 || series.cols < 1 || series.cellCount !== series.rows * series.cols || series.frames.length !== 25 || series.validTimesMs.length !== 25 || series.diagnostics.length !== 25) throw new CompleteProfileUnavailableError('wind field must contain exactly 25 frames with one diagnostic per frame');
+  if (expectedTimes.length !== 25 || expectedTimes.some((time, index) => time !== series.validTimesMs[index])) throw new CompleteProfileUnavailableError('wind field valid times do not match manifest');
+  for (let index = 0; index < series.frames.length; index++) {
+    const frame = series.frames[index];
+    if (frame.validTimeMs !== series.validTimesMs[index] || frame.levels < 2 || frame.eastMps.length !== series.cellCount || frame.northMps.length !== series.cellCount || frame.verticalMps.length !== series.cellCount * frame.levels) throw new CompleteProfileUnavailableError(`wind frame ${index} geometry is invalid`);
+    for (const value of [...frame.eastMps, ...frame.northMps, ...frame.verticalMps]) if (!Number.isFinite(value)) throw new CompleteProfileUnavailableError(`wind frame ${index} contains non-finite values`);
+    const diagnostic = series.diagnostics[index];
+    if (!diagnostic.converged || !Number.isFinite(diagnostic.residualLInf) || diagnostic.residualLInf < 0 || diagnostic.mesh.rows !== series.rows || diagnostic.mesh.cols !== series.cols || diagnostic.mesh.levels !== frame.levels || diagnostic.mesh.levelFractions.length !== frame.levels || diagnostic.mesh.levelFractions[0] !== 0 || diagnostic.mesh.levelFractions.at(-1) !== 1 || !(diagnostic.mesh.topHeightM > 0) || !Number.isFinite(diagnostic.mesh.topHeightM)) throw new CompleteProfileUnavailableError(`wind diagnostic ${index} is invalid`);
+  }
+  if (typeof series.provenance.methodVersion !== 'string' || series.provenance.methodVersion.length === 0 || series.provenance.heightM !== 10 || typeof series.provenance.equation !== 'string' || typeof series.provenance.boundary !== 'string') throw new CompleteProfileUnavailableError('wind provenance is incomplete or untrusted');
+}
+function assertWindArtifactBinding(series: WindFieldSeries, bytes: ArrayBuffer): void {
+  let parsed: any;
+  try { parsed = JSON.parse(new TextDecoder().decode(bytes)); } catch { throw new CompleteProfileUnavailableError('wind solved-series artifact is not valid JSON'); }
+  if (parsed.rows !== series.rows || parsed.cols !== series.cols || parsed.cellCount !== series.cellCount || JSON.stringify(parsed.validTimesMs) !== JSON.stringify(series.validTimesMs) || JSON.stringify(parsed.diagnostics) !== JSON.stringify(series.diagnostics) || JSON.stringify(parsed.provenance) !== JSON.stringify(series.provenance) || !Array.isArray(parsed.frames) || parsed.frames.length !== series.frames.length) throw new CompleteProfileUnavailableError('wind solved-series artifact does not bind the published series');
+  for (let index = 0; index < series.frames.length; index++) {
+    const expected = series.frames[index];
+    const actual = parsed.frames[index];
+    if (actual.validTimeMs !== expected.validTimeMs || actual.levels !== expected.levels || JSON.stringify(actual.eastMps) !== JSON.stringify([...expected.eastMps]) || JSON.stringify(actual.northMps) !== JSON.stringify([...expected.northMps]) || JSON.stringify(actual.verticalMps) !== JSON.stringify([...expected.verticalMps])) throw new CompleteProfileUnavailableError(`wind frame ${index} does not bind its artifact`);
+  }
 }
 export async function verifyCompleteProfile(profile: CompleteProfile): Promise<CompleteProfile> {
   const manifest = parseCompleteProfileManifest(profile.manifest);
@@ -230,10 +260,23 @@ export async function verifyCompleteProfile(profile: CompleteProfile): Promise<C
     const bytes = profile[name]; const artifact = manifest.artifacts[name];
     if (!(bytes instanceof ArrayBuffer) || bytes.byteLength !== expectedBytes[name] || bytes.byteLength !== artifact.byteLength || await sha256(bytes) !== artifact.sha256) throw new CompleteProfileUnavailableError(`artifact ${name} is missing or corrupt`);
   }
+  const hasWindManifest = manifest.inputs.windField !== undefined && manifest.artifacts.windField !== undefined;
+  if (hasWindManifest !== (profile.windField !== undefined) || hasWindManifest !== (profile.windFieldArtifact !== undefined)) throw new CompleteProfileUnavailableError('wind field, artifact, and manifest declarations must have exact parity');
+  if (hasWindManifest) {
+    validateWindSeries(profile.windField!, manifest.inputs.windField!.validTimesMs);
+    const artifact = manifest.artifacts.windField!;
+    if (profile.windFieldArtifact!.byteLength !== artifact.byteLength || await sha256(profile.windFieldArtifact!) !== artifact.sha256) throw new CompleteProfileUnavailableError('wind solved-series artifact is missing or corrupt');
+  }
   const providerResults = profile.providerResults
     ? Object.freeze(Object.fromEntries(Object.entries(profile.providerResults).map(([role, result]) => [role, copyPreparedProviderResult(result)]))) as CompleteProfile['providerResults']
     : undefined;
-  return { manifest, elevation: copy(profile.elevation), fuel: copy(profile.fuel), moisture1h: copy(profile.moisture1h), moisture10h: copy(profile.moisture10h), moisture100h: copy(profile.moisture100h), evt: copy(profile.evt), weather: copy(profile.weather), ...(profile.windField ? { windField: cloneWindSeries(profile.windField) } : {}), ...(providerResults ? { providerResults } : {}) };
+    if (hasWindManifest) assertWindArtifactBinding(profile.windField!, profile.windFieldArtifact!);
+  if (hasWindManifest) {
+    const windProvider = providerResults?.windField;
+    const solved = windProvider?.rawArtifacts.find((artifact) => artifact.role === 'solved-series');
+    if (!windProvider || !solved || solved.bytes.byteLength !== profile.windFieldArtifact!.byteLength || await sha256(solved.bytes) !== manifest.artifacts.windField!.sha256) throw new CompleteProfileUnavailableError('wind provider provenance does not bind solved-series artifact');
+  } else if (providerResults?.windField) throw new CompleteProfileUnavailableError('orphan wind provider provenance');
+  return { manifest, elevation: copy(profile.elevation), fuel: copy(profile.fuel), moisture1h: copy(profile.moisture1h), moisture10h: copy(profile.moisture10h), moisture100h: copy(profile.moisture100h), evt: copy(profile.evt), weather: copy(profile.weather), ...(profile.windField ? { windField: cloneWindSeries(profile.windField) } : {}), ...(profile.windFieldArtifact ? { windFieldArtifact: copy(profile.windFieldArtifact) } : {}), ...(providerResults ? { providerResults } : {}) };
 }
 export function exactProfileConfiguration(a: CompleteProfileConfiguration, b: CompleteProfileConfiguration): boolean {
   return a.seed === b.seed && a.rows === b.rows && a.cols === b.cols && a.cellSizeM === b.cellSizeM && a.crs === b.crs && exactBbox(a.bbox, b.bbox)

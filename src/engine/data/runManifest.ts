@@ -80,7 +80,7 @@ export interface RunManifest {
   readonly engine: typeof ENGINE_IDENTITY;
   readonly configuration: CompleteProfileConfiguration;
   readonly providers: Readonly<Record<string, RunProviderProvenance>>;
-  readonly inputs: Readonly<Record<RequiredProviderRole, RunInputIdentity>>;
+  readonly inputs: Readonly<Record<RequiredProviderRole, RunInputIdentity>> & { readonly windField?: RunInputIdentity };
   readonly weatherTimeline: { readonly currentTimeMs: number | null; readonly validTimesMs: readonly number[] };
   readonly freshnessPolicy: {
     readonly currentAgeExemptOnReplay: true;
@@ -94,7 +94,9 @@ export interface RunManifest {
     readonly selectedWindMode: 'terrain-solved-10m';
     readonly horizonStartMs: number;
     readonly horizonEndMs: number;
+    readonly frameCount: 25;
     readonly frameHashes: readonly string[];
+    readonly solvedSeriesHash: string;
     rawHashes?: readonly string[];
     normalizedHashes?: readonly string[];
     sourceMetadata?: Readonly<Record<string, unknown>>;
@@ -268,24 +270,33 @@ const NORMALIZED_CONTENT_TYPE: Readonly<Record<NormalizedArtifactName, string>> 
 function parseWindField(value: unknown): RunManifest['windField'] {
   if (value === undefined) return undefined;
   const wind = plainRecord(value, 'windField');
-  const keys = ['methodVersion', 'selectedWindMode', 'horizonStartMs', 'horizonEndMs', 'frameHashes', 'convergence', 'disclosure', 'rawHashes', 'normalizedHashes', 'sourceMetadata', 'sourceCellIdentities', 'mapping', 'equations', 'constants', 'mesh', 'boundaries', 'weights', 'benchmark'];
-  const actual = Object.keys(wind);
-  if (actual.some((key) => !keys.includes(key))) throw new RunManifestError('windField has unsupported fields');
+  const keys = ['methodVersion', 'selectedWindMode', 'horizonStartMs', 'horizonEndMs', 'frameCount', 'frameHashes', 'solvedSeriesHash', 'convergence', 'disclosure', 'rawHashes', 'normalizedHashes', 'sourceMetadata', 'sourceCellIdentities', 'mapping', 'equations', 'constants', 'mesh', 'boundaries', 'weights', 'benchmark'];
+  if (Object.keys(wind).some((key) => !keys.includes(key))) throw new RunManifestError('windField has unsupported fields');
   const methodVersion = text(wind.methodVersion, 'windField.methodVersion');
   if (wind.selectedWindMode !== 'terrain-solved-10m') throw new RunManifestError('windField.selectedWindMode must be terrain-solved-10m');
   const horizonStartMs = safeInteger(wind.horizonStartMs, 'windField.horizonStartMs');
   const horizonEndMs = safeInteger(wind.horizonEndMs, 'windField.horizonEndMs');
   if (horizonEndMs <= horizonStartMs) throw new RunManifestError('windField horizon is inverted');
-  if (!Array.isArray(wind.frameHashes) || wind.frameHashes.length < 1 || wind.frameHashes.some((hash) => typeof hash !== 'string' || !/^[a-f0-9]{64}$/.test(hash))) throw new RunManifestError('windField.frameHashes are malformed');
+  if (wind.frameCount !== 25 || !Array.isArray(wind.frameHashes) || wind.frameHashes.length !== 25 || wind.frameHashes.some((hash) => typeof hash !== 'string' || !/^[a-f0-9]{64}$/.test(hash))) throw new RunManifestError('windField requires exactly 25 valid frame hashes');
+  const solvedSeriesHash = text(wind.solvedSeriesHash, 'windField.solvedSeriesHash');
+  if (!/^[a-f0-9]{64}$/.test(solvedSeriesHash)) throw new RunManifestError('windField.solvedSeriesHash is malformed');
   const parseHashes = (name: string): string[] | undefined => { const value = wind[name]; if (value === undefined) return undefined; if (!Array.isArray(value) || value.some((hash) => typeof hash !== 'string' || !/^[a-f0-9]{64}$/.test(hash))) throw new RunManifestError(`windField.${name} is malformed`); return [...value] as string[]; };
   const convergence = plainRecord(wind.convergence, 'windField.convergence');
   exactKeys(convergence, ['maxIterations', 'maxResidual', 'allConverged'], 'windField.convergence');
   const maxIterations = safeInteger(convergence.maxIterations, 'windField.convergence.maxIterations');
   const maxResidual = finite(convergence.maxResidual, 'windField.convergence.maxResidual');
   if (maxIterations <= 0 || maxResidual < 0 || convergence.allConverged !== true) throw new RunManifestError('windField convergence is invalid');
-  const result: NonNullable<RunManifest['windField']> = { methodVersion, selectedWindMode: 'terrain-solved-10m', horizonStartMs, horizonEndMs, frameHashes: [...wind.frameHashes] as string[], convergence: { maxIterations, maxResidual, allConverged: true }, disclosure: text(wind.disclosure, 'windField.disclosure') };
+  const result: NonNullable<RunManifest['windField']> = { methodVersion, selectedWindMode: 'terrain-solved-10m', horizonStartMs, horizonEndMs, frameCount: 25, frameHashes: [...wind.frameHashes] as string[], solvedSeriesHash, convergence: { maxIterations, maxResidual, allConverged: true }, disclosure: text(wind.disclosure, 'windField.disclosure') };
   const rawHashes = parseHashes('rawHashes'); const normalizedHashes = parseHashes('normalizedHashes'); if (rawHashes) result.rawHashes = rawHashes; if (normalizedHashes) result.normalizedHashes = normalizedHashes;
-  if (wind.mapping !== undefined) result.mapping = text(wind.mapping, 'windField.mapping'); if (wind.equations !== undefined && Array.isArray(wind.equations)) result.equations = [...wind.equations] as string[]; if (wind.sourceCellIdentities !== undefined && Array.isArray(wind.sourceCellIdentities)) result.sourceCellIdentities = [...wind.sourceCellIdentities] as string[]; if (wind.sourceMetadata !== undefined) result.sourceMetadata = plainRecord(wind.sourceMetadata, 'windField.sourceMetadata'); if (wind.constants !== undefined) result.constants = plainRecord(wind.constants, 'windField.constants') as NonNullable<typeof result.constants>; if (wind.mesh !== undefined) result.mesh = plainRecord(wind.mesh, 'windField.mesh'); if (wind.boundaries !== undefined) result.boundaries = plainRecord(wind.boundaries, 'windField.boundaries') as NonNullable<typeof result.boundaries>; if (wind.weights !== undefined) result.weights = plainRecord(wind.weights, 'windField.weights') as NonNullable<typeof result.weights>; if (wind.benchmark !== undefined) result.benchmark = wind.benchmark as NonNullable<typeof result.benchmark>;
+  if (wind.mapping !== undefined) result.mapping = text(wind.mapping, 'windField.mapping');
+  if (wind.equations !== undefined) { if (!Array.isArray(wind.equations) || wind.equations.some((value) => typeof value !== 'string')) throw new RunManifestError('windField.equations is malformed'); result.equations = [...wind.equations] as string[]; }
+  if (wind.sourceCellIdentities !== undefined) { if (!Array.isArray(wind.sourceCellIdentities) || wind.sourceCellIdentities.some((value) => typeof value !== 'string' || value.length === 0)) throw new RunManifestError('windField.sourceCellIdentities is malformed'); result.sourceCellIdentities = [...wind.sourceCellIdentities] as string[]; }
+  if (wind.sourceMetadata !== undefined) result.sourceMetadata = plainRecord(wind.sourceMetadata, 'windField.sourceMetadata');
+  if (wind.constants !== undefined) result.constants = plainRecord(wind.constants, 'windField.constants') as NonNullable<typeof result.constants>;
+  if (wind.mesh !== undefined) result.mesh = plainRecord(wind.mesh, 'windField.mesh');
+  if (wind.boundaries !== undefined) result.boundaries = plainRecord(wind.boundaries, 'windField.boundaries') as NonNullable<typeof result.boundaries>;
+  if (wind.weights !== undefined) result.weights = plainRecord(wind.weights, 'windField.weights') as NonNullable<typeof result.weights>;
+  if (wind.benchmark !== undefined) result.benchmark = wind.benchmark as NonNullable<typeof result.benchmark>;
   return result;
 }
 
@@ -313,14 +324,24 @@ function parseDraft(source: Record<string, unknown>): RunManifestDraft {
     if (role !== 'fuel' && provider.normalization.decision !== 'none') throw new RunManifestError(`providers.${role} declares an impossible normalization`);
   }
   const inputSource = plainRecord(source.inputs, 'inputs');
-  exactKeys(inputSource, REQUIRED_PROVIDER_ROLES, 'inputs');
-  const inputs = {} as Record<RequiredProviderRole, RunInputIdentity>;
+  const hasWindProvider = 'windField' in providerSource;
+  const hasWindInput = 'windField' in inputSource;
+  if (hasWindProvider !== hasWindInput) throw new RunManifestError('wind input/provider declarations must have exact parity');
+  exactKeys(inputSource, hasWindInput ? [...REQUIRED_PROVIDER_ROLES, 'windField'] : REQUIRED_PROVIDER_ROLES, 'inputs');
+  const inputs = {} as Record<RequiredProviderRole, RunInputIdentity> & { windField?: RunInputIdentity };
   for (const role of REQUIRED_PROVIDER_ROLES) {
     const input = plainRecord(inputSource[role], `inputs.${role}`);
     exactKeys(input, ['id', 'mode', 'validTimesMs'], `inputs.${role}`);
     if (!['live', 'captured', 'manual'].includes(String(input.mode))) throw new RunManifestError(`inputs.${role}.mode is unsupported`);
     inputs[role] = { id: text(input.id, `inputs.${role}.id`), mode: input.mode as RunInputIdentity['mode'], validTimesMs: times(input.validTimesMs, `inputs.${role}.validTimesMs`) };
     if (inputs[role].id !== providers[role].providerId || !sameValues(inputs[role].validTimesMs, providers[role].validTimesMs)) throw new RunManifestError(`inputs.${role} does not match provider identity and valid times`);
+  }
+  if (hasWindInput) {
+    const input = plainRecord(inputSource.windField, 'inputs.windField');
+    exactKeys(input, ['id', 'mode', 'validTimesMs'], 'inputs.windField');
+    if (input.id !== providers.windField.providerId || input.mode !== 'captured' || !Array.isArray(input.validTimesMs)) throw new RunManifestError('inputs.windField identity is malformed');
+    inputs.windField = { id: text(input.id, 'inputs.windField.id'), mode: 'captured', validTimesMs: times(input.validTimesMs, 'inputs.windField.validTimesMs') };
+    if (!sameValues(inputs.windField.validTimesMs, providers.windField.validTimesMs) || inputs.windField.validTimesMs.length !== 25) throw new RunManifestError('inputs.windField valid times do not match provider');
   }
   const weather = plainRecord(source.weatherTimeline, 'weatherTimeline');
   exactKeys(weather, ['currentTimeMs', 'validTimesMs'], 'weatherTimeline');
@@ -364,6 +385,16 @@ function parseDraft(source: Record<string, unknown>): RunManifestDraft {
   const normalized = bundleArtifacts.filter((artifact) => artifact.role === 'normalized');
   if (normalized.length !== NORMALIZED_ARTIFACT_NAMES.length) throw new RunManifestError('normalized artifact required set is incomplete or contains extras');
   const rawArtifacts = bundleArtifacts.filter((artifact) => artifact.role === 'raw');
+  const parsedWind = source.windField === undefined ? undefined : parseWindField(source.windField);
+  const solvedWindArtifacts = rawArtifacts.filter((artifact) => artifact.sourceRelationship.sourceRole === 'windField' && artifact.name === 'solved-series');
+  const hasSolvedWindArtifact = solvedWindArtifacts.length === 1;
+  if (hasWindInput !== hasSolvedWindArtifact) throw new RunManifestError('wind input/provider/raw solved artifact declarations must have exact parity');
+  if (hasSolvedWindArtifact) {
+    const solved = solvedWindArtifacts[0];
+    if (solved.path !== 'raw/windField/01-solved-series.bin' || solved.sourceUrl !== null || solved.sourceRelationship.derivedFromPaths.length !== 0 || parsedWind === undefined || solved.sha256 !== parsedWind.solvedSeriesHash) throw new RunManifestError('wind solved artifact relationship/hash does not match manifest');
+    if (!parsedWind.rawHashes || !parsedWind.rawHashes.includes(solved.sha256)) throw new RunManifestError('wind raw hash disclosure does not match solved artifact');
+  }
+  if (hasWindInput !== (source.windField !== undefined)) throw new RunManifestError('wind input/provider/raw solved declarations must include manifest windField together');
   for (const [role, provider] of Object.entries(providers)) {
     const ownedRaw = rawArtifacts.filter((artifact) => artifact.sourceRelationship.sourceRole === role && artifact.sourceRelationship.providerId === provider.providerId);
     if (ownedRaw.length === 0) throw new RunManifestError(`provider ${role} has no raw audit artifact`);
@@ -415,7 +446,7 @@ function parseDraft(source: Record<string, unknown>): RunManifestDraft {
     freshnessPolicy: { currentAgeExemptOnReplay: true, sources: freshnessSources },
     artifacts: normalizedArtifacts,
     bundleArtifacts,
-    ...(source.windField === undefined ? {} : { windField: parseWindField(source.windField) }),
+    ...(parsedWind === undefined ? {} : { windField: parsedWind }),
   };
 }
 

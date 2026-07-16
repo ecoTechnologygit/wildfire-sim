@@ -1,5 +1,9 @@
-npx vitest run src/engine/__tests__/windField.test.ts src/engine/__tests__/windInputValidation.test.ts src/engine/__tests__/windIntegration.test.ts src/engine/__tests__/runBundle.test.ts src/engine/__tests__/completeProfile.test.ts src/engine/__tests__/storeReadiness.test.ts src/engine/__tests__/storeInitialRecovery.test.ts src/engine/__tests__/storePortableImport.test.ts src/ui/__tests__/StatusBar.test.ts src/ui/__tests__/CrownDiagnosticsPanel.test.ts
-PASS 10 files, 38 tests
+Focused matrix (2026-07-15):
+`npx vitest run src/engine/__tests__/windField.test.ts src/engine/__tests__/windFieldRework.test.ts src/engine/__tests__/windIntegration.test.ts src/engine/__tests__/windInputValidation.test.ts src/engine/__tests__/completeProfile.test.ts src/engine/__tests__/runBundle.test.ts src/engine/__tests__/storePortableImport.test.ts src/engine/__tests__/storeReadiness.test.ts src/engine/__tests__/storeInitialRecovery.test.ts src/engine/__tests__/storeOfflineFallback.test.ts`
+Result: 10 files passed, 37 tests passed.
 
-npm run build
-PASS tsc --noEmit and Vite production build (Vite 6.4.3; 152 modules transformed)
+Build:
+`npm run build`
+Result: TypeScript noEmit and Vite production build passed.
+
+Coverage exercised: roughness-to-field identity and fail-closed provider inputs; sigma/vertical vectors; worker resource ceiling; CompleteProfile and ZIP wind identity validation; store import/recovery regressions; mandatory official raster metadata; canonical artifact hashing. Worktree was checked with `git diff --check` (clean).

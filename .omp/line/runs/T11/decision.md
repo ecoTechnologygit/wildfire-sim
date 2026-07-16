@@ -1,9 +1,9 @@
-# T11 decisions
+# T11 final integrity decision
 
-- WFIELD-1.0 is a clean-room deterministic weighted continuity projection on a terrain-following mesh. It records governing equation, initialization, boundaries, weights, iteration cap, residual, and memory estimate; it explicitly does not claim CFD, momentum, thermal, eddy, or operational accuracy.
-- Direct NBM GRIB decode is intentionally not bundled. The validator accepts only a trusted decoded direct capture plus retained raw bytes and fails closed for absent/invalid metadata, bitmap, units, time, coverage, or hashes.
-- MODIS LAI remains explicit operator input with official collection/version, QA, scale, native-cell identity, metadata, and bytes required. No credentials or rejected-QA substitution is accepted.
-- LF2022_CH_CONUS is validated as S16/-9999 metres×10 and converted to metres. Floors/Raupach and explicit Floors nonforest mappings avoid undocumented multipliers; Charnock includes deterministic tolerance, cap, and zero-wind behavior.
-- Solved vectors are canonical 10 m wind; existing Rothermel/WAF path remains the only midflame adjustment seam. Raw NBM is comparison-only.
-- Store selection requires all 25 immutable frames and retained raw artifacts before a private replacement. Any preparation or horizon error pauses/rejects and retains prior publication; clearing terrain mode is explicit.
-- T9 dynamic prepared-provider/artifact ownership is reused for windField, with optional validated manifest provenance rather than a parallel schema. UI discloses mixed vintages/resolutions and diagnostic limitations.
+The final contract uses one fail-closed path: trusted boundary frames plus a terrain mesh must carry complete canopy height, LAI, lifeform, and water-state arrays. The provider computes Floors/Raupach/Charnock z0, displacement, and friction velocity before invoking the worker, attaches those properties to the mesh, and publishes the worker series through an explicit callback. The engine switches EnvironmentField only after the worker solve succeeds; failed preparation never mutates the retained generation.
+
+WFIELD now computes sigma-coordinate Jacobian/terrain metrics, nonuniform vertical derivatives, and bracketed vector interpolation at canonical 10 m. Allocation estimates happen before typed-array construction and the worker enforces a hard 128 MiB default/maximum, including retained frame arrays. NBM requires strict source-grid/frame alignment and geographic halo margins. MODIS and LF2022 imports require official collection/source-cell/georeferencing/coverage metadata, content type, declared byte length, expected SHA-256, and valid QA.
+
+Wind identity is bound end to end. CompleteProfile requires exact input/artifact/series/provider parity and hashes persisted solved-series bytes. RunManifest requires wind input/provider/manifest/raw solved artifact together, 25 frame hashes, horizon, solved artifact hash, and source relationships. ZIP import decodes only 25 finite frames whose times, diagnostics, provenance, frame hashes, and raw artifact hash match the manifest; imported profiles reconstruct wind refs rather than fabricating orphan refs.
+
+Tradeoff: solved wind remains a raw audit artifact (not a second normalized WAF/Rothermel path). The canonical JSON payload includes frame hashes and diagnostics so replay is exact and tamper-evident without native GRIB/WASM dependencies.

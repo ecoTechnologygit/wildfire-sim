@@ -8,12 +8,15 @@ export interface WindWorkerResourceBudget { readonly maxCells: number; readonly 
 export interface WindWorkerPreparationOptions extends WindSolveOptions { readonly budget?: Partial<WindWorkerResourceBudget>; readonly forceInline?: boolean; }
 export interface WindWorkerPreparationResult { readonly series: WindFieldSeries; readonly elapsedMs: number; readonly peakMemoryBytes: number; readonly usedDedicatedWorker: boolean; readonly traversal: 'frame-major-row-major-level-major'; }
 
-const DEFAULT_BUDGET: WindWorkerResourceBudget = Object.freeze({ maxCells: 128 * 128, maxLevels: 25, maxMemoryBytes: 256 * 1024 * 1024 });
+const MAX_MEMORY_BYTES = 128 * 1024 * 1024;
+const DEFAULT_BUDGET: WindWorkerResourceBudget = Object.freeze({ maxCells: 128 * 128, maxLevels: 25, maxMemoryBytes: MAX_MEMORY_BYTES });
 function validateBudget(mesh: WindFieldMesh, frames: readonly WindBoundaryFrame[], options: WindWorkerPreparationOptions): WindWorkerResourceBudget {
   const budget = { ...DEFAULT_BUDGET, ...(options.budget ?? {}) };
-  if (!Number.isSafeInteger(budget.maxCells) || !Number.isSafeInteger(budget.maxLevels) || !(budget.maxMemoryBytes > 0)) throw new Error('wind worker resource budget is invalid');
+  if (!Number.isSafeInteger(budget.maxCells) || !Number.isSafeInteger(budget.maxLevels) || !Number.isSafeInteger(budget.maxMemoryBytes) || budget.maxMemoryBytes <= 0 || budget.maxMemoryBytes > MAX_MEMORY_BYTES) throw new Error('wind worker resource budget must not exceed 128 MiB');
   if (mesh.rows * mesh.cols > budget.maxCells || mesh.levels > budget.maxLevels) throw new Error(`wind worker resource limit exceeded (${mesh.rows}x${mesh.cols}x${mesh.levels})`);
   if (frames.length < 1 || frames.length > 25) throw new Error('wind worker horizon must contain one to 25 frames');
+  const estimatedBytes = 156 * mesh.rows * mesh.cols * mesh.levels + 4;
+  if (estimatedBytes > budget.maxMemoryBytes) throw new Error(`wind worker allocation exceeds budget (${estimatedBytes} bytes)`);
   return budget;
 }
 
@@ -21,8 +24,15 @@ function validateBudget(mesh: WindFieldMesh, frames: readonly WindBoundaryFrame[
 export function handleWindWorkerMessage(message: WindWorkerMessage): WindWorkerSolvedMessage | WindWorkerErrorMessage {
   if (message.type !== 'solve' || !Number.isSafeInteger(message.requestId) || message.requestId < 0) return { type: 'error', requestId: message.requestId ?? -1, error: 'invalid worker request' };
   const started = performance.now();
-  try { const series = buildWindFieldSeries(message.frames, message.mesh, message.options); return { type: 'solved', requestId: message.requestId, series, elapsedMs: performance.now() - started, peakMemoryBytes: series.diagnostics.reduce((max, diagnostic) => Math.max(max, diagnostic.memoryBytes), 0) }; } catch (error) { return { type: 'error', requestId: message.requestId, error: error instanceof Error ? error.message : String(error) }; }
+  try {
+    const series = buildWindFieldSeries(message.frames, message.mesh, message.options);
+    const diagnosticPeak = series.diagnostics.reduce((max, diagnostic) => Math.max(max, diagnostic.memoryBytes), 0);
+    const actual = diagnosticPeak + retainedSeriesBytes(series);
+    if (actual > MAX_MEMORY_BYTES) throw new Error(`wind worker actual allocation exceeds 128 MiB (${actual} bytes)`);
+    return { type: 'solved', requestId: message.requestId, series, elapsedMs: performance.now() - started, peakMemoryBytes: actual };
+  } catch (error) { return { type: 'error', requestId: message.requestId, error: error instanceof Error ? error.message : String(error) }; }
 }
+function retainedSeriesBytes(series: WindFieldSeries): number { return series.frames.reduce((total, frame) => total + frame.eastMps.byteLength + frame.northMps.byteLength + frame.verticalMps.byteLength, 0); }
 
 const workerScope = globalThis as unknown as { onmessage?: (event: MessageEvent<WindWorkerMessage>) => void; postMessage?: (message: WindWorkerSolvedMessage | WindWorkerErrorMessage, transfer?: Transferable[]) => void };
 if (typeof workerScope.postMessage === 'function') workerScope.onmessage = (event) => { const result = handleWindWorkerMessage(event.data); if (result.type === 'solved') { const transfer: Transferable[] = []; for (const frame of result.series.frames) { transfer.push(frame.eastMps.buffer, frame.northMps.buffer, frame.verticalMps.buffer); } workerScope.postMessage?.(result, transfer); } else workerScope.postMessage?.(result); };

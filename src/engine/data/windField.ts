@@ -23,6 +23,17 @@ export interface WindFieldFrame {
   readonly levels: number;
   readonly frameHash?: string;
 }
+export interface WindSurfaceProperties {
+  readonly z0M: Float32Array;
+  readonly displacementM: Float32Array;
+  readonly frictionVelocityMps: Float32Array;
+  readonly source: 'forest-raupach' | 'nonforest-floors' | 'water-charnock';
+}
+export interface WindOutputLevel {
+  readonly lower: number;
+  readonly upper: number;
+  readonly fraction: number;
+}
 export interface WindFieldMesh {
   readonly rows: number;
   readonly cols: number;
@@ -32,6 +43,8 @@ export interface WindFieldMesh {
   /** Monotonic terrain-following sigma levels, 0 at terrain and 1 at top. */
   readonly levelFractions: readonly number[];
   readonly topHeightM?: number;
+  /** Validated surface-layer properties consumed by the solve. */
+  readonly surface?: WindSurfaceProperties;
 }
 export interface WindSolveOptions {
   readonly iterations?: number;
@@ -111,28 +124,159 @@ function checkMesh(mesh: WindFieldMesh): number {
  * satisfying the discrete continuity operator.
  */
 export function solveWindFrame(frame: WindBoundaryFrame, mesh: WindFieldMesh, options: WindSolveOptions = {}): WindSolveResult {
-  assertBoundary(frame); const topHeightM = checkMesh(mesh); const cells = mesh.rows * mesh.cols; const n = cells * mesh.levels; const iterationCap = options.iterations ?? 120; const tolerance = options.tolerance ?? 1e-5; const wh = options.horizontalWeight ?? 1; const wv = options.verticalWeight ?? 0.25;
+  assertBoundary(frame);
+  const topHeightM = checkMesh(mesh);
+  const cells = mesh.rows * mesh.cols;
+  const n = cells * mesh.levels;
+  const iterationCap = options.iterations ?? 120;
+  const tolerance = options.tolerance ?? 1e-5;
+  const wh = options.horizontalWeight ?? 1;
+  const wv = options.verticalWeight ?? 0.25;
   if (!Number.isSafeInteger(iterationCap) || iterationCap < 1 || !(tolerance > 0) || !(wh > 0) || !(wv > 0)) throw new Error('solver options are invalid');
-  const east3 = new Float32Array(n), north3 = new Float32Array(n), vertical3 = new Float32Array(n), divergence = new Float64Array(n), pressure = new Float64Array(n), residual = new Float64Array(n), precondition = new Float64Array(n);
-  const nnz = n * 7; const rowPtr = new Int32Array(n + 1); const colIdx = new Int32Array(nnz); const values = new Float64Array(nnz); let cursor = 0;
-  const idx = (l: number, r: number, c: number): number => l * cells + r * mesh.cols + c; const dx = mesh.cellSizeM; const dz = topHeightM / (mesh.levels - 1);
-  for (let l = 0; l < mesh.levels; l++) for (let r = 0; r < mesh.rows; r++) for (let c = 0; c < mesh.cols; c++) { const i = idx(l, r, c); const [e, no] = bilinearBoundary(frame, r, c, mesh.rows, mesh.cols); east3[i] = e; north3[i] = no; const terrain = mesh.terrainM[r * mesh.cols + c]; const slopeX = c === 0 || c === mesh.cols - 1 ? 0 : (mesh.terrainM[r * mesh.cols + c + 1] - mesh.terrainM[r * mesh.cols + c - 1]) / (2 * dx); const slopeY = r === 0 || r === mesh.rows - 1 ? 0 : (mesh.terrainM[(r + 1) * mesh.cols + c] - mesh.terrainM[(r - 1) * mesh.cols + c]) / (2 * dx); vertical3[i] = l === 0 ? e * slopeX + no * slopeY : l === mesh.levels - 1 ? 0 : (1 - mesh.levelFractions[l]) * (e * slopeX + no * slopeY); assertFinite(terrain, 'terrain-following coordinate'); }
-  // Build the sparse SPD Laplacian once. Dirichlet side/top and Neumann terrain are encoded by a diagonal boundary row.
-  for (let l = 0; l < mesh.levels; l++) for (let r = 0; r < mesh.rows; r++) for (let c = 0; c < mesh.cols; c++) { const i = idx(l, r, c); rowPtr[i] = cursor; const boundary = l === 0 || l === mesh.levels - 1 || r === 0 || r === mesh.rows - 1 || c === 0 || c === mesh.cols - 1; if (boundary) { colIdx[cursor] = i; values[cursor++] = 1; precondition[i] = 1; } else { const invDx2 = wh / (dx * dx), invDz2 = wv / (dz * dz), diag = 2 * invDx2 + 2 * invDx2 + 2 * invDz2; colIdx[cursor] = i; values[cursor++] = diag; for (const [dl, dr, dc, value] of [[0, -1, 0, -invDx2], [0, 1, 0, -invDx2], [0, 0, -1, -invDx2], [0, 0, 1, -invDx2], [-1, 0, 0, -invDz2], [1, 0, 0, -invDz2]] as const) { colIdx[cursor] = idx(l + dl, r + dr, c + dc); values[cursor++] = value; } precondition[i] = diag; } while (cursor < rowPtr[i] + 7) { colIdx[cursor] = i; values[cursor++] = 0; } }
+  if (options.maxMemoryBytes !== undefined && (!Number.isSafeInteger(options.maxMemoryBytes) || options.maxMemoryBytes <= 0 || options.maxMemoryBytes > 128 * 1024 * 1024)) throw new Error('wind solver memory ceiling must be between 1 byte and 128 MiB');
+  const estimatedBytes = 156 * n + 4;
+  const memoryCeiling = Math.min(options.maxMemoryBytes ?? 128 * 1024 * 1024, 128 * 1024 * 1024);
+  if (estimatedBytes > memoryCeiling) throw new Error(`wind solver allocation exceeds 128 MiB (${estimatedBytes} bytes)`);
+  const surface = mesh.surface;
+  if (surface && (surface.z0M.length !== cells || surface.displacementM.length !== cells || surface.frictionVelocityMps.length !== cells)) throw new Error('wind surface arrays do not match mesh');
+  if (surface) for (let cell = 0; cell < cells; cell++) {
+    assertFinite(surface.z0M[cell], 'surface roughness');
+    assertFinite(surface.displacementM[cell], 'surface displacement');
+    assertFinite(surface.frictionVelocityMps[cell], 'surface friction velocity');
+    if (!(surface.z0M[cell] > 0) || surface.displacementM[cell] < 0 || surface.displacementM[cell] >= topHeightM || surface.frictionVelocityMps[cell] < 0) throw new Error('wind surface properties are invalid');
+  }
+  const east3 = new Float32Array(n), north3 = new Float32Array(n), vertical3 = new Float32Array(n);
+  const divergence = new Float64Array(n), pressure = new Float64Array(n), residual = new Float64Array(n), precondition = new Float64Array(n);
+  const nnz = n * 7;
+  const rowPtr = new Int32Array(n + 1), colIdx = new Int32Array(nnz), values = new Float64Array(nnz);
+  let cursor = 0;
+  const idx = (level: number, row: number, col: number): number => level * cells + row * mesh.cols + col;
+  const sigmaSpacing = (level: number): number => mesh.levelFractions[level] * topHeightM;
+  const dx = mesh.cellSizeM;
+  const dzAt = (level: number): number => {
+    const lower = Math.max(0, level - 1);
+    const upper = Math.min(mesh.levels - 1, level + 1);
+    return Math.max(1e-9, (sigmaSpacing(upper) - sigmaSpacing(lower)) / (upper - lower));
+  };
+  const terrainSlope = (row: number, col: number): [number, number] => {
+    const center = row * mesh.cols + col;
+    const sx = col === 0 || col === mesh.cols - 1 ? 0 : (mesh.terrainM[center + 1] - mesh.terrainM[center - 1]) / (2 * mesh.cellSizeM);
+    const sy = row === 0 || row === mesh.rows - 1 ? 0 : (mesh.terrainM[center + mesh.cols] - mesh.terrainM[center - mesh.cols]) / (2 * mesh.cellSizeM);
+    return [sx, sy];
+  };
+  for (let level = 0; level < mesh.levels; level++) for (let row = 0; row < mesh.rows; row++) for (let col = 0; col < mesh.cols; col++) {
+    const cell = row * mesh.cols + col;
+    const i = idx(level, row, col);
+    const [boundaryEast, boundaryNorth] = bilinearBoundary(frame, row, col, mesh.rows, mesh.cols);
+    const sigma = mesh.levelFractions[level];
+    let east = boundaryEast;
+    let north = boundaryNorth;
+    if (surface) {
+      const z0 = surface.z0M[cell];
+      const displacement = surface.displacementM[cell];
+      const uStar = surface.frictionVelocityMps[cell];
+      const z = sigma * topHeightM;
+      if (z <= displacement + z0) { east = 0; north = 0; }
+      else {
+        const referenceLog = Math.log(Math.max(z0 + 1e-9, 10 - displacement) / z0);
+        const levelLog = Math.log((z - displacement) / z0);
+        const speed = uStar / WIND_FIELD_KAPPA * levelLog;
+        const boundarySpeed = Math.hypot(boundaryEast, boundaryNorth);
+        const targetSpeed = uStar > 0 ? speed : boundarySpeed * (levelLog / Math.max(referenceLog, 1e-9));
+        const scale = boundarySpeed > 1e-9 ? targetSpeed / boundarySpeed : 0;
+        east = boundaryEast * scale;
+        north = boundaryNorth * scale;
+      }
+    }
+    east3[i] = east;
+    north3[i] = north;
+    const [slopeX, slopeY] = terrainSlope(row, col);
+    const slopeNormal = east * slopeX + north * slopeY;
+    vertical3[i] = level === 0 ? slopeNormal : level === mesh.levels - 1 ? 0 : (1 - sigma) * slopeNormal;
+    assertFinite(east3[i], 'wind east');
+    assertFinite(north3[i], 'wind north');
+    assertFinite(vertical3[i], 'terrain-following vertical wind');
+  }
+  for (let level = 0; level < mesh.levels; level++) for (let row = 0; row < mesh.rows; row++) for (let col = 0; col < mesh.cols; col++) {
+    const i = idx(level, row, col);
+    rowPtr[i] = cursor;
+    const boundary = level === 0 || level === mesh.levels - 1 || row === 0 || row === mesh.rows - 1 || col === 0 || col === mesh.cols - 1;
+    if (boundary) { colIdx[cursor] = i; values[cursor++] = 1; precondition[i] = 1; }
+    else {
+      const invDx2 = wh / (dx * dx);
+      const invDz2 = wv / (dzAt(level) ** 2);
+      const diagonal = 4 * invDx2 + 2 * invDz2;
+      colIdx[cursor] = i; values[cursor++] = diagonal;
+      for (const [dl, dr, dc, value] of [[0, -1, 0, -invDx2], [0, 1, 0, -invDx2], [0, 0, -1, -invDx2], [0, 0, 1, -invDx2], [-1, 0, 0, -invDz2], [1, 0, 0, -invDz2]] as const) { colIdx[cursor] = idx(level + dl, row + dr, col + dc); values[cursor++] = value; }
+      precondition[i] = diagonal;
+    }
+    while (cursor < rowPtr[i] + 7) { colIdx[cursor] = i; values[cursor++] = 0; }
+  }
   rowPtr[n] = cursor;
-  // Discrete divergence on the same mesh/operator. Boundary rows are prescribed zero.
-  const divAt = (l: number, r: number, c: number): number => { if (l === 0 || l === mesh.levels - 1 || r === 0 || r === mesh.rows - 1 || c === 0 || c === mesh.cols - 1) return 0; return (east3[idx(l, r, c + 1)] - east3[idx(l, r, c - 1)]) / (2 * dx) + (north3[idx(l, r + 1, c)] - north3[idx(l, r - 1, c)]) / (2 * dx) + (vertical3[idx(l + 1, r, c)] - vertical3[idx(l - 1, r, c)]) / (2 * dz); };
-  for (let l = 0; l < mesh.levels; l++) for (let r = 0; r < mesh.rows; r++) for (let c = 0; c < mesh.cols; c++) divergence[idx(l, r, c)] = divAt(l, r, c);
+  const divAt = (level: number, row: number, col: number): number => {
+    if (level === 0 || level === mesh.levels - 1 || row === 0 || row === mesh.rows - 1 || col === 0 || col === mesh.cols - 1) return 0;
+    const dz = dzAt(level);
+    const [slopeX, slopeY] = terrainSlope(row, col);
+    const duDz = (east3[idx(level + 1, row, col)] - east3[idx(level - 1, row, col)]) / (2 * dz);
+    const dvDz = (north3[idx(level + 1, row, col)] - north3[idx(level - 1, row, col)]) / (2 * dz);
+    const horizontal = (east3[idx(level, row, col + 1)] - east3[idx(level, row, col - 1)]) / (2 * dx)
+      + (north3[idx(level, row + 1, col)] - north3[idx(level, row - 1, col)]) / (2 * dx);
+    const vertical = (vertical3[idx(level + 1, row, col)] - vertical3[idx(level - 1, row, col)]) / (2 * dz);
+    const metric = horizontal - (1 - mesh.levelFractions[level]) * (slopeX * duDz + slopeY * dvDz) + vertical / topHeightM;
+    assertFinite(metric, `wind divergence ${level}/${row}/${col}`);
+    return metric;
+  };
+  for (let level = 0; level < mesh.levels; level++) for (let row = 0; row < mesh.rows; row++) for (let col = 0; col < mesh.cols; col++) divergence[idx(level, row, col)] = divAt(level, row, col);
   const multiply = (input: Float64Array, output: Float64Array) => { for (let i = 0; i < n; i++) { let sum = 0; for (let p = rowPtr[i]; p < rowPtr[i + 1]; p++) sum += values[p] * input[colIdx[p]]; output[i] = sum; } };
-  // PCG solve A p = divergence (deterministic traversal, diagonal preconditioner).
-  const direction = new Float64Array(n), ap = new Float64Array(n); for (let i = 0; i < n; i++) { residual[i] = divergence[i]; direction[i] = residual[i] / precondition[i]; } let rr = 0; let maxResidual = 0; for (let i = 0; i < n; i++) { rr += residual[i] * direction[i]; maxResidual = Math.max(maxResidual, Math.abs(residual[i])); } let iterations = 0;
-  for (; iterations < iterationCap && maxResidual > tolerance; iterations++) { multiply(direction, ap); let denom = 0; for (let i = 0; i < n; i++) denom += direction[i] * ap[i]; if (!(denom > 0) || !Number.isFinite(denom)) throw new Error('wind sparse solve encountered singular system'); const alpha = rr / denom; for (let i = 0; i < n; i++) { pressure[i] += alpha * direction[i]; residual[i] -= alpha * ap[i]; } maxResidual = 0; for (let i = 0; i < n; i++) maxResidual = Math.max(maxResidual, Math.abs(residual[i])); if (maxResidual <= tolerance) break; let nextRr = 0; for (let i = 0; i < n; i++) nextRr += residual[i] * (residual[i] / precondition[i]); const beta = nextRr / rr; for (let i = 0; i < n; i++) direction[i] = residual[i] / precondition[i] + beta * direction[i]; rr = nextRr; }
+  const direction = new Float64Array(n), ap = new Float64Array(n);
+  for (let i = 0; i < n; i++) { residual[i] = divergence[i]; direction[i] = residual[i] / precondition[i]; }
+  let rr = 0; let maxResidual = 0;
+  for (let i = 0; i < n; i++) { rr += residual[i] * direction[i]; maxResidual = Math.max(maxResidual, Math.abs(residual[i])); }
+  let iterations = 0;
+  for (; iterations < iterationCap && maxResidual > tolerance; iterations++) {
+    multiply(direction, ap);
+    let denom = 0; for (let i = 0; i < n; i++) denom += direction[i] * ap[i];
+    if (!(denom > 0) || !Number.isFinite(denom)) throw new Error('wind sparse solve encountered singular system');
+    const alpha = rr / denom;
+    for (let i = 0; i < n; i++) { pressure[i] += alpha * direction[i]; residual[i] -= alpha * ap[i]; }
+    maxResidual = 0; for (let i = 0; i < n; i++) maxResidual = Math.max(maxResidual, Math.abs(residual[i]));
+    if (maxResidual <= tolerance) break;
+    let nextRr = 0; for (let i = 0; i < n; i++) nextRr += residual[i] * (residual[i] / precondition[i]);
+    const beta = nextRr / rr;
+    for (let i = 0; i < n; i++) direction[i] = residual[i] / precondition[i] + beta * direction[i];
+    rr = nextRr;
+  }
   if (!Number.isFinite(maxResidual) || maxResidual > tolerance) throw new Error(`wind solve failed to converge: residual ${maxResidual} after ${iterations} iterations (cap ${iterationCap})`);
-  for (let l = 1; l < mesh.levels - 1; l++) for (let r = 1; r < mesh.rows - 1; r++) for (let c = 1; c < mesh.cols - 1; c++) { const i = idx(l, r, c); east3[i] -= (pressure[idx(l, r, c + 1)] - pressure[idx(l, r, c - 1)]) / (2 * dx * wh); north3[i] -= (pressure[idx(l, r + 1, c)] - pressure[idx(l, r - 1, c)]) / (2 * dx * wh); vertical3[i] -= (pressure[idx(l + 1, r, c)] - pressure[idx(l - 1, r, c)]) / (2 * dz * wv); }
-  const outputLevel = Math.max(0, Math.min(mesh.levels - 1, mesh.levelFractions.findIndex((fraction) => fraction >= Math.min(1, 10 / topHeightM)))); const east = new Float32Array(cells), north = new Float32Array(cells); for (let cell = 0; cell < cells; cell++) { east[cell] = east3[outputLevel * cells + cell]; north[cell] = north3[outputLevel * cells + cell]; if (!Number.isFinite(east[cell]) || !Number.isFinite(north[cell])) throw new Error('wind solve produced non-finite vectors'); }
+  for (let level = 1; level < mesh.levels - 1; level++) for (let row = 1; row < mesh.rows - 1; row++) for (let col = 1; col < mesh.cols - 1; col++) {
+    const i = idx(level, row, col);
+    const dz = dzAt(level);
+    east3[i] -= (pressure[idx(level, row, col + 1)] - pressure[idx(level, row, col - 1)]) / (2 * dx * wh);
+    north3[i] -= (pressure[idx(level, row + 1, col)] - pressure[idx(level, row - 1, col)]) / (2 * dx * wh);
+    vertical3[i] -= (pressure[idx(level + 1, row, col)] - pressure[idx(level - 1, row, col)]) / (2 * dz * wv);
+  }
+  const targetSigma = Math.min(1, 10 / topHeightM);
+  let upper = mesh.levelFractions.findIndex((fraction) => fraction >= targetSigma);
+  if (upper < 0) upper = mesh.levels - 1;
+  const lower = Math.max(0, upper - 1);
+  const span = mesh.levelFractions[upper] - mesh.levelFractions[lower];
+  const interpolation = span > 0 ? (targetSigma - mesh.levelFractions[lower]) / span : 0;
+  const east = new Float32Array(cells), north = new Float32Array(cells);
+  for (let cell = 0; cell < cells; cell++) {
+    east[cell] = east3[lower * cells + cell] + interpolation * (east3[upper * cells + cell] - east3[lower * cells + cell]);
+    north[cell] = north3[lower * cells + cell] + interpolation * (north3[upper * cells + cell] - north3[lower * cells + cell]);
+    if (!Number.isFinite(east[cell]) || !Number.isFinite(north[cell])) throw new Error('wind solve produced non-finite vectors');
+  }
   const memoryBytes = east3.byteLength + north3.byteLength + vertical3.byteLength + divergence.byteLength + pressure.byteLength + residual.byteLength + precondition.byteLength + direction.byteLength + ap.byteLength + rowPtr.byteLength + colIdx.byteLength + values.byteLength + east.byteLength + north.byteLength;
-  const diagnostics: WindSolveDiagnostics = Object.freeze({ methodVersion: WIND_FIELD_METHOD_VERSION, equation: 'weighted minimum-norm δu subject to discrete continuity D(u,v,w)=0 on terrain-following σ mesh', mesh: { rows: mesh.rows, cols: mesh.cols, levels: mesh.levels, levelFractions: [...mesh.levelFractions], topHeightM }, boundary: { lower: 'terrain-following no-penetration w=u·∇h', sides: 'prescribed NBM normal/tangential vectors', top: 'zero normal adjustment' }, weights: { horizontal: wh, vertical: wv }, solver: { system: '7-point sparse SPD continuity normal equation', preconditioner: 'diagonal Jacobi', tolerance, iterationCap }, residualLInf: maxResidual, iterations: iterations + 1, converged: true, memoryBytes });
-  if (memoryBytes > (options.maxMemoryBytes ?? 128 * 1024 * 1024)) throw new Error(`wind solver memory ceiling exceeded (${memoryBytes} bytes)`);
+  if (memoryBytes > memoryCeiling) throw new Error(`wind solver memory ceiling exceeded (${memoryBytes} bytes)`);
+  const diagnostics: WindSolveDiagnostics = Object.freeze({
+    methodVersion: WIND_FIELD_METHOD_VERSION,
+    equation: 'weighted minimum-norm δu subject to discrete continuity D(u,v,w)=0 on terrain-following σ mesh with Jacobian metrics',
+    mesh: { rows: mesh.rows, cols: mesh.cols, levels: mesh.levels, levelFractions: [...mesh.levelFractions], topHeightM },
+    boundary: { lower: 'terrain-following no-penetration w=u·∇h', sides: 'prescribed NBM normal/tangential vectors', top: 'zero normal adjustment' },
+    weights: { horizontal: wh, vertical: wv },
+    solver: { system: '7-point sparse SPD continuity normal equation', preconditioner: 'diagonal Jacobi', tolerance, iterationCap },
+    residualLInf: maxResidual, iterations: iterations + 1, converged: true, memoryBytes,
+  });
   return { frame: Object.freeze({ validTimeMs: frame.validTimeMs, eastMps: east, northMps: north, verticalMps: vertical3, levels: mesh.levels }), diagnostics };
 }
 export function buildWindFieldSeries(frames: readonly WindBoundaryFrame[], mesh: WindFieldMesh, options: WindSolveOptions = {}): WindFieldSeries {
