@@ -1,4 +1,5 @@
 import type { CompleteProfile, CompleteProfileInputId, CompleteProfilePayloads } from './completeProfile';
+import type { WindFieldSeries } from './windField';
 import { canonicalRunManifest, GRID_NORMALIZED_ARTIFACT_NAMES, parseRunManifest, type NormalizedArtifactName, type RunManifest, type RunManifestDraft, finalizeRunManifest } from './runManifest';
 import { sha256 } from './moistureStorage';
 import { ownPreparedProviderResult, type PreparedProviderResult } from './providers';
@@ -242,6 +243,17 @@ export async function exportRunBundle(manifestValue: RunManifest, artifactBytes:
   }
   return createStoredZip(entries);
 }
+interface EncodedWindSeries { readonly rows: number; readonly cols: number; readonly cellCount: number; readonly validTimesMs: readonly number[]; readonly frames: readonly { readonly validTimeMs: number; readonly eastMps: readonly number[]; readonly northMps: readonly number[]; readonly verticalMps: readonly number[]; readonly levels: number }[]; readonly diagnostics: WindFieldSeries['diagnostics']; readonly provenance: Readonly<Record<string, unknown>>; }
+function decodeWindSeries(bytes: ArrayBuffer): WindFieldSeries {
+  let parsedValue: unknown;
+  try { parsedValue = JSON.parse(new TextDecoder().decode(bytes)); } catch (error) { throw new RunBundleError(`solved wind series is not valid JSON: ${error instanceof Error ? error.message : String(error)}`); }
+  if (!parsedValue || typeof parsedValue !== 'object' || Array.isArray(parsedValue)) throw new RunBundleError('solved wind series payload is malformed');
+  const parsed = parsedValue as EncodedWindSeries;
+  if (!Number.isSafeInteger(parsed.rows) || !Number.isSafeInteger(parsed.cols) || !Number.isSafeInteger(parsed.cellCount) || parsed.rows < 1 || parsed.cols < 1 || parsed.cellCount !== parsed.rows * parsed.cols || !Array.isArray(parsed.validTimesMs) || !Array.isArray(parsed.frames) || parsed.frames.length !== parsed.validTimesMs.length) throw new RunBundleError('solved wind series geometry is malformed');
+  const frames = parsed.frames.map((frame) => { if (!Number.isSafeInteger(frame.validTimeMs) || !Number.isSafeInteger(frame.levels) || frame.levels < 2 || !Array.isArray(frame.eastMps) || !Array.isArray(frame.northMps) || !Array.isArray(frame.verticalMps) || frame.eastMps.length !== parsed.cellCount || frame.northMps.length !== parsed.cellCount || frame.verticalMps.length !== parsed.cellCount * frame.levels) throw new RunBundleError('solved wind frame geometry is malformed'); return Object.freeze({ validTimeMs: frame.validTimeMs, eastMps: new Float32Array(frame.eastMps), northMps: new Float32Array(frame.northMps), verticalMps: new Float32Array(frame.verticalMps), levels: frame.levels }); });
+  if (frames.some((frame, index) => index > 0 && frame.validTimeMs <= frames[index - 1].validTimeMs)) throw new RunBundleError('solved wind frame times are not increasing');
+  return Object.freeze({ rows: parsed.rows, cols: parsed.cols, cellCount: parsed.cellCount, validTimesMs: Object.freeze([...parsed.validTimesMs]), frames: Object.freeze(frames), diagnostics: Object.freeze([...parsed.diagnostics]), provenance: Object.freeze({ ...parsed.provenance }) });
+}
 
 function normalizedProfile(manifest: RunManifest, bytesByPath: Readonly<Record<string, ArrayBuffer>>): CompleteProfile {
   const byName = Object.fromEntries(manifest.bundleArtifacts.filter((artifact) => artifact.role === 'normalized').map((artifact) => [artifact.name, artifact]));
@@ -315,6 +327,8 @@ function normalizedProfile(manifest: RunManifest, bytesByPath: Readonly<Record<s
     };
     return [role, ownPreparedProviderResult(result)];
   })) as CompleteProfile['providerResults'];
+  const solvedWindArtifact = providerResults?.windField?.rawArtifacts.find((artifact) => artifact.role === 'solved-series');
+  const windField = solvedWindArtifact ? decodeWindSeries(solvedWindArtifact.bytes) : undefined;
   return {
     manifest: {
       schemaVersion: 1,
@@ -332,6 +346,7 @@ function normalizedProfile(manifest: RunManifest, bytesByPath: Readonly<Record<s
       artifacts,
     },
     ...(payloads as CompleteProfilePayloads),
+    ...(windField ? { windField } : {}),
     providerResults,
   };
 }

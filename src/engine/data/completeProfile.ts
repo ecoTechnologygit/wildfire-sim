@@ -1,4 +1,5 @@
 import type { BBox, EnvironmentState, SimTuning } from '../types';
+import type { WindFieldSeries } from './windField';
 import { sha256 } from './moistureStorage';
 import { copyPreparedProviderResult, type DataSourceRef, type PreparedProviderResult, type ProviderSet } from './providers';
 
@@ -45,9 +46,9 @@ export interface CompleteProfileManifest {
   readonly capturedAtMs: number;
   readonly sourceProfile: 'live-capture';
   /** Stable provider identities and every source-valid instant, never UI detail text. */
-  readonly inputs: Readonly<Record<'elevation' | 'fuel' | 'moisture' | 'evt' | 'weather', CompleteProfileInputIdentity>>;
+  readonly inputs: Readonly<Record<'elevation' | 'fuel' | 'moisture' | 'evt' | 'weather', CompleteProfileInputIdentity>> & { readonly windField?: CompleteProfileInputIdentity };
   readonly configuration: CompleteProfileConfiguration;
-  readonly artifacts: Readonly<Record<ArtifactName, CompleteProfileArtifact>>;
+  readonly artifacts: Readonly<Record<ArtifactName, CompleteProfileArtifact>> & { readonly windField?: CompleteProfileArtifact };
 }
 
 export interface CompleteProfilePayloads {
@@ -62,8 +63,9 @@ export interface CompleteProfilePayloads {
 
 export interface CompleteProfile extends CompleteProfilePayloads {
   readonly manifest: CompleteProfileManifest;
+  readonly windField?: WindFieldSeries;
   /** T9 audit bytes/provenance; old T8 profiles remain parseable but are not portable. */
-  readonly providerResults?: Readonly<Record<'elevation' | 'fuel' | 'moisture' | 'evt' | 'weather', PreparedProviderResult>>;
+  readonly providerResults?: Readonly<Record<'elevation' | 'fuel' | 'moisture' | 'evt' | 'weather' | 'windField', PreparedProviderResult>>;
 }
 export class CompleteProfileUnavailableError extends Error {
   constructor(detail: string) { super(`COMPLETE PROFILE UNAVAILABLE: ${detail}`); this.name = 'CompleteProfileUnavailableError'; }
@@ -104,14 +106,21 @@ function validBbox(value: unknown): BBox {
   return { west, east, south, north };
 }
 function exactBbox(a: BBox, b: BBox): boolean { return a.west === b.west && a.east === b.east && a.south === b.south && a.north === b.north; }
-function artifacts(value: unknown): Record<ArtifactName, CompleteProfileArtifact> {
-  const source = record(value, 'artifacts'); const output = {} as Record<ArtifactName, CompleteProfileArtifact>;
+function artifacts(value: unknown): Record<ArtifactName, CompleteProfileArtifact> & { readonly windField?: CompleteProfileArtifact } {
+  const source = record(value, 'artifacts'); const output = {} as Record<ArtifactName, CompleteProfileArtifact> & { windField?: CompleteProfileArtifact };
   for (const name of COMPLETE_PROFILE_ARTIFACTS) {
     const artifact = record(source[name], `artifacts.${name}`);
     if (typeof artifact.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(artifact.sha256)) throw new CompleteProfileUnavailableError(`artifacts.${name}.sha256 is malformed`);
     const byteLength = validNumber(artifact.byteLength, `artifacts.${name}.byteLength`);
     if (!Number.isSafeInteger(byteLength) || byteLength <= 0) throw new CompleteProfileUnavailableError(`artifacts.${name}.byteLength is malformed`);
     output[name] = { sha256: artifact.sha256, byteLength };
+  }
+  if (source.windField !== undefined) {
+    const artifact = record(source.windField, 'artifacts.windField');
+    if (typeof artifact.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(artifact.sha256)) throw new CompleteProfileUnavailableError('artifacts.windField.sha256 is malformed');
+    const byteLength = validNumber(artifact.byteLength, 'artifacts.windField.byteLength');
+    if (!Number.isSafeInteger(byteLength) || byteLength <= 0) throw new CompleteProfileUnavailableError('artifacts.windField.byteLength is malformed');
+    output.windField = { sha256: artifact.sha256, byteLength };
   }
   return output;
 }
@@ -190,7 +199,7 @@ export function parseCompleteProfileManifest(value: unknown): CompleteProfileMan
   if (!Number.isSafeInteger(capturedAtMs)) throw new CompleteProfileUnavailableError('capturedAtMs is malformed');
   if (source.sourceProfile !== 'live-capture') throw new CompleteProfileUnavailableError('profile did not originate from a live capture');
   const inputsSource = record(source.inputs, 'inputs');
-  const inputs = {} as Record<'elevation' | 'fuel' | 'moisture' | 'evt' | 'weather', CompleteProfileInputIdentity>;
+  const inputs = {} as Record<'elevation' | 'fuel' | 'moisture' | 'evt' | 'weather', CompleteProfileInputIdentity> & { windField?: CompleteProfileInputIdentity };
   for (const name of ['elevation', 'fuel', 'moisture', 'evt', 'weather'] as const) {
     const input = record(inputsSource[name], `inputs.${name}`);
     if (typeof input.id !== 'string' || !INPUT_IDS[name].includes(input.id as CompleteProfileInputId) || (input.mode !== 'live' && input.mode !== 'manual' && input.mode !== 'captured') || !Array.isArray(input.validTimesMs)) throw new CompleteProfileUnavailableError(`inputs.${name} is malformed`);
@@ -201,10 +210,18 @@ export function parseCompleteProfileManifest(value: unknown): CompleteProfileMan
     });
     inputs[name] = { id: input.id as CompleteProfileInputId, mode: input.mode, validTimesMs };
   }
+  if (inputsSource.windField !== undefined) {
+    const input = record(inputsSource.windField, 'inputs.windField');
+    if (input.id !== 'captured-environment' || (input.mode !== 'live' && input.mode !== 'captured') || !Array.isArray(input.validTimesMs)) throw new CompleteProfileUnavailableError('inputs.windField is malformed');
+    inputs.windField = { id: 'captured-environment', mode: input.mode, validTimesMs: input.validTimesMs.map((time, index) => { const parsed = validNumber(time, `inputs.windField.validTimesMs[${index}]`); if (!Number.isSafeInteger(parsed)) throw new CompleteProfileUnavailableError(`inputs.windField.validTimesMs[${index}] is malformed`); return parsed; }) };
+  }
   const configuration = parseCompleteProfileConfiguration(source.configuration);
   return { schemaVersion: 1, id: source.id, capturedAtMs, sourceProfile: 'live-capture', inputs, configuration, artifacts: artifacts(source.artifacts) };
 }
 
+function cloneWindSeries(series: WindFieldSeries): WindFieldSeries {
+  return Object.freeze({ ...series, validTimesMs: Object.freeze([...series.validTimesMs]), frames: Object.freeze(series.frames.map((frame) => Object.freeze({ ...frame, eastMps: new Float32Array(frame.eastMps), northMps: new Float32Array(frame.northMps), verticalMps: new Float32Array(frame.verticalMps) }))), diagnostics: Object.freeze(series.diagnostics.map((diagnostic) => Object.freeze({ ...diagnostic, mesh: Object.freeze({ ...diagnostic.mesh, levelFractions: Object.freeze([...diagnostic.mesh.levelFractions]) }), boundary: Object.freeze({ ...diagnostic.boundary }), weights: Object.freeze({ ...diagnostic.weights }), solver: Object.freeze({ ...diagnostic.solver }) }))) });
+}
 export async function verifyCompleteProfile(profile: CompleteProfile): Promise<CompleteProfile> {
   const manifest = parseCompleteProfileManifest(profile.manifest);
   const cells = manifest.configuration.rows * manifest.configuration.cols;
@@ -216,9 +233,8 @@ export async function verifyCompleteProfile(profile: CompleteProfile): Promise<C
   const providerResults = profile.providerResults
     ? Object.freeze(Object.fromEntries(Object.entries(profile.providerResults).map(([role, result]) => [role, copyPreparedProviderResult(result)]))) as CompleteProfile['providerResults']
     : undefined;
-  return { manifest, elevation: copy(profile.elevation), fuel: copy(profile.fuel), moisture1h: copy(profile.moisture1h), moisture10h: copy(profile.moisture10h), moisture100h: copy(profile.moisture100h), evt: copy(profile.evt), weather: copy(profile.weather), ...(providerResults ? { providerResults } : {}) };
+  return { manifest, elevation: copy(profile.elevation), fuel: copy(profile.fuel), moisture1h: copy(profile.moisture1h), moisture10h: copy(profile.moisture10h), moisture100h: copy(profile.moisture100h), evt: copy(profile.evt), weather: copy(profile.weather), ...(profile.windField ? { windField: cloneWindSeries(profile.windField) } : {}), ...(providerResults ? { providerResults } : {}) };
 }
-
 export function exactProfileConfiguration(a: CompleteProfileConfiguration, b: CompleteProfileConfiguration): boolean {
   return a.seed === b.seed && a.rows === b.rows && a.cols === b.cols && a.cellSizeM === b.cellSizeM && a.crs === b.crs && exactBbox(a.bbox, b.bbox)
     && JSON.stringify(a.environment) === JSON.stringify(b.environment) && JSON.stringify(a.tuning) === JSON.stringify(b.tuning)
@@ -255,6 +271,15 @@ export function profileProviders(load: () => Promise<CompleteProfile>, expected:
     return value;
   });
   const source: DataSourceRef = { name: 'Captured complete live profile', mode: 'replay', note: 'Offline fallback selected explicitly by operator' };
+  const windProvider: ProviderSet['windField'] = {
+    id: 'profile-wind-field',
+    source,
+    async fill() {
+      const data = await profile();
+      if (data.windField && !data.providerResults?.windField) throw new CompleteProfileUnavailableError('captured wind field lacks provider provenance');
+    },
+    prepared: () => resolved?.providerResults?.windField ? copyPreparedProviderResult(resolved.providerResults.windField) : null,
+  };
   return {
     elevation: {
       id: 'profile-elevation', source,
@@ -282,5 +307,6 @@ export function profileProviders(load: () => Promise<CompleteProfile>, expected:
       async fill(grid) { status('Validating captured complete offline profile…'); grid.evt.set(new Int16Array((await profile()).evt)); },
       prepared: () => resolved?.providerResults?.evt ? copyPreparedProviderResult(resolved.providerResults.evt) : null,
     },
+    windField: windProvider,
   };
 }

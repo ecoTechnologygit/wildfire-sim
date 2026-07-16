@@ -49,7 +49,7 @@ export interface TerrainWindSelection {
 
 export interface SimStore {
   running: boolean; speedTps: number; stats: TickStats; env: EnvironmentState; risk: RiskIndex;
-  environmentMode: EnvironmentMode; weatherStatus: WeatherStatus; weatherError: string | null; weatherSampleLabel: 'ACTIVE-FRONT MAX' | 'GRID CENTER'; windFieldStatus: 'raw-nbm' | 'terrain-solved' | 'error'; windFieldDetail: string;
+  environmentMode: EnvironmentMode; weatherStatus: WeatherStatus; weatherError: string | null; weatherSampleLabel: 'ACTIVE-FRONT MAX' | 'GRID CENTER'; windFieldStatus: 'unavailable' | 'terrain-solved' | 'error'; windFieldDetail: string;
   factors: FactorView[]; gridInfo: GridInfo; spreadScale: number; fuelData: FuelDataStatus; elevationData: ElevationDataStatus;
   engineStatus: EngineStatus; engineDetail: string; inputProfile: InputProfileMode; runManifest: RunManifest | null;
   elevationScale: ElevationColorScale | null; minutesPerTick: number; displayMode: DisplayMode; moistureClass: MoistureClass;
@@ -84,7 +84,7 @@ const ARTIFACT_NAMES = ['elevation', 'fuel', 'moisture1h', 'moisture10h', 'moist
 
 type ArtifactName = typeof ARTIFACT_NAMES[number];
 interface GenerationPublication extends EnginePublicationLifecycle { state: 'private' | 'published' | 'superseded' }
-interface Generation { readonly id: number; readonly retainedGenerationId: number | null; readonly publication: GenerationPublication; engine: SimulationEngine; readonly spec: GenerationSpec; providers: ProviderSet; fuel: FuelDataStatus; elevation: ElevationDataStatus; moisture: MoistureDataStatus; spotting: EvtDataStatus; crown: CbhDataStatus; status: EngineStatus; manifest: RunManifest | null; artifactBytes: Readonly<Record<string, ArrayBuffer>> | null; providerResults: CompleteProfile['providerResults'] | null; profileInputs: CompleteProfileManifest['inputs'] | null; profileCapturedAtMs: number | null }
+interface Generation { readonly id: number; readonly retainedGenerationId: number | null; readonly publication: GenerationPublication; engine: SimulationEngine; readonly spec: GenerationSpec; providers: ProviderSet; fuel: FuelDataStatus; elevation: ElevationDataStatus; moisture: MoistureDataStatus; spotting: EvtDataStatus; crown: CbhDataStatus; status: EngineStatus; manifest: RunManifest | null; artifactBytes: Readonly<Record<string, ArrayBuffer>> | null; providerResults: CompleteProfile['providerResults'] | null; profileInputs: CompleteProfileManifest['inputs'] | null; profileCapturedAtMs: number | null; resolvedTerrainWind: TerrainWindSelection | null }
 
 let timer: number | null = null;
 let tickOff: (() => void) | null = null;
@@ -110,6 +110,7 @@ function activeEngine(): SimulationEngine { const value = published ?? preparing
 function interactive(): boolean { return published !== null && published.status === 'ready' && useSimStore.getState().engineStatus === 'ready'; }
 function typedBytes(view: ArrayBufferView): ArrayBuffer { return view.buffer.slice(view.byteOffset, view.byteOffset + view.byteLength) as ArrayBuffer; }
 function profilePayloads(engine: SimulationEngine, weather: ArrayBuffer): CompleteProfilePayloads { const { grid } = engine; return { elevation: typedBytes(grid.elevation), fuel: typedBytes(grid.fuel), moisture1h: typedBytes(grid.deadFuelMoisture1hPct), moisture10h: typedBytes(grid.deadFuelMoisture10hPct), moisture100h: typedBytes(grid.deadFuelMoisture100hPct), evt: typedBytes(grid.evt), weather }; }
+function encodeWindSeries(series: WindFieldSeries): ArrayBuffer { const payload = { rows: series.rows, cols: series.cols, cellCount: series.cellCount, validTimesMs: [...series.validTimesMs], frames: series.frames.map((frame) => ({ validTimeMs: frame.validTimeMs, eastMps: [...frame.eastMps], northMps: [...frame.northMps], verticalMps: [...frame.verticalMps], levels: frame.levels })), diagnostics: series.diagnostics, provenance: series.provenance }; return new TextEncoder().encode(JSON.stringify(payload)).buffer as ArrayBuffer; }
 function weatherSample(field: EnvironmentField, bbox: BBox): EnvironmentState {
   const value: EnvironmentState = { ...DEFAULT_ENV };
   field.resolveTick(0);
@@ -157,6 +158,7 @@ function buildGeneration(spec: GenerationSpec, retainedGenerationId: number | nu
     providerResults: null,
     profileInputs: null,
     profileCapturedAtMs: null,
+    resolvedTerrainWind: spec.terrainWind,
   };
   const id = generation.id;
   const onFuel = (status: FuelDataStatus) => { if (generation.id !== id) return; generation.fuel = status; updatePending(generation); };
@@ -173,11 +175,18 @@ function buildGeneration(spec: GenerationSpec, retainedGenerationId: number | nu
       : profileStorage.load(spec.profileId!)).then((profile) => {
         generation.providerResults = profile.providerResults ?? null;
         generation.profileCapturedAtMs = profile.manifest.capturedAtMs;
+        if (profile.windField) {
+          generation.resolvedTerrainWind = { series: profile.windField, rawArtifacts: profile.providerResults?.windField?.rawArtifacts ?? [], sourceUrl: profile.providerResults?.windField?.source.url };
+          generation.engine.environmentField = new TerrainWindEnvironmentField({ bbox: spec.grid.bbox, series: profile.windField, relativeHumidityPct: spec.env.relHumidityPct, airTempC: spec.env.airTempC });
+          Object.assign(generation.engine.env, weatherSample(generation.engine.environmentField, spec.grid.bbox));
+        }
         if (!spec.importedBundle) {
           const weather = decodeNormalizedWeather(profile.weather, spec.grid.bbox, spec.env, profile.manifest.inputs.weather.id);
           spec.weather = { field: weather.field, identity: { id: weather.providerId, mode: 'captured', validTimesMs: [...profile.manifest.inputs.weather.validTimesMs] } };
-          generation.engine.environmentField = weather.field;
-          Object.assign(generation.engine.env, weatherSample(weather.field, spec.grid.bbox));
+          if (!profile.windField) {
+            generation.engine.environmentField = weather.field;
+            Object.assign(generation.engine.env, weatherSample(weather.field, spec.grid.bbox));
+          }
         }
         return profile;
       });
@@ -299,8 +308,11 @@ async function manifestFor(generation: Generation): Promise<RunManifest> {
     weather: weatherProviderResult(generation, timestamp),
   };
   const windCapture = generation.providers.windField ? generation.providers.windField.takePrepared?.() ?? generation.providers.windField.prepared?.() : null;
-  if (generation.spec.terrainWind && !windCapture) throw new Error('Solved terrain wind provider provenance is unavailable; retaining prior publication.');
-  if (windCapture) prepared.windField = ownPreparedProviderResult(windCapture);
+  if (generation.resolvedTerrainWind && !windCapture) throw new Error('Solved terrain wind provider provenance is unavailable; retaining prior publication.');
+  if (windCapture) {
+    const rawArtifacts = generation.resolvedTerrainWind ? [...windCapture.rawArtifacts, { role: 'solved-series', contentType: 'application/vnd.emberline.wind-series+json', sourceUrl: null, bytes: encodeWindSeries(generation.resolvedTerrainWind.series) }] : windCapture.rawArtifacts;
+    prepared.windField = ownPreparedProviderResult({ ...windCapture, rawArtifacts });
+  }
   /** Crown CBH is diagnostic-only: a successful capture registers under the dynamic `crown` role (raw audit bytes, no normalized artifact); accepted-unavailable crown state is omitted, never fabricated. */
   const crownCapture = generation.providers.crown ? generation.providers.crown.takePrepared?.() ?? generation.providers.crown.prepared?.() ?? null : null;
   if (crownCapture) prepared.crown = ownPreparedProviderResult(crownCapture);
@@ -420,7 +432,16 @@ async function manifestFor(generation: Generation): Promise<RunManifest> {
     selectedWindMode: 'terrain-solved-10m' as const,
     horizonStartMs: generation.spec.terrainWind.series.validTimesMs[0],
     horizonEndMs: generation.spec.terrainWind.series.validTimesMs.at(-1)!,
-    frameHashes: await Promise.all(generation.spec.terrainWind.series.frames.map(async (frame) => crypto.subtle.digest('SHA-256', new Uint8Array([...new Uint8Array(frame.eastMps.buffer), ...new Uint8Array(frame.northMps.buffer)]).buffer).then((digest) => Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')))),
+    frameHashes: await Promise.all(generation.spec.terrainWind.series.frames.map(async (frame) => crypto.subtle.digest('SHA-256', new Uint8Array([...new Uint8Array(frame.eastMps.buffer), ...new Uint8Array(frame.northMps.buffer), ...new Uint8Array(frame.verticalMps.buffer)]).buffer).then((digest) => Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')))),
+    rawHashes: prepared.windField?.rawArtifacts ? await Promise.all(prepared.windField.rawArtifacts.map(async (artifact) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', artifact.bytes)), (byte) => byte.toString(16).padStart(2, '0')).join(''))) : [],
+    normalizedHashes: await Promise.all(generation.spec.terrainWind.series.frames.map(async (frame) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new Uint8Array(frame.eastMps))), (byte) => byte.toString(16).padStart(2, '0')).join(''))),
+    sourceMetadata: { source: prepared.windField?.source.name ?? 'NOAA NBM trusted decoded capture', qa: 'bitmap=1; finite east/north components', sourceCellIdentities: 'validated NBM source lattice rows/cols' },
+    mapping: 'component-wise source lattice to terrain mesh boundary bilinear mapping with bitmap/nodata checks',
+    equations: [generation.spec.terrainWind.series.diagnostics[0]?.equation ?? 'weighted continuity projection'],
+    constants: { kappa: 0.4, charnockAlpha: 0.018 },
+    mesh: generation.spec.terrainWind.series.diagnostics[0]?.mesh,
+    boundaries: generation.spec.terrainWind.series.diagnostics[0]?.boundary,
+    weights: generation.spec.terrainWind.series.diagnostics[0]?.weights,
     convergence: { maxIterations: Math.max(...generation.spec.terrainWind.series.diagnostics.map((diagnostic) => diagnostic.iterations)), maxResidual: Math.max(...generation.spec.terrainWind.series.diagnostics.map((diagnostic) => diagnostic.residualLInf)), allConverged: true as const },
     disclosure: 'NBM ~2.5 km boundary gradients; solved 10 m diagnostic output, not a 30 m observation or forecast; mass-consistent, not CFD/eddy accurate',
   } : undefined;
@@ -454,8 +475,8 @@ function publishState(generation: Generation): Partial<SimStore> {
   const replay = generation.spec.profile !== 'live';
   return {
     running: false,
-    stats: engine.stats(),
-    gridInfo: gridInfoOf(engine),
+    windFieldStatus: generation.resolvedTerrainWind ? 'terrain-solved' : 'unavailable',
+    windFieldDetail: generation.resolvedTerrainWind ? `WFIELD-1.1 3-D terrain-solved 10 m · ${generation.resolvedTerrainWind.series.frames.length} frames · exact replay` : 'No validated NBM capture selected; ordinary weather is not labelled as raw NBM.',
     env,
     risk: computeRisk(env),
     factors: factorViews(engine, environmentMode),
@@ -463,8 +484,6 @@ function publishState(generation: Generation): Partial<SimStore> {
     weatherStatus: environmentMode === 'live' ? 'live' : 'idle',
     weatherError: null,
     weatherSampleLabel: 'GRID CENTER',
-    windFieldStatus: generation.spec.terrainWind ? 'terrain-solved' : 'raw-nbm',
-    windFieldDetail: generation.spec.terrainWind ? `WFIELD-1.0 terrain-solved 10 m · ${generation.spec.terrainWind.series.frames.length} frames · raw NBM comparison-only` : 'Raw NBM comparison-only; terrain-solved mode unavailable until complete validated import.',
     spreadScale: engine.tuning.spreadScale,
     fuelData: generation.fuel,
     elevationData: generation.elevation,
@@ -488,6 +507,7 @@ function releaseGenerationCaptures(generation: Generation): void {
   generation.providers.deadFuelMoisture.releasePrepared?.();
   generation.providers.crown?.releasePrepared?.();
   generation.providers.spottingEligibility?.releasePrepared?.();
+  generation.providers.windField?.releasePrepared?.();
   generation.artifactBytes = null;
   generation.providerResults = null;
   generation.profileInputs = null;
@@ -529,7 +549,14 @@ function watch(generation: Generation): void {
     generation.engine.dispose();
     releaseGenerationCaptures(generation);
     stopTimer();
-    useSimStore.setState({ running: false, engineStatus: 'error', engineDetail: error instanceof Error ? error.message : String(error), inputProfile: generation.spec.profile, elevationScale: published ? buildElevationColorScale(published.engine.grid.elevation) : null });
+    const prior = published;
+    if (prior && prior.publication.state === 'superseded' && generation.spec.terrainWind) {
+      prior.publication.state = 'published';
+      prior.status = 'ready';
+      useSimStore.setState({ ...publishState(prior), running: false, engineStatus: 'error', engineDetail: `Replacement failed; prior runnable generation retained for recovery. ${error instanceof Error ? error.message : String(error)}`, windFieldStatus: 'error', windFieldDetail: `Replacement rejected; prior terrain/weather generation retained. ${error instanceof Error ? error.message : String(error)}` });
+    } else {
+      useSimStore.setState({ running: false, engineStatus: 'error', engineDetail: error instanceof Error ? error.message : String(error), inputProfile: generation.spec.profile, elevationScale: published ? buildElevationColorScale(published.engine.grid.elevation) : null });
+    }
     simEvents.emit('invalidate');
   });
   generationCompletion = completion.then(() => undefined, () => undefined);
@@ -593,14 +620,14 @@ export const useSimStore = create<SimStore>()((set, get) => {
   };
   return {
     running: false, speedTps: 10, stats: initial.engine.stats(), env: { ...initial.engine.env }, risk: computeRisk(initial.engine.env), environmentMode: 'manual', weatherStatus: 'idle', weatherError: null, weatherSampleLabel: 'GRID CENTER', factors: factorViews(initial.engine, 'manual'), gridInfo: gridInfoOf(initial.engine), spreadScale: initial.engine.tuning.spreadScale, fuelData: initial.fuel, elevationData: initial.elevation, engineStatus: 'loading', engineDetail: statusDetail('loading'), inputProfile: 'live', runManifest: null, elevationScale: null, minutesPerTick: initial.engine.tuning.minutesPerTick, displayMode: 'fuel', moistureClass: '1h', moistureData: initial.moisture, moistureLivePolicy, moistureSnapshots: [], completeProfiles: [], captureStatus: 'idle', captureDetail: '', viewBbox: initial.engine.grid.bbox, spottingEnabled: initial.engine.spottingEnabled, spottingData: initial.spotting, spottingTransportDisclosure: initial.engine.spottingDisclosure, spottingAlbiniApproximationDisclosure: initial.engine.spottingAlbiniApproximationDisclosure, emberEvents: initial.engine.emberEvents.entries(),
-    windFieldStatus: 'raw-nbm',
-    windFieldDetail: 'Raw NBM comparison-only; terrain-solved mode requires complete validated field.',
+    windFieldStatus: 'unavailable',
+    windFieldDetail: 'No validated NBM capture selected; terrain-solved mode requires a complete trusted decoded capture.',
     archiveStatus: 'idle',
+    toggleRun() { if (!interactive()) return; get().running ? get().pause() : get().play(); },
+    stepOnce() { if (interactive() && published) advance(published.engine); },
     archiveDetail: '',
     play() { if (!interactive() || get().running || !published) return; const target = published.engine; set({ running: true }); stopTimer(); timer = window.setInterval(() => { if (!interactive() || !published || published.engine !== target) { stopTimer(); if (get().running) set({ running: false }); return; } advance(target); }, Math.max(25, 1000 / get().speedTps)); },
     pause() { stopTimer(); if (get().running) set({ running: false }); },
-    toggleRun() { if (!interactive()) return; get().running ? get().pause() : get().play(); },
-    stepOnce() { if (interactive() && published) advance(published.engine); },
     resetFires() { if (!interactive() || !published) return; get().pause(); published.engine.resetFires(); simEvents.emit('invalidate'); },
     setSpeed(tps) { set({ speedTps: tps }); if (get().running) get().play(); },
     setTerrainWindField(selection) {
@@ -608,7 +635,7 @@ export const useSimStore = create<SimStore>()((set, get) => {
       if (!interactive() || !published) return;
       const base = published;
       if (!selection) {
-        set({ windFieldStatus: 'raw-nbm', windFieldDetail: 'Raw NBM comparison-only; terrain wind mode cleared.' });
+        set({ windFieldStatus: 'unavailable', windFieldDetail: 'Terrain wind selection cleared; ordinary weather remains separate from raw NBM.' });
         rebuild({ ...base.spec.grid, bbox: { ...base.spec.grid.bbox } }, { terrainWind: null, env: base.spec.env, weather: manualWeather(base.spec.env) });
         return;
       }
@@ -677,8 +704,9 @@ export const useSimStore = create<SimStore>()((set, get) => {
           moisture: { id: 'gridmet-nbm-nelson', mode: inputs.moisture.mode, validTimesMs: [...inputs.moisture.validTimesMs] },
           evt: { id: 'landfire-lf2024-evt', mode: inputs.evt.mode, validTimesMs: [...inputs.evt.validTimesMs] },
           weather: { id: weatherId, mode: inputs.weather.mode, validTimesMs: [...inputs.weather.validTimesMs] },
+          ...(generation.resolvedTerrainWind ? { windField: { id: 'captured-environment' as const, mode: 'captured' as const, validTimesMs: [...generation.resolvedTerrainWind.series.validTimesMs] } } : {}),
         };
-        const profile: CompleteProfile = { manifest: { schemaVersion: 1, id: `cp1-${capturedAtMs}-${artifacts.elevation.sha256.slice(0, 16)}`, capturedAtMs, sourceProfile: 'live-capture', inputs: profileInputs, configuration: configuration(generation.spec, generation.engine), artifacts }, ...payloads, providerResults: generation.providerResults };
+        const profile: CompleteProfile = { manifest: { schemaVersion: 1, id: `cp1-${capturedAtMs}-${artifacts.elevation.sha256.slice(0, 16)}`, capturedAtMs, sourceProfile: 'live-capture', inputs: profileInputs, configuration: configuration(generation.spec, generation.engine), artifacts }, ...payloads, ...(generation.resolvedTerrainWind ? { windField: generation.resolvedTerrainWind.series } : {}), providerResults: generation.providerResults };
         await profileStorage.save(profile);
         if (published !== generation || !interactive()) return;
         set({ completeProfiles: await profileStorage.list(), captureStatus: 'saved', captureDetail: `Saved complete live profile ${profile.manifest.id}; captured ${new Date(capturedAtMs).toISOString()}.` });

@@ -95,6 +95,17 @@ export interface RunManifest {
     readonly horizonStartMs: number;
     readonly horizonEndMs: number;
     readonly frameHashes: readonly string[];
+    rawHashes?: readonly string[];
+    normalizedHashes?: readonly string[];
+    sourceMetadata?: Readonly<Record<string, unknown>>;
+    sourceCellIdentities?: readonly string[];
+    mapping?: string;
+    equations?: readonly string[];
+    constants?: Readonly<Record<string, number | string>>;
+    mesh?: Readonly<Record<string, unknown>>;
+    boundaries?: Readonly<Record<string, string>>;
+    weights?: Readonly<Record<string, number>>;
+    benchmark?: { readonly device: string; readonly browser: string; readonly elapsedMs: number; readonly peakMemoryBytes: number };
     readonly convergence: { readonly maxIterations: number; readonly maxResidual: number; readonly allConverged: true };
     readonly disclosure: string;
   };
@@ -251,33 +262,31 @@ function parseArtifact(value: unknown, index: number): RunArtifactIdentity {
     },
   };
 }
-
-const NORMALIZED_ROLE: Readonly<Record<NormalizedArtifactName, RequiredProviderRole>> = {
-  elevation: 'elevation', fuel: 'fuel', moisture1h: 'moisture', moisture10h: 'moisture', moisture100h: 'moisture', evt: 'evt', weather: 'weather',
-};
-const NORMALIZED_PATH: Readonly<Record<NormalizedArtifactName, string>> = {
-  elevation: 'normalized/elevation.bin', fuel: 'normalized/fuel.bin', moisture1h: 'normalized/moisture1h.bin', moisture10h: 'normalized/moisture10h.bin', moisture100h: 'normalized/moisture100h.bin', evt: 'normalized/evt.bin', weather: 'normalized/weather.json',
-};
-const NORMALIZED_CONTENT_TYPE: Readonly<Record<NormalizedArtifactName, string>> = {
-  elevation: 'application/vnd.emberline.float32-array', fuel: 'application/vnd.emberline.uint8-array', moisture1h: 'application/vnd.emberline.float32-array', moisture10h: 'application/vnd.emberline.float32-array', moisture100h: 'application/vnd.emberline.float32-array', evt: 'application/vnd.emberline.int16-array', weather: 'application/vnd.emberline.weather+json',
-};
-
+const NORMALIZED_ROLE: Readonly<Record<NormalizedArtifactName, RequiredProviderRole>> = { elevation: 'elevation', fuel: 'fuel', moisture1h: 'moisture', moisture10h: 'moisture', moisture100h: 'moisture', evt: 'evt', weather: 'weather' };
+const NORMALIZED_PATH: Readonly<Record<NormalizedArtifactName, string>> = { elevation: 'normalized/elevation.bin', fuel: 'normalized/fuel.bin', moisture1h: 'normalized/moisture1h.bin', moisture10h: 'normalized/moisture10h.bin', moisture100h: 'normalized/moisture100h.bin', evt: 'normalized/evt.bin', weather: 'normalized/weather.json' };
+const NORMALIZED_CONTENT_TYPE: Readonly<Record<NormalizedArtifactName, string>> = { elevation: 'application/vnd.emberline.float32-array', fuel: 'application/vnd.emberline.uint8-array', moisture1h: 'application/vnd.emberline.float32-array', moisture10h: 'application/vnd.emberline.float32-array', moisture100h: 'application/vnd.emberline.float32-array', evt: 'application/vnd.emberline.int16-array', weather: 'application/vnd.emberline.weather+json' };
 function parseWindField(value: unknown): RunManifest['windField'] {
   if (value === undefined) return undefined;
   const wind = plainRecord(value, 'windField');
-  exactKeys(wind, ['methodVersion', 'selectedWindMode', 'horizonStartMs', 'horizonEndMs', 'frameHashes', 'convergence', 'disclosure'], 'windField');
+  const keys = ['methodVersion', 'selectedWindMode', 'horizonStartMs', 'horizonEndMs', 'frameHashes', 'convergence', 'disclosure', 'rawHashes', 'normalizedHashes', 'sourceMetadata', 'sourceCellIdentities', 'mapping', 'equations', 'constants', 'mesh', 'boundaries', 'weights', 'benchmark'];
+  const actual = Object.keys(wind);
+  if (actual.some((key) => !keys.includes(key))) throw new RunManifestError('windField has unsupported fields');
   const methodVersion = text(wind.methodVersion, 'windField.methodVersion');
   if (wind.selectedWindMode !== 'terrain-solved-10m') throw new RunManifestError('windField.selectedWindMode must be terrain-solved-10m');
   const horizonStartMs = safeInteger(wind.horizonStartMs, 'windField.horizonStartMs');
   const horizonEndMs = safeInteger(wind.horizonEndMs, 'windField.horizonEndMs');
   if (horizonEndMs <= horizonStartMs) throw new RunManifestError('windField horizon is inverted');
   if (!Array.isArray(wind.frameHashes) || wind.frameHashes.length < 1 || wind.frameHashes.some((hash) => typeof hash !== 'string' || !/^[a-f0-9]{64}$/.test(hash))) throw new RunManifestError('windField.frameHashes are malformed');
+  const parseHashes = (name: string): string[] | undefined => { const value = wind[name]; if (value === undefined) return undefined; if (!Array.isArray(value) || value.some((hash) => typeof hash !== 'string' || !/^[a-f0-9]{64}$/.test(hash))) throw new RunManifestError(`windField.${name} is malformed`); return [...value] as string[]; };
   const convergence = plainRecord(wind.convergence, 'windField.convergence');
   exactKeys(convergence, ['maxIterations', 'maxResidual', 'allConverged'], 'windField.convergence');
   const maxIterations = safeInteger(convergence.maxIterations, 'windField.convergence.maxIterations');
   const maxResidual = finite(convergence.maxResidual, 'windField.convergence.maxResidual');
   if (maxIterations <= 0 || maxResidual < 0 || convergence.allConverged !== true) throw new RunManifestError('windField convergence is invalid');
-  return { methodVersion, selectedWindMode: 'terrain-solved-10m', horizonStartMs, horizonEndMs, frameHashes: [...wind.frameHashes] as string[], convergence: { maxIterations, maxResidual, allConverged: true }, disclosure: text(wind.disclosure, 'windField.disclosure') };
+  const result: NonNullable<RunManifest['windField']> = { methodVersion, selectedWindMode: 'terrain-solved-10m', horizonStartMs, horizonEndMs, frameHashes: [...wind.frameHashes] as string[], convergence: { maxIterations, maxResidual, allConverged: true }, disclosure: text(wind.disclosure, 'windField.disclosure') };
+  const rawHashes = parseHashes('rawHashes'); const normalizedHashes = parseHashes('normalizedHashes'); if (rawHashes) result.rawHashes = rawHashes; if (normalizedHashes) result.normalizedHashes = normalizedHashes;
+  if (wind.mapping !== undefined) result.mapping = text(wind.mapping, 'windField.mapping'); if (wind.equations !== undefined && Array.isArray(wind.equations)) result.equations = [...wind.equations] as string[]; if (wind.sourceCellIdentities !== undefined && Array.isArray(wind.sourceCellIdentities)) result.sourceCellIdentities = [...wind.sourceCellIdentities] as string[]; if (wind.sourceMetadata !== undefined) result.sourceMetadata = plainRecord(wind.sourceMetadata, 'windField.sourceMetadata'); if (wind.constants !== undefined) result.constants = plainRecord(wind.constants, 'windField.constants') as NonNullable<typeof result.constants>; if (wind.mesh !== undefined) result.mesh = plainRecord(wind.mesh, 'windField.mesh'); if (wind.boundaries !== undefined) result.boundaries = plainRecord(wind.boundaries, 'windField.boundaries') as NonNullable<typeof result.boundaries>; if (wind.weights !== undefined) result.weights = plainRecord(wind.weights, 'windField.weights') as NonNullable<typeof result.weights>; if (wind.benchmark !== undefined) result.benchmark = wind.benchmark as NonNullable<typeof result.benchmark>;
+  return result;
 }
 
 function parseDraft(source: Record<string, unknown>): RunManifestDraft {
