@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { createStoredZip, exportRunBundle, importRunBundle, RUN_BUNDLE_LIMITS } from '../data/runBundle';
+import { createStoredZip, encodeWindSeries, exportRunBundle, importRunBundle, RUN_BUNDLE_LIMITS, windFrameHash } from '../data/runBundle';
 import { canonicalJson, canonicalRunManifest, finalizeRunManifest, type RunArtifactIdentity, type RunManifest, type RunManifestDraft, type RunProviderProvenance } from '../data/runManifest';
 import { sha256 } from '../data/moistureStorage';
 import { OpenMeteoEnvironmentField, type OpenMeteoForecastData } from '../data/openMeteo';
 import { encodeNormalizedWeather } from '../data/weatherProfile';
 import { copyPreparedProviderResult, ownPreparedProviderResult, type PreparedProviderResult } from '../data/providers';
 import type { EnvironmentState } from '../types';
+import { buildWindFieldSeries, WIND_FIELD_METHOD_VERSION } from '../data/windField';
+import { WIND_FIELD_PROVIDER_ID } from '../data/windFieldProvider';
 
 const encoder = new TextEncoder();
 const ROLES = ['elevation', 'fuel', 'moisture', 'evt', 'weather'] as const;
@@ -322,5 +324,89 @@ describe('canonical run manifest and portable ZIP', () => {
     const hugeManifest = createStoredZip([{ path: 'manifest.json', bytes: new Uint8Array(RUN_BUNDLE_LIMITS.manifestBytes + 1) }]);
     await expect(importRunBundle(hugeManifest)).rejects.toThrow(/manifest.json exceeds/);
     expect(() => createStoredZip([{ path: 'huge.bin', bytes: new Uint8Array(RUN_BUNDLE_LIMITS.entryBytes + 1) }])).toThrow(/size limit/);
+  });
+});
+
+describe('T11 wind bundle identity and source-relationship binding', () => {
+  const WIND_START = CAPTURED_AT - 26 * 3_600_000;
+  const SOURCE_METADATA = {
+    nbm: { grid: 'NBM-CONUS-2.5km', cycleTimeMs: WIND_START, haloCells: 1, frames: [{ leadHours: 0, validTimeMs: WIND_START, sha256: 'a'.repeat(64), byteLength: 16 }] },
+    lai: { collection: 'MCD15A2H', granuleIds: ['MCD15A2H.A2026185.H09V05'], rawSha256: 'b'.repeat(64), qaGoodCells: 1 },
+    canopyHeight: { dataset: 'LF2022_CH_CONUS', rawSha256: 'c'.repeat(64), sourceUrl: 'https://landfire.gov/ch' },
+  };
+  const SOURCE_CELL_IDS = ['LF2022_CH_CONUS:0', 'MCD15A2H.A2026185.H09V05:0'];
+  const MAPPING = { method: 'geographic-bilinear-cell-center', haloCells: 1, source: { rows: 6, cols: 6 }, target: { rows: 1, cols: 1 } };
+  async function windFixture() {
+    const meshDef = { rows: 1, cols: 1, levels: 2, cellSizeM: 30, terrainM: new Float32Array([0]), levelFractions: [0, 1] };
+    const series = buildWindFieldSeries(Array.from({ length: 25 }, (_, i) => ({ validTimeMs: WIND_START + i * 3_600_000, rows: 1, cols: 1, eastMps: new Float32Array([i * 0.3 + 0.1]), northMps: new Float32Array([1]) })), meshDef, {}, { sourceProvenance: { sourceMetadata: SOURCE_METADATA, sourceCellIdentities: SOURCE_CELL_IDS, mapping: MAPPING } });
+    const solvedBytes = await encodeWindSeries(series);
+    const solvedHash = await sha256(solvedBytes);
+    const base = await fixture();
+    const windProvider: RunProviderProvenance = { role: 'windField', providerId: WIND_FIELD_PROVIDER_ID, providerVersion: WIND_FIELD_METHOD_VERSION, source: { name: 'NOAA NBM direct boundary + WFIELD terrain diagnostic', mode: 'live', urls: [] }, requestedAtMs: CAPTURED_AT - 900, retrievedAtMs: CAPTURED_AT - 800, validTimesMs: [...series.validTimesMs], coverage: { coveredCells: CELLS, totalCells: CELLS, percent: 100 }, resolution: { x: 30, y: 30, unit: 'simulation-cell' }, nodata: { count: 0, value: null }, normalization: { decision: 'none', affectedCells: 0, replacementValue: null }, configurationIdentity: 'wfield-test-v1' };
+    const draft: RunManifestDraft = {
+      ...base.draft,
+      providers: { ...base.draft.providers, windField: windProvider },
+      inputs: { ...base.draft.inputs, windField: { id: WIND_FIELD_PROVIDER_ID, mode: 'captured', validTimesMs: [...series.validTimesMs] } },
+      freshnessPolicy: { currentAgeExemptOnReplay: true, sources: { ...base.draft.freshnessPolicy.sources, windField: { providerId: WIND_FIELD_PROVIDER_ID, basis: 'valid-time', validTimeMs: series.validTimesMs[0], maxAgeMs: 27 * 3_600_000 } } },
+      bundleArtifacts: [...base.draft.bundleArtifacts, { role: 'raw', name: 'solved-series', path: 'raw/windField/01-solved-series.bin', sha256: solvedHash, byteLength: solvedBytes.byteLength, contentType: 'application/vnd.emberline.wind-series+json', sourceUrl: null, sourceRelationship: { providerId: WIND_FIELD_PROVIDER_ID, sourceRole: 'windField', derivedFromPaths: [] } }],
+      windField: {
+        methodVersion: WIND_FIELD_METHOD_VERSION,
+        selectedWindMode: 'terrain-solved-10m',
+        horizonStartMs: series.validTimesMs[0],
+        horizonEndMs: series.validTimesMs[24],
+        frameCount: 25,
+        frameHashes: await Promise.all(series.frames.map((frame) => windFrameHash(frame))),
+        solvedSeriesHash: solvedHash,
+        rawHashes: [solvedHash],
+        sourceMetadata: SOURCE_METADATA,
+        sourceCellIdentities: SOURCE_CELL_IDS,
+        mapping: canonicalJson(MAPPING),
+        convergence: { maxIterations: Math.max(...series.diagnostics.map((diagnostic) => diagnostic.iterations)), maxResidual: Math.max(...series.diagnostics.map((diagnostic) => diagnostic.residualLInf)), allConverged: true },
+        disclosure: 'NBM boundary; solved diagnostic output',
+      },
+    };
+    const manifest = await finalizeRunManifest(draft);
+    const artifactBytes: Record<string, ArrayBuffer> = { ...base.artifactBytes, 'raw/windField/01-solved-series.bin': solvedBytes };
+    return { series, draft, manifest, artifactBytes };
+  }
+  it('round-trips a solved terrain wind bundle exactly through export and import', async () => {
+    const sample = await windFixture();
+    const bundle = await importRunBundle(await exportRunBundle(sample.manifest, sample.artifactBytes));
+    expect(bundle.manifest.windField?.sourceMetadata).toEqual(SOURCE_METADATA);
+    expect(bundle.manifest.windField?.sourceCellIdentities).toEqual(SOURCE_CELL_IDS);
+    expect(bundle.profile.manifest.inputs.windField?.id).toBe(WIND_FIELD_PROVIDER_ID);
+    const decoded = bundle.profile.windField;
+    expect(decoded).toBeDefined();
+    expect([...decoded!.validTimesMs]).toEqual([...sample.series.validTimesMs]);
+    for (let index = 0; index < 25; index++) {
+      expect(Array.from(decoded!.frames[index].eastMps)).toEqual(Array.from(sample.series.frames[index].eastMps));
+      expect(Array.from(decoded!.frames[index].northMps)).toEqual(Array.from(sample.series.frames[index].northMps));
+      expect(Array.from(decoded!.frames[index].verticalMps)).toEqual(Array.from(sample.series.frames[index].verticalMps));
+    }
+  });
+  it('rejects tampered wind source metadata through the manifest identity binding', async () => {
+    const sample = await windFixture();
+    const archive = await exportRunBundle(sample.manifest, sample.artifactBytes);
+    const tampered = JSON.parse(JSON.stringify(sample.manifest));
+    tampered.windField.sourceMetadata.nbm.haloCells = 99;
+    const entries = [{ path: 'manifest.json', bytes: encoder.encode(canonicalJson(tampered)) }, ...sample.manifest.bundleArtifacts.toSorted((a, b) => a.path.localeCompare(b.path)).map((artifact) => ({ path: artifact.path, bytes: new Uint8Array(sample.artifactBytes[artifact.path]) }))];
+    await expect(importRunBundle(createStoredZip(entries))).rejects.toThrow(/identity does not match/);
+    await expect(importRunBundle(archive)).resolves.toBeDefined();
+  });
+  it('rejects a wind provider identity that does not bind the solved-field provider', async () => {
+    const sample = await windFixture();
+    const evil = JSON.parse(JSON.stringify(sample.draft));
+    evil.providers.windField.providerId = 'evil-wind-provider';
+    evil.inputs.windField.id = 'evil-wind-provider';
+    evil.freshnessPolicy.sources.windField.providerId = 'evil-wind-provider';
+    for (const artifact of evil.bundleArtifacts) if (artifact.sourceRelationship.sourceRole === 'windField') artifact.sourceRelationship.providerId = 'evil-wind-provider';
+    const manifest = await finalizeRunManifest(evil);
+    await expect(importRunBundle(await exportRunBundle(manifest, sample.artifactBytes))).rejects.toThrow(/does not bind the solved-field provider/);
+  });
+  it('rejects a tampered solved-series hash relationship at finalize time', async () => {
+    const sample = await windFixture();
+    const skewed = JSON.parse(JSON.stringify(sample.draft));
+    skewed.windField.solvedSeriesHash = 'd'.repeat(64);
+    await expect(finalizeRunManifest(skewed)).rejects.toThrow(/relationship\/hash|raw hash/);
   });
 });

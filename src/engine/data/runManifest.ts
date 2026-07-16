@@ -182,7 +182,8 @@ function parseProvider(value: unknown, key: string): RunProviderProvenance {
   const provider = plainRecord(value, `providers.${key}`);
   exactKeys(provider, ['role', 'providerId', 'providerVersion', 'source', 'requestedAtMs', 'retrievedAtMs', 'validTimesMs', 'coverage', 'resolution', 'nodata', 'normalization', 'configurationIdentity'], `providers.${key}`);
   const role = text(provider.role, `providers.${key}.role`);
-  if (role !== key || !/^[a-z][a-z0-9-]*$/.test(role)) throw new RunManifestError(`providers.${key}.role does not match its canonical key`);
+  /** camelCase interior letters are allowed so the canonical `windField` role can round-trip; the leading character stays lowercase. */
+  if (role !== key || !/^[a-z][a-zA-Z0-9-]*$/.test(role)) throw new RunManifestError(`providers.${key}.role does not match its canonical key`);
   const providerId = text(provider.providerId, `providers.${key}.providerId`);
   if ((REQUIRED_PROVIDER_ROLES as readonly string[]).includes(key) && !PROVIDER_IDS[key as RequiredProviderRole].includes(providerId)) throw new RunManifestError(`providers.${key}.providerId is unsupported for its role`);
   const source = plainRecord(provider.source, `providers.${key}.source`);
