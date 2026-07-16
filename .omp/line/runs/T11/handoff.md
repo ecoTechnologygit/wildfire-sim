@@ -1,0 +1,6 @@
+- Wind core: `src/engine/data/windField.ts`, method WFIELD-1.0; `solveWindFrame` and `buildWindFieldSeries` are deterministic.
+- Worker handler is `handleWindWorkerMessage` in `src/engine/workers/windFieldWorker.ts` for scheduling-invariant tests.
+- Source validators are strict and fail-closed in `nbmGrib.ts`, `modisLai.ts`, and `landfireCanopyHeight.ts`.
+- No external fixtures/credentials are included; direct NBM requires a trusted decoder to supply validated decoded arrays and raw bytes.
+- `sampleWindInto` rejects out-of-horizon times and interpolates E/N components allocation-free.
+- Existing Rothermel/WAF contracts remain untouched.

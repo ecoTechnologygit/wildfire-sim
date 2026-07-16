@@ -1,0 +1,17 @@
+import { sha256 } from './moistureStorage';
+import type { BBox } from '../types';
+
+export const LF2022_CH_DATASET = 'LF2022_CH_CONUS';
+export const LF2022_CH_NATIVE_RESOLUTION_M = 30;
+export const LF2022_CH_PIXEL_TYPE = 'S16' as const;
+export const LF2022_CH_NODATA = -9999;
+export const LF2022_CH_RAW_UNITS = 'metres × 10' as const;
+export interface CanopyHeightMetadata { readonly dataset: 'LF2022_CH_CONUS'; readonly pixelType: 'S16'; readonly nodata: -9999; readonly resolutionM: 30; readonly units: 'metres × 10'; readonly crs: string; readonly width: number; readonly height: number; readonly west: number; readonly south: number; readonly east: number; readonly north: number; readonly sourceUrl: string; }
+export interface CanopyHeightImport { readonly metadata: CanopyHeightMetadata; readonly rawBytes: ArrayBuffer; readonly rawSha256: string; readonly rawValues: Int16Array; readonly heightM: Float32Array; }
+function reject(detail: string): never { throw new Error(`LF2022 canopy height rejected: ${detail}`); }
+function finite(value: unknown, label: string): number { if (typeof value !== 'number' || !Number.isFinite(value)) reject(`${label} is non-finite`); return value; }
+export async function validateLf2022CanopyHeight(input: { readonly metadata: CanopyHeightMetadata; readonly rawBytes: ArrayBuffer; readonly rawValues: readonly number[]; readonly targetBbox?: BBox }): Promise<CanopyHeightImport> {
+  const m = input.metadata; if (m.dataset !== LF2022_CH_DATASET || m.pixelType !== LF2022_CH_PIXEL_TYPE || m.nodata !== LF2022_CH_NODATA || m.resolutionM !== LF2022_CH_NATIVE_RESOLUTION_M || m.units !== LF2022_CH_RAW_UNITS || !m.crs || !m.sourceUrl) reject('dataset/pixel/nodata/unit/source metadata mismatch'); if (!(m.west < m.east && m.south < m.north) || m.west < -180 || m.east > 180 || m.south < -90 || m.north > 90) reject('georeferencing bounds invalid'); if (input.targetBbox && (m.west > input.targetBbox.west || m.east < input.targetBbox.east || m.south > input.targetBbox.south || m.north < input.targetBbox.north)) reject('canopy raster does not cover bbox'); if (!Number.isInteger(m.width) || !Number.isInteger(m.height) || m.width < 1 || m.height < 1 || input.rawValues.length !== m.width * m.height) reject('raster dimensions mismatch'); if (!(input.rawBytes instanceof ArrayBuffer) || input.rawBytes.byteLength < 16) reject('raw canopy bytes missing'); const raw = new Int16Array(input.rawValues.length), height = new Float32Array(raw.length); for (let i = 0; i < raw.length; i++) { const value = finite(input.rawValues[i], `raw canopy ${i}`); if (!Number.isInteger(value) || (value !== LF2022_CH_NODATA && (value < 0 || value > 1000))) reject(`raw canopy value ${i} outside S16/domain`); raw[i] = value; height[i] = value === LF2022_CH_NODATA ? Number.NaN : value / 10; }
+  return Object.freeze({ metadata: Object.freeze({ ...m }), rawBytes: input.rawBytes.slice(0), rawSha256: await sha256(input.rawBytes), rawValues: raw, heightM: height });
+}
+export function containingCanopyHeight(imported: CanopyHeightImport, lat: number, lng: number): number { const m = imported.metadata; if (lng < m.west || lng > m.east || lat < m.south || lat > m.north) reject('canopy coordinate outside subset'); const col = Math.min(m.width - 1, Math.floor((lng - m.west) / (m.east - m.west) * m.width)); const row = Math.min(m.height - 1, Math.floor((m.north - lat) / (m.north - m.south) * m.height)); const value = imported.heightM[row * m.width + col]; if (!Number.isFinite(value)) reject('canopy nodata at requested cell'); return value; }

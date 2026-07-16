@@ -1,0 +1,5 @@
+npx vitest run src/engine/__tests__/windField.test.ts src/engine/__tests__/windInputValidation.test.ts
+PASS 2 files, 5 tests
+
+npm run build
+PASS tsc --noEmit and vite build (Vite 6.4.3; 150 modules transformed)
