@@ -74,6 +74,7 @@ let failed: Generation | null = null;
 let storeCreated = false;
 let generationCompletion: Promise<void> = Promise.resolve();
 let moistureLivePolicy: MoistureLivePolicy = 'verified';
+let weatherToken = 0;
 const moistureStorage = new IndexedDbMoistureSnapshotStore();
 const profileStorage = new IndexedDbCompleteProfileStore();
 
@@ -179,8 +180,29 @@ export const useSimStore = create<SimStore>()((set, get) => {
     stepOnce() { if (interactive() && published) published.engine.step(); },
     resetFires() { if (!interactive() || !published) return; get().pause(); published.engine.resetFires(); simEvents.emit('invalidate'); },
     setSpeed(tps) { set({ speedTps: tps }); if (get().running) get().play(); },
-    setEnvField(patch) { const base = published ?? failed ?? preparing; if (!base) return; rebuild({ ...base.spec.grid, bbox: { ...base.spec.grid.bbox } }, { env: { ...base.spec.env, ...patch } }); },
-    async fetchLiveWeather() { const base = published ?? failed ?? preparing; if (!base || !interactive()) return; set({ weatherStatus: 'loading', weatherError: null }); try { const field = await fetchOpenMeteoField(base.engine.grid.bbox); if (!interactive() || published !== base) return; const sample = { ...base.engine.env }; field.resolveTick(0); field.sampleInto((base.engine.grid.bbox.south + base.engine.grid.bbox.north) / 2, (base.engine.grid.bbox.west + base.engine.grid.bbox.east) / 2, sample); rebuild({ ...base.spec.grid, bbox: { ...base.spec.grid.bbox } }, { env: sample }); set({ environmentMode: 'live', weatherStatus: 'live' }); } catch (error) { set({ weatherStatus: 'error', weatherError: error instanceof Error ? error.message : 'Open-Meteo request failed' }); } },
+    setEnvField(patch) {
+      weatherToken++;
+      if (!interactive() || !published) return;
+      const next = { ...get().env, ...patch };
+      published.engine.setEnvironmentField(new ConstantEnvironmentField(next));
+      set({ env: { ...published.engine.env }, risk: computeRisk(published.engine.env), environmentMode: 'manual', weatherStatus: 'idle', weatherError: null, weatherSampleLabel: published.engine.representativeSample === 'active-front' ? 'ACTIVE-FRONT MAX' : 'GRID CENTER', factors: factorViews(published.engine, 'manual') });
+    },
+    async fetchLiveWeather() {
+      if (!interactive() || !published) return;
+      const requestToken = ++weatherToken;
+      const target = published.engine;
+      set({ weatherStatus: 'loading', weatherError: null });
+      try {
+        const field = await fetchOpenMeteoField(target.grid.bbox);
+        if (requestToken !== weatherToken || !interactive() || published?.engine !== target) return;
+        target.setEnvironmentField(field);
+        const env = { ...target.env };
+        set({ env, risk: computeRisk(env), environmentMode: 'live', weatherStatus: 'live', weatherError: null, weatherSampleLabel: target.representativeSample === 'active-front' ? 'ACTIVE-FRONT MAX' : 'GRID CENTER', factors: factorViews(target, 'live') });
+      } catch (error) {
+        if (requestToken !== weatherToken || published?.engine !== target) return;
+        set({ weatherStatus: 'error', weatherError: error instanceof Error ? error.message : 'Open-Meteo request failed' });
+      }
+    },
     setFactorEnabled(id, enabled) { if (!interactive() || !published) return; const overrides = factorOverrides(published.engine); if (!overrides[id]) return; overrides[id] = { ...overrides[id], enabled }; rebuild({ ...published.spec.grid, bbox: { ...published.spec.grid.bbox } }, { factorOverrides: overrides }); },
     setFactorWeight(id, weight) { if (!interactive() || !published) return; const overrides = factorOverrides(published.engine); if (!overrides[id]) return; overrides[id] = { ...overrides[id], weight }; rebuild({ ...published.spec.grid, bbox: { ...published.spec.grid.bbox } }, { factorOverrides: overrides }); },
     setSpreadScale(scale) { if (!interactive() || !published) return; rebuild({ ...published.spec.grid, bbox: { ...published.spec.grid.bbox } }, { tuning: { spreadScale: scale, maxSpreadProb: published.engine.tuning.maxSpreadProb } }); },
@@ -215,7 +237,16 @@ export const useSimStore = create<SimStore>()((set, get) => {
     cancelReplacement() { if (preparing) { preparing.engine.dispose(); preparing = null; } restorePublished(); },
     setViewBbox(bbox) { set({ viewBbox: bbox }); },
     igniteAtLngLat(lng, lat) { if (!interactive() || !published) return; const cell = published.engine.grid.lngLatToCell(lng, lat); if (cell) published.engine.ignite(cell.row, cell.col); },
-    rerollSeed() { const base = published ?? failed ?? preparing; if (!base) return; rebuild(gridConfigFromBBox(base.engine.grid.bbox, (Math.random() * 0x7fffffff) | 0, base.engine.grid.cols)); },
+    rerollSeed() {
+      const base = published ?? failed ?? preparing;
+      if (!base) return;
+      weatherToken++;
+      if (published === base) {
+        base.engine.setEnvironmentField(new ConstantEnvironmentField(base.spec.env));
+        set({ env: { ...base.engine.env }, risk: computeRisk(base.engine.env), environmentMode: 'manual', weatherStatus: 'idle', weatherError: null, weatherSampleLabel: 'GRID CENTER', factors: factorViews(base.engine, 'manual') });
+      }
+      rebuild(gridConfigFromBBox(base.engine.grid.bbox, (Math.random() * 0x7fffffff) | 0, base.engine.grid.cols));
+    },
     captureViewArea() { const base = published ?? failed ?? preparing; const bbox = get().viewBbox; if (base && bbox) rebuild(gridConfigFromBBox(bbox, base.engine.grid.seed)); },
     retryElevation() { const base = failed ?? published ?? preparing; if (base) rebuild({ ...base.spec.grid, bbox: { ...base.spec.grid.bbox } }); },
   };

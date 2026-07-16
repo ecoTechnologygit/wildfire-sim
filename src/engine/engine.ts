@@ -68,6 +68,8 @@ export class SimulationEngine {
   readonly tuning: SimTuning;
   /** Settles after required local-spread providers/factors prepare; EVT remains fail-closed for spotting only. */
   readonly ready: Promise<void>;
+  /** EVT remains background for local engine consumers; manifest owners may await it explicitly. */
+  readonly spottingReady: Promise<void>;
   readiness: 'loading' | 'ready' | 'error' = 'loading';
   readinessError: Error | null = null;
 
@@ -193,22 +195,22 @@ export class SimulationEngine {
     for (const slot of this.registry.list()) enqueue(() => slot.factor.prepare?.({ grid: this.grid, env: this.env }));
     if (opts.providers.spottingEligibility) {
       this.spottingStatus = 'loading';
-      // A configured EVT provider is part of the declared input manifest. It
-      // therefore settles with the required generation inputs rather than
-      // changing a ready generation later in the background.
-      pending.push(
-        Promise.all(rasterPrerequisites)
-          .then(() => opts.providers.spottingEligibility!.fill(this.grid))
-          .then(
-            () => { this.spottingStatus = 'ready'; },
-            (error: unknown) => {
-              this.spottingStatus = 'unavailable';
-              this.spottingError = error instanceof Error ? error.message : String(error);
-              throw error;
-            },
-          ),
-      );
+      this.spottingReady = Promise.all(rasterPrerequisites)
+        .then(() => opts.providers.spottingEligibility!.fill(this.grid))
+        .then(
+          () => { this.spottingStatus = 'ready'; },
+          (error: unknown) => {
+            this.spottingStatus = 'unavailable';
+            this.spottingError = error instanceof Error ? error.message : String(error);
+            throw error;
+          },
+        );
+    } else {
+      this.spottingReady = Promise.resolve();
     }
+    // Keep background/provider disposal rejections observed for local-engine
+    // consumers; manifest owners still await `spottingReady` fail-closed.
+    void this.spottingReady.catch(() => undefined);
     if (pending.length === 0) {
       try {
         this.finishPreparation();
