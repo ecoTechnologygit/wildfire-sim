@@ -1,0 +1,2623 @@
+6c06f8a T8: guard superseded engines and replay provenance
+a043a2c T8: verify exact offline fallback recovery
+ff60fd7 T8: enforce complete input publication
+dd986d4 T8: preserve synchronous spotting readiness
+fab3064 T8: preserve engine and weather compatibility
+20c1f5a T8: publish complete input generations atomically
+
+diff --git a/.omp/line/context/decisions.md b/.omp/line/context/decisions.md
+index 7e55a23..2333ea6 100644
+--- a/.omp/line/context/decisions.md
++++ b/.omp/line/context/decisions.md
+@@ -9,3 +9,4 @@ T4 — prepare one fail-closed CONUS gridMET/NBM-Nelson moisture composite and p
+ T4 — pin gridMET to the captured fixed `numrecs=0` NCSS layout, Census CB2024 mainland collar, half-cell NBM snap, and canonical time/hash replay ID — rejects structurally plausible source, geography, coordinate, and retained-identity corruption before activation.
+ T6 — generate nonlocal embers only as a frozen-frontier proposal phase using Rothermel’s typed Byram output, mandatory LF2024 EVT group eligibility, isolated source-addressed RNG, and a 4,096-event ring — preserves local behavior, deterministic attribution, fail-closed calibration, and bounded auditability.
+ T6 — retain FBFM40-to-Albini selection only as an explicit research approximation and keep local ROS scalar-only — preserves user-approved coverage without a false operational/crosswalk claim or per-neighbor allocation.
++T8 — publish only a complete manifest-backed private generation, with explicit exact captured-profile fallback — provider ordering, stale callbacks, and silent synthetic substitution cannot alter a visible run.
+diff --git a/.omp/line/runs/T8/decision.md b/.omp/line/runs/T8/decision.md
+new file mode 100644
+index 0000000..585e01b
+--- /dev/null
++++ b/.omp/line/runs/T8/decision.md
+@@ -0,0 +1,29 @@
++# T8 decision
++
++T8 separates a private preparation generation from the published engine. Provider callbacks are scoped to the private generation and publication waits for provider settlement plus a complete hash manifest. The previously published engine remains the renderer's source while marked superseded, so it cannot be replaced by a partial raster or mutated by a stale completion.
++
++Recovery deliberately does not reuse a failed/private engine. Live retry constructs a fresh live-only generation. Offline retry constructs a distinct generation from an explicitly saved complete profile and validates all six typed artifacts, hashes, byte lengths, exact geometry/configuration, seed, tuning, factor choices, environment, and spotting selection before installation.
++
++A complete profile owns raw provider-result arrays rather than relying on the older moisture-byte cache. The cache remains inspectable but cannot create a runnable engine. This avoids mixing a retained moisture input with newly fetched or synthetic terrain/fuel/EVT data. LANDFIRE now fails the private live generation rather than writing a synthetic fallback.
++
++The fallback engine replays the captured representative environment rather than falsely claiming a fresh live forecast. Its profile nevertheless retains the original structured weather identity and all source-valid times, making that limitation explicit and durable.
++
++## Rework decision
++
++Publication uses one required barrier over `engine.ready` and `engine.spottingReady`; a delayed or rejected EVT therefore cannot race manifest hashing or replace the visible generation. Weather changes follow the same lifecycle: each manual or Open-Meteo selection is a new private engine input, so no published field is ever replaced in place.
++
++Run and profile manifests retain typed source IDs, source modes, profile selection, artifact digests, and integer valid-time instants. Provider status details remain presentation only. A captured profile faithfully records the live weather identity and valid timeline while offline replay intentionally uses its captured representative environment rather than falsely claiming a new live forecast.
++
++## Review rework #2 decision
++
++Store-side exact-profile expectations now derive `minutesPerTick` from the engine's exported `REFERENCE_CELL_M` constant instead of duplicating an incorrect divisor. Importing the canonical contract keeps profile capture and fallback validation resolution-invariant without weakening exact configuration matching.
++
++Lifecycle verification uses the real IndexedDB complete-profile implementation against `fake-indexeddb`, rather than mocking profile persistence. This proves transaction-backed save/list/load, manifest identity and valid-time retention, hash verification, exact fallback publication, byte-identical grid replay, mismatch retention, and first-generation recovery through the public store actions. Separate isolated store test modules are used because each store is a module-owned singleton and the initial-failure contract must be observed before any publication exists.
++
++## Final bounded rework decision
++
++Each store generation now owns a private publication controller observed by its engine. Standalone engines remain published by default, but store-built engines are non-runnable during preparation, become published only after the complete manifest barrier, become superseded before replacement work starts, and become permanently non-runnable when disposed. The controller is not reachable through `getEngine()`, so retained direct engine references cannot bypass guards on ignition, stepping, fire reset, environment replacement, or spotting selection.
++
++Cancellation is generation-associated: it restores publication only when the pending or failed replacement names the same still-intact superseded generation. It cannot revive a disposed predecessor after successful publication or turn a failed/private generation runnable.
++
++Offline providers now report the exact verified captured manifest used to install their bytes. Replay publication copies every original source ID and valid-time array, changes only each input mode to `captured`, and retains the explicit selected profile ID. This rejects malformed canonical source identities centrally and avoids synthesizing a generic captured-weather ID or dropping moisture/weather timelines.
+diff --git a/.omp/line/runs/T8/handoff.md b/.omp/line/runs/T8/handoff.md
+new file mode 100644
+index 0000000..f9a2d33
+--- /dev/null
++++ b/.omp/line/runs/T8/handoff.md
+@@ -0,0 +1,10 @@
++# T8 handoff
++- Store-built engines receive a private publication controller; `engine.runnable` requires ready + published + intact.
++- Guard every new public simulation mutation with `runnable`; provider preparation and manifest hashing must remain possible while private.
++- Replacement marks the retained engine superseded before constructing the private generation; successful publication permanently disposes the predecessor.
++- Cancellation may restore only the same `retainedGenerationId` while that engine is intact and superseded.
++- Publication MUST await `engine.ready`, `engine.spottingReady`, exact profile verification, and complete artifact hashing.
++- Offline providers carry their verified `CompleteProfileManifest.inputs` into the generation; replay preserves IDs/times and changes only mode to `captured`.
++- Exact profile tuning MUST derive from exported `REFERENCE_CELL_M`; never weaken full configuration matching.
++- `storeOfflineFallback.test.ts` uses real IndexedDB transactions and asserts identity/timeline plus byte-for-byte artifact preservation.
++- Moisture-only snapshots remain non-runnable; recovery is fresh live retry, explicit exact-profile retry, or associated cancellation.
+diff --git a/.omp/line/runs/T8/plan.md b/.omp/line/runs/T8/plan.md
+new file mode 100644
+index 0000000..7cd2155
+--- /dev/null
++++ b/.omp/line/runs/T8/plan.md
+@@ -0,0 +1,6 @@
++# T8 final bounded rework plan
++
++1. Trace every public engine state mutation and the store’s private/published generation transitions, then add one engine-visible publication lifecycle guard that supersedes replaced generations while leaving private preparation possible.
++2. Preserve cancellation only for the same intact retained generation, and add direct-engine-reference tests covering replacement, failure recovery, and all equivalent public mutators.
++3. Trace captured profile manifests through the production IndexedDB offline fallback path, carry verified input identities/timelines into private generation construction, and assert exact replay publication metadata plus byte-identical artifacts.
++4. Run only the focused lifecycle/profile tests and production build, then record the final decision and handoff and commit all code, tests, and run artifacts.
+diff --git a/src/engine/__tests__/completeProfile.test.ts b/src/engine/__tests__/completeProfile.test.ts
+new file mode 100644
+index 0000000..7c84e06
+--- /dev/null
++++ b/src/engine/__tests__/completeProfile.test.ts
+@@ -0,0 +1,61 @@
++import { describe, expect, it } from 'vitest';
++import { CompleteProfileUnavailableError, MemoryCompleteProfileStore, exactProfileConfiguration, profileProviders, type CompleteProfile, type CompleteProfileConfiguration } from '../data/completeProfile';
++import { sha256 } from '../data/moistureStorage';
++import { SimGrid } from '../grid';
++
++const configuration: CompleteProfileConfiguration = {
++  seed: 74,
++  rows: 2,
++  cols: 3,
++  cellSizeM: 30,
++  bbox: { west: -121.1, east: -121.0, south: 39.7, north: 39.8 },
++  crs: 'EPSG:4326',
++  environment: { windSpeedMps: 3, windFromDeg: 270, relHumidityPct: 25, airTempC: 29 },
++  tuning: { spreadScale: 1, maxSpreadProb: 1, minutesPerTick: 1 },
++  factorOverrides: {},
++  spottingEnabled: false,
++};
++
++async function profile(): Promise<CompleteProfile> {
++  const payloads = {
++    elevation: new Float32Array([100, 101, 102, 103, 104, 105]).buffer,
++    fuel: new Uint8Array([101, 102, 103, 104, 105, 106]).buffer,
++    moisture1h: new Float32Array([4, 4, 4, 4, 4, 4]).buffer,
++    moisture10h: new Float32Array([6, 6, 6, 6, 6, 6]).buffer,
++    moisture100h: new Float32Array([8, 8, 8, 8, 8, 8]).buffer,
++    evt: new Int16Array([7035, 7035, 7035, 7035, 7035, 7035]).buffer,
++  };
++  const artifacts = Object.fromEntries(await Promise.all(Object.entries(payloads).map(async ([name, bytes]) => [name, { sha256: await sha256(bytes), byteLength: bytes.byteLength }]))) as CompleteProfile['manifest']['artifacts'];
++  return { manifest: { schemaVersion: 1, id: `cp1-1700000000000-${artifacts.elevation.sha256.slice(0, 16)}`, capturedAtMs: 1_700_000_000_000, sourceProfile: 'live-capture', inputs: { elevation: { id: 'usgs-3dep-bare-earth', mode: 'live', validTimesMs: [] }, fuel: { id: 'landfire-lf2024-fbfm40', mode: 'live', validTimesMs: [] }, moisture: { id: 'gridmet-nbm-nelson', mode: 'live', validTimesMs: [1_699_999_200_000, 1_699_920_000_000] }, evt: { id: 'landfire-lf2024-evt', mode: 'live', validTimesMs: [] }, weather: { id: 'manual-environment', mode: 'manual', validTimesMs: [] } }, configuration, artifacts }, ...payloads };
++}
++
++describe('explicit complete offline profiles', () => {
++  it('retains every mandatory artifact with hashes and installs only a verified exact match', async () => {
++    const store = new MemoryCompleteProfileStore();
++    const saved = await profile();
++    await store.save(saved);
++    const source = await store.load(saved.manifest.id);
++    const providers = profileProviders(() => Promise.resolve(source), configuration, () => undefined);
++    const grid = new SimGrid(configuration);
++    await Promise.all([providers.elevation.fill(grid), providers.fuel.fill(grid), providers.deadFuelMoisture.fill(grid), providers.spottingEligibility!.fill(grid)]);
++    expect(grid.elevation).toEqual(new Float32Array(saved.elevation));
++    expect(grid.fuel).toEqual(new Uint8Array(saved.fuel));
++    expect(grid.deadFuelMoisture1hPct).toEqual(new Float32Array(saved.moisture1h));
++    expect(grid.deadFuelMoisture10hPct).toEqual(new Float32Array(saved.moisture10h));
++    expect(grid.deadFuelMoisture100hPct).toEqual(new Float32Array(saved.moisture100h));
++    expect(grid.evt).toEqual(new Int16Array(saved.evt));
++    expect(exactProfileConfiguration(configuration, { ...configuration, seed: configuration.seed + 1 })).toBe(false);
++  });
++
++  it('rejects corruption and configuration drift before an offline provider can install any input', async () => {
++    const store = new MemoryCompleteProfileStore();
++    const saved = await profile();
++    await store.save(saved);
++    const corrupt = await store.load(saved.manifest.id);
++    new Uint8Array(corrupt.fuel)[0] ^= 0xff;
++    await expect(store.save(corrupt)).rejects.toBeInstanceOf(CompleteProfileUnavailableError);
++    const mismatch = { ...configuration, cols: configuration.cols + 1 };
++    const providers = profileProviders(() => store.load(saved.manifest.id), mismatch, () => undefined);
++    await expect(providers.elevation.fill(new SimGrid(mismatch))).rejects.toThrow(/exactly match/);
++  });
++});
+diff --git a/src/engine/__tests__/openMeteo.test.ts b/src/engine/__tests__/openMeteo.test.ts
+index bc9f26b..f41e56c 100644
+--- a/src/engine/__tests__/openMeteo.test.ts
++++ b/src/engine/__tests__/openMeteo.test.ts
+@@ -103,7 +103,7 @@ function syntheticForecast(
+       airTempC[offset] = env.airTempC;
+     }
+   }
+-  return { lattice, hours, windSpeedMps, windFromDeg, relHumidityPct, airTempC };
++  return { lattice, hours, validTimesMs: Array.from({ length: hours }, (_, hour) => hour * 3_600_000), currentTimeMs: 0, windSpeedMps, windFromDeg, relHumidityPct, airTempC };
+ }
+ 
+ describe('Open-Meteo lattice and request', () => {
+@@ -164,6 +164,8 @@ describe('Open-Meteo validation', () => {
+     const lattice = createWeatherLattice(BBOX);
+     const parsed = parseOpenMeteoResponse(completeResponse(lattice), lattice);
+     expect(parsed.hours).toBe(168);
++    expect(parsed.currentTimeMs).toBe(Date.UTC(2026, 6, 11));
++    expect(parsed.validTimesMs).toEqual(Array.from({ length: 168 }, (_, hour) => Date.UTC(2026, 6, 11, hour)));
+     expect(Array.from(parsed.windSpeedMps.slice(0, 2))).toEqual([4, 8]);
+     expect(Array.from(parsed.windFromDeg.slice(0, 2))).toEqual([350, 10]);
+     expect(Array.from(parsed.relHumidityPct.slice(0, 2))).toEqual([40, 60]);
+diff --git a/src/engine/__tests__/storeInitialRecovery.test.ts b/src/engine/__tests__/storeInitialRecovery.test.ts
+new file mode 100644
+index 0000000..0ef0077
+--- /dev/null
++++ b/src/engine/__tests__/storeInitialRecovery.test.ts
+@@ -0,0 +1,99 @@
++import { describe, expect, it, vi } from 'vitest';
++
++const controls = vi.hoisted(() => ({ failInitialElevation: true }));
++
++vi.mock('../data/usgs3dep', () => ({
++  usgs3depElevation: (onStatus?: (status: { mode: 'loading' | 'ready' | 'error'; detail: string }) => void) => ({
++    id: 'elevation-test',
++    source: { name: 'USGS test', mode: 'live' as const },
++    fill(grid: { elevation: Float32Array }) {
++      onStatus?.({ mode: 'loading', detail: 'loading elevation' });
++      if (controls.failInitialElevation) {
++        controls.failInitialElevation = false;
++        const error = new Error('initial 3DEP unavailable');
++        onStatus?.({ mode: 'error', detail: error.message });
++        return Promise.reject(error);
++      }
++      grid.elevation.fill(525);
++      onStatus?.({ mode: 'ready', detail: '100% coverage' });
++    },
++  }),
++}));
++
++vi.mock('../data/landfire', () => ({
++  landfireFuel: (onStatus?: (status: { mode: 'loading' | 'live' | 'error'; detail: string }) => void) => ({
++    id: 'fuel-test',
++    source: { name: 'fuel test', mode: 'live' as const },
++    fill(grid: { fuel: Uint8Array }) {
++      onStatus?.({ mode: 'loading', detail: 'loading fuel' });
++      grid.fuel.fill(102);
++      onStatus?.({ mode: 'live', detail: 'fuel complete' });
++    },
++  }),
++}));
++
++vi.mock('../data/liveDeadFuelMoisture', () => ({
++  liveDeadFuelMoisture: (options?: { onStatus?: (status: unknown) => void }) => ({
++    id: 'moisture-test',
++    source: { name: 'moisture test', mode: 'live' as const },
++    fill(grid: { deadFuelMoisture1hPct: Float32Array; deadFuelMoisture10hPct: Float32Array; deadFuelMoisture100hPct: Float32Array }) {
++      grid.deadFuelMoisture1hPct.fill(6);
++      grid.deadFuelMoisture10hPct.fill(7);
++      grid.deadFuelMoisture100hPct.fill(8);
++      options?.onStatus?.({ mode: 'ready', detail: '100% coverage', replay: false, snapshotId: 'test', coveragePct: 100 });
++    },
++  }),
++}));
++
++vi.mock('../data/landfireEvt', () => ({
++  landfireEvt: (onStatus?: (status: { mode: 'loading' | 'ready' | 'unavailable'; detail: string; eligibleCells: number; uncalibratedCells: number }) => void) => ({
++    id: 'evt-test',
++    source: { name: 'EVT test', mode: 'live' as const },
++    fill(grid: { evt: Int16Array }) {
++      onStatus?.({ mode: 'loading', detail: 'loading EVT', eligibleCells: 0, uncalibratedCells: 0 });
++      grid.evt.fill(7035);
++      onStatus?.({ mode: 'ready', detail: 'EVT complete', eligibleCells: grid.evt.length, uncalibratedCells: 0 });
++    },
++  }),
++}));
++
++import { getEngine, useSimStore, waitForGeneration } from '../../state/store';
++
++describe('first-generation store recovery', () => {
++  it('rejects advancing actions without a runnable publication and retryLive publishes a fresh generation', async () => {
++    await waitForGeneration();
++
++    const failedEngine = getEngine();
++    const failedGridState = failedEngine.grid.state.slice();
++    const failedStats = failedEngine.stats();
++    expect(useSimStore.getState()).toMatchObject({
++      engineStatus: 'error',
++      running: false,
++      runManifest: null,
++      inputProfile: 'live',
++    });
++    expect(useSimStore.getState().engineDetail).toContain('initial 3DEP unavailable');
++    expect(failedEngine.readiness).toBe('error');
++
++    useSimStore.getState().play();
++    useSimStore.getState().toggleRun();
++    useSimStore.getState().stepOnce();
++    useSimStore.getState().resetFires();
++    useSimStore.getState().igniteAtLngLat(-121.605, 39.762);
++    useSimStore.getState().setEnvField({ windSpeedMps: 99 });
++
++    expect(useSimStore.getState().running).toBe(false);
++    expect(getEngine()).toBe(failedEngine);
++    expect(failedEngine.stats()).toEqual(failedStats);
++    expect(failedEngine.grid.state).toEqual(failedGridState);
++
++    useSimStore.getState().retryLive();
++    await waitForGeneration();
++
++    expect(useSimStore.getState().engineStatus).toBe('ready');
++    expect(useSimStore.getState().runManifest).toMatchObject({ inputProfile: 'live', selectedProfileId: null });
++    expect(getEngine()).not.toBe(failedEngine);
++    expect(getEngine().readiness).toBe('ready');
++    expect(getEngine().grid.elevation[0]).toBe(525);
++  });
++});
+diff --git a/src/engine/__tests__/storeOfflineFallback.test.ts b/src/engine/__tests__/storeOfflineFallback.test.ts
+new file mode 100644
+index 0000000..e6ca6a8
+--- /dev/null
++++ b/src/engine/__tests__/storeOfflineFallback.test.ts
+@@ -0,0 +1,181 @@
++import { beforeAll, describe, expect, it, vi } from 'vitest';
++import { IDBFactory } from 'fake-indexeddb';
++
++const controls = vi.hoisted(() => ({
++  elevationFailures: [] as Error[],
++  moistureRequestedMs: 1_700_000_000_000,
++  gridMetValidDayMs: 1_699_920_000_000,
++  weatherCurrentMs: 1_700_003_600_000,
++  weatherValidTimesMs: [1_700_007_200_000, 1_700_010_800_000],
++}));
++
++vi.mock('../data/usgs3dep', () => ({
++  usgs3depElevation: (onStatus?: (status: { mode: 'loading' | 'ready' | 'error'; detail: string }) => void) => ({
++    id: 'elevation-test',
++    source: { name: 'USGS test', mode: 'live' as const },
++    fill(grid: { elevation: Float32Array }) {
++      onStatus?.({ mode: 'loading', detail: 'loading elevation' });
++      const failure = controls.elevationFailures.shift();
++      if (failure) {
++        onStatus?.({ mode: 'error', detail: failure.message });
++        return Promise.reject(failure);
++      }
++      grid.elevation.fill(612.5);
++      onStatus?.({ mode: 'ready', detail: '100% coverage' });
++    },
++  }),
++}));
++
++vi.mock('../data/landfire', () => ({
++  landfireFuel: (onStatus?: (status: { mode: 'loading' | 'live' | 'error'; detail: string }) => void) => ({
++    id: 'fuel-test',
++    source: { name: 'fuel test', mode: 'live' as const },
++    fill(grid: { fuel: Uint8Array }) {
++      onStatus?.({ mode: 'loading', detail: 'loading fuel' });
++      grid.fuel.fill(102);
++      onStatus?.({ mode: 'live', detail: 'fuel complete' });
++    },
++  }),
++}));
++
++vi.mock('../data/liveDeadFuelMoisture', () => ({
++  liveDeadFuelMoisture: (options?: { onStatus?: (status: unknown) => void }) => ({
++    id: 'moisture-test',
++    source: { name: 'moisture test', mode: 'live' as const },
++    fill(grid: { deadFuelMoisture1hPct: Float32Array; deadFuelMoisture10hPct: Float32Array; deadFuelMoisture100hPct: Float32Array }) {
++      grid.deadFuelMoisture1hPct.fill(6.25);
++      grid.deadFuelMoisture10hPct.fill(7.5);
++      grid.deadFuelMoisture100hPct.fill(8.75);
++      options?.onStatus?.({
++        mode: 'ready', detail: '100% coverage', replay: false, snapshotId: 'live-test', coveragePct: 100,
++        requestedTimeMs: controls.moistureRequestedMs, gridMetValidDayMs: controls.gridMetValidDayMs,
++      });
++    },
++  }),
++}));
++
++vi.mock('../data/landfireEvt', () => ({
++  landfireEvt: (onStatus?: (status: { mode: 'loading' | 'ready' | 'unavailable'; detail: string; eligibleCells: number; uncalibratedCells: number }) => void) => ({
++    id: 'evt-test',
++    source: { name: 'EVT test', mode: 'live' as const },
++    fill(grid: { evt: Int16Array }) {
++      onStatus?.({ mode: 'loading', detail: 'loading EVT', eligibleCells: 0, uncalibratedCells: 0 });
++      grid.evt.fill(7035);
++      onStatus?.({ mode: 'ready', detail: 'EVT complete', eligibleCells: grid.evt.length, uncalibratedCells: 0 });
++    },
++  }),
++}));
++
++vi.mock('../data/openMeteo', () => {
++  class OpenMeteoEnvironmentField {
++    readonly forecast = {
++      currentTimeMs: controls.weatherCurrentMs,
++      validTimesMs: [...controls.weatherValidTimesMs],
++    };
++    resolveTick(): void {}
++    sampleInto(_lat: number, _lng: number, out: { windSpeedMps: number; windFromDeg: number; relHumidityPct: number; airTempC: number }): void {
++      out.windSpeedMps = 5;
++      out.windFromDeg = 240;
++      out.relHumidityPct = 31;
++      out.airTempC = 27;
++    }
++  }
++  return {
++    OpenMeteoEnvironmentField,
++    fetchOpenMeteoField: vi.fn(async () => new OpenMeteoEnvironmentField()),
++  };
++});
++
++import { getEngine, useSimStore, waitForGeneration } from '../../state/store';
++
++function bytes(view: ArrayBufferView): Uint8Array {
++  return new Uint8Array(view.buffer, view.byteOffset, view.byteLength).slice();
++}
++
++beforeAll(async () => {
++  Object.defineProperty(globalThis, 'indexedDB', { value: new IDBFactory(), configurable: true });
++  await getEngine().ready;
++  await waitForGeneration();
++});
++
++describe('store complete-profile lifecycle', () => {
++  it('captures, recovers through an exact offline fallback, and retains publication on mismatch', async () => {
++    await useSimStore.getState().fetchLiveWeather();
++    await waitForGeneration();
++    expect(useSimStore.getState().weatherStatus).toBe('live');
++    const liveEngine = getEngine();
++    const liveManifest = useSimStore.getState().runManifest;
++    expect(liveManifest).not.toBeNull();
++    const capturedBytes = {
++      elevation: bytes(liveEngine.grid.elevation),
++      fuel: bytes(liveEngine.grid.fuel),
++      moisture1h: bytes(liveEngine.grid.deadFuelMoisture1hPct),
++      moisture10h: bytes(liveEngine.grid.deadFuelMoisture10hPct),
++      moisture100h: bytes(liveEngine.grid.deadFuelMoisture100hPct),
++      evt: bytes(liveEngine.grid.evt),
++    };
++
++    await useSimStore.getState().saveCompleteOfflineProfile();
++
++    const capturedState = useSimStore.getState();
++    expect(capturedState.captureStatus).toBe('saved');
++    expect(capturedState.completeProfiles).toHaveLength(1);
++    expect(getEngine()).toBe(liveEngine);
++    expect(capturedState.runManifest?.generationId).toBe(liveManifest?.generationId);
++    const saved = capturedState.completeProfiles[0];
++    expect(saved.inputs).toEqual({
++      elevation: { id: 'usgs-3dep-bare-earth', mode: 'live', validTimesMs: [] },
++      fuel: { id: 'landfire-lf2024-fbfm40', mode: 'live', validTimesMs: [] },
++      moisture: { id: 'gridmet-nbm-nelson', mode: 'live', validTimesMs: [controls.moistureRequestedMs, controls.gridMetValidDayMs] },
++      evt: { id: 'landfire-lf2024-evt', mode: 'live', validTimesMs: [] },
++      weather: { id: 'open-meteo-forecast', mode: 'live', validTimesMs: [controls.weatherCurrentMs, ...controls.weatherValidTimesMs] },
++    });
++    expect(saved.artifacts).toEqual(liveManifest?.artifacts);
++    for (const artifact of Object.values(saved.artifacts)) expect(artifact.sha256).toMatch(/^[a-f0-9]{64}$/);
++
++    controls.elevationFailures.push(new Error('live replacement unavailable'));
++    useSimStore.getState().retryElevation();
++    await waitForGeneration();
++    expect(useSimStore.getState().engineStatus).toBe('error');
++    expect(getEngine()).toBe(liveEngine);
++
++    useSimStore.getState().retryOfflineFallback(saved.id);
++    expect(useSimStore.getState().engineStatus).toBe('superseded');
++    expect(getEngine()).toBe(liveEngine);
++    await waitForGeneration();
++
++    const fallbackEngine = getEngine();
++    const fallbackState = useSimStore.getState();
++    expect(fallbackState.engineStatus).toBe('ready');
++    expect(fallbackState.inputProfile).toBe('offline-fallback');
++    expect(fallbackState.runManifest?.inputProfile).toBe('offline-fallback');
++    expect(fallbackState.runManifest?.selectedProfileId).toBe(saved.id);
++    expect(fallbackState.runManifest?.inputs).toEqual({
++      fuel: { id: 'landfire-lf2024-fbfm40', mode: 'captured', validTimesMs: [] },
++      elevation: { id: 'usgs-3dep-bare-earth', mode: 'captured', validTimesMs: [] },
++      moisture: { id: 'gridmet-nbm-nelson', mode: 'captured', validTimesMs: [controls.moistureRequestedMs, controls.gridMetValidDayMs] },
++      evt: { id: 'landfire-lf2024-evt', mode: 'captured', validTimesMs: [] },
++      weather: { id: 'open-meteo-forecast', mode: 'captured', validTimesMs: [controls.weatherCurrentMs, ...controls.weatherValidTimesMs] },
++    });
++    expect(fallbackState.runManifest?.artifacts).toEqual(saved.artifacts);
++    expect(bytes(fallbackEngine.grid.elevation)).toEqual(capturedBytes.elevation);
++    expect(bytes(fallbackEngine.grid.fuel)).toEqual(capturedBytes.fuel);
++    expect(bytes(fallbackEngine.grid.deadFuelMoisture1hPct)).toEqual(capturedBytes.moisture1h);
++    expect(bytes(fallbackEngine.grid.deadFuelMoisture10hPct)).toEqual(capturedBytes.moisture10h);
++    expect(bytes(fallbackEngine.grid.deadFuelMoisture100hPct)).toEqual(capturedBytes.moisture100h);
++    expect(bytes(fallbackEngine.grid.evt)).toEqual(capturedBytes.evt);
++
++    const retainedManifest = fallbackState.runManifest;
++    controls.elevationFailures.push(new Error('changed live replacement unavailable'));
++    useSimStore.getState().setSpreadScale(fallbackState.spreadScale + 0.25);
++    await waitForGeneration();
++    expect(getEngine()).toBe(fallbackEngine);
++
++    useSimStore.getState().retryOfflineFallback(saved.id);
++    await waitForGeneration();
++    expect(useSimStore.getState().engineStatus).toBe('error');
++    expect(useSimStore.getState().engineDetail).toContain('profile configuration does not exactly match');
++    expect(getEngine()).toBe(fallbackEngine);
++    expect(useSimStore.getState().runManifest).toBe(retainedManifest);
++  });
++});
+diff --git a/src/engine/__tests__/storeReadiness.test.ts b/src/engine/__tests__/storeReadiness.test.ts
+index bb597ac..4303c44 100644
+--- a/src/engine/__tests__/storeReadiness.test.ts
++++ b/src/engine/__tests__/storeReadiness.test.ts
+@@ -1,369 +1,182 @@
+-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+-import type { getEngine as GetEngine, useSimStore as UseSimStore } from '../../state/store';
+-import type { simEvents as SimEvents } from '../../state/events';
+-import type { FireRasterLayer as FireRasterLayerClass } from '../../ui/fireLayer';
+-
+-interface Deferred {
+-  promise: Promise<void>;
+-  resolve: () => void;
+-  reject: (error: Error) => void;
+-  status?: (status: { mode: 'loading' | 'ready' | 'error'; detail: string }) => void;
+-}
+-
+-function deferred(): Deferred {
+-  const { promise, resolve, reject } = Promise.withResolvers<void>();
+-  return { promise, resolve, reject };
+-}
+-
+-const controls = vi.hoisted(() => ({
+-  elevation: [] as Deferred[],
+-  fuel: [] as Deferred[],
+-  moistureFactoryCalls: 0,
+-  moisturePolicies: [] as ('verified' | 'degraded')[],
+-  evtFactoryCalls: 0,
+-}));
++import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+ 
++interface Deferred { promise: Promise<void>; resolve(): void; reject(error: Error): void }
++function deferred(): Deferred { const { promise, resolve, reject } = Promise.withResolvers<void>(); return { promise, resolve, reject }; }
++const controls = vi.hoisted(() => ({ elevation: [] as Deferred[], fuel: [] as Deferred[], evt: [] as Deferred[] }));
+ const TEST_VIEW_BBOX = { west: -121.61, south: 39.75, east: -121.60, north: 39.7501 };
+ 
+-vi.mock('../data/usgs3dep', () => ({
+-  usgs3depElevation: (onStatus?: (status: { mode: 'loading' | 'ready' | 'error'; detail: string }) => void) => ({
+-    id: 'elevation-test',
+-    source: { name: 'USGS test', mode: 'live' },
+-    fill(grid: { elevation: Float32Array }) {
+-      const control = controls.elevation.shift();
+-      onStatus?.({ mode: 'loading', detail: 'loading elevation' });
+-      if (control) control.status = onStatus;
+-      if (!control) {
+-        grid.elevation.fill(500);
+-        onStatus?.({ mode: 'ready', detail: '100% coverage' });
+-        return;
+-      }
+-      return control.promise.then(
+-        () => {
+-          grid.elevation.fill(600);
+-          onStatus?.({ mode: 'ready', detail: '100% coverage' });
+-        },
+-        (error) => {
+-          onStatus?.({ mode: 'error', detail: error.message });
+-          throw error;
+-        },
+-      );
+-    },
+-  }),
+-}));
+-
+-vi.mock('../data/landfire', () => ({
+-  landfireFuel: (onStatus?: (status: { mode: 'loading' | 'live'; detail: string }) => void) => ({
+-    id: 'fuel-test',
+-    source: { name: 'fuel test', mode: 'synthetic' },
+-    fill(grid: { fuel: Uint8Array }) {
+-      const control = controls.fuel.shift();
+-      onStatus?.({ mode: 'loading', detail: 'loading fuel' });
+-      const finish = () => {
+-        grid.fuel.fill(102);
+-        onStatus?.({ mode: 'live', detail: 'fuel settled' });
+-      };
+-      if (!control) {
+-        finish();
+-        return;
+-      }
+-      return control.promise.then(finish);
+-    },
+-  }),
+-}));
+-
+-vi.mock('../data/liveDeadFuelMoisture', () => ({
+-  liveDeadFuelMoisture: (options?: { livePolicy?: 'verified' | 'degraded'; onStatus?: (status: unknown) => void }) => {
+-    controls.moistureFactoryCalls++;
+-    controls.moisturePolicies.push(options?.livePolicy ?? 'verified');
+-    return {
+-      id: 'moisture-test',
+-      source: { name: 'mocked production live moisture', mode: 'live' },
+-      fill(grid: { deadFuelMoisture1hPct: Float32Array; deadFuelMoisture10hPct: Float32Array; deadFuelMoisture100hPct: Float32Array }) {
+-        grid.deadFuelMoisture1hPct.fill(6);
+-        grid.deadFuelMoisture10hPct.fill(7);
+-        grid.deadFuelMoisture100hPct.fill(8);
+-        options?.onStatus?.({ mode: 'ready', detail: '100% coverage', replay: false, snapshotId: 'test', coveragePct: 100 });
+-      },
+-    };
+-  },
+-}));
+-
+-vi.mock('../data/landfireEvt', () => ({
+-  landfireEvt: (onStatus?: (status: { mode: 'loading' | 'ready' | 'unavailable'; detail: string; eligibleCells: number; uncalibratedCells: number }) => void) => {
+-    controls.evtFactoryCalls++;
+-    return {
+-      id: 'evt-test',
+-      source: { name: 'EVT test', mode: 'synthetic' },
+-      fill(grid: { evt: Int16Array }) {
+-        grid.evt.fill(-9999);
+-        onStatus?.({ mode: 'ready', detail: '100% uncalibrated test coverage', eligibleCells: 0, uncalibratedCells: 0 });
+-      },
+-    };
+-  },
+-}));
+-
+-let getEngine: typeof GetEngine;
+-let useSimStore: typeof UseSimStore;
+-let simEvents: typeof SimEvents;
+-let FireRasterLayer: typeof FireRasterLayerClass;
+-
+-async function settle(): Promise<void> {
+-  await Promise.resolve();
+-  await Promise.resolve();
+-}
+-
+-beforeEach(async () => {
+-  // Store tests use different provider mocks in the same Vitest worker. A
+-  // static import would retain the prior singleton and its live requests.
+-  const previousStore = await import('../../state/store');
+-  previousStore.useSimStore.getState().pause();
+-  previousStore.getEngine().dispose();
+-  vi.resetModules();
+-  ({ getEngine, useSimStore } = await import('../../state/store'));
+-  ({ simEvents } = await import('../../state/events'));
+-  ({ FireRasterLayer } = await import('../../ui/fireLayer'));
+-  controls.elevation.length = 0;
+-  controls.fuel.length = 0;
+-  useSimStore.getState().pause();
+-  if (useSimStore.getState().moistureLivePolicy !== 'verified') useSimStore.getState().setMoistureLivePolicy('verified');
+-  useSimStore.getState().setViewBbox(TEST_VIEW_BBOX);
+-  useSimStore.getState().retryElevation();
+-  await getEngine().ready;
+-  await settle();
+-  useSimStore.getState().setDisplayMode('base');
+-});
+-
+-afterEach(() => {
+-  useSimStore.getState().pause();
+-  getEngine().dispose();
+-  vi.unstubAllGlobals();
+-});
+-
+-describe('generation-scoped all-provider readiness', () => {
+-  it('wires every production store generation through live moisture and EVT eligibility providers', () => {
+-    expect(controls.moistureFactoryCalls).toBeGreaterThan(0);
+-    expect(controls.evtFactoryCalls).toBeGreaterThan(0);
+-    expect(getEngine().grid.deadFuelMoisture1hPct[0]).toBe(6);
+-    expect(getEngine().grid.deadFuelMoisture10hPct[0]).toBe(7);
+-    expect(getEngine().grid.deadFuelMoisture100hPct[0]).toBe(8);
+-  });
+-  it('rebuilds only after an explicit degraded-live policy selection and passes that policy to production moisture', async () => {
+-    const initialEngine = getEngine();
+-    const initialCalls = controls.moisturePolicies.length;
+-    useSimStore.getState().setMoistureLivePolicy('degraded');
+-    await getEngine().ready;
+-    await settle();
+-    expect(getEngine()).not.toBe(initialEngine);
+-    expect(useSimStore.getState().moistureLivePolicy).toBe('degraded');
+-    expect(controls.moisturePolicies).toHaveLength(initialCalls + 1);
+-    expect(controls.moisturePolicies.at(-1)).toBe('degraded');
+-
+-    useSimStore.getState().setMoistureLivePolicy('degraded');
+-    expect(controls.moisturePolicies).toHaveLength(initialCalls + 1);
+-  });
+-  it('replaces the grid immediately, preserves requested elevation, and guards every simulation action until all settle', async () => {
+-    expect(useSimStore.getState().engineStatus).toBe('ready');
+-    useSimStore.getState().setDisplayMode('elevation');
+-    const oldGrid = getEngine().grid;
++vi.mock('../data/usgs3dep', () => ({ usgs3depElevation: (onStatus?: (status: { mode: 'loading' | 'ready' | 'error'; detail: string }) => void) => ({ id: 'elevation-test', source: { name: 'USGS test', mode: 'live' as const }, fill(grid: { elevation: Float32Array }) { const control = controls.elevation.shift(); onStatus?.({ mode: 'loading', detail: 'loading elevation' }); if (!control) { grid.elevation.fill(500); onStatus?.({ mode: 'ready', detail: '100% coverage' }); return; } return control.promise.then(() => { grid.elevation.fill(600); onStatus?.({ mode: 'ready', detail: '100% coverage' }); }, (error) => { onStatus?.({ mode: 'error', detail: error.message }); throw error; }); } }) }));
++vi.mock('../data/landfire', () => ({ landfireFuel: (onStatus?: (status: { mode: 'loading' | 'live' | 'error'; detail: string }) => void) => ({ id: 'fuel-test', source: { name: 'fuel test', mode: 'live' as const }, fill(grid: { fuel: Uint8Array }) { const control = controls.fuel.shift(); onStatus?.({ mode: 'loading', detail: 'loading fuel' }); if (!control) { grid.fuel.fill(102); onStatus?.({ mode: 'live', detail: 'fuel complete' }); return; } return control.promise.then(() => { grid.fuel.fill(103); onStatus?.({ mode: 'live', detail: 'fuel complete' }); }); } }) }));
++vi.mock('../data/liveDeadFuelMoisture', () => ({ liveDeadFuelMoisture: (options?: { onStatus?: (status: unknown) => void }) => ({ id: 'moisture-test', source: { name: 'moisture test', mode: 'live' as const }, fill(grid: { deadFuelMoisture1hPct: Float32Array; deadFuelMoisture10hPct: Float32Array; deadFuelMoisture100hPct: Float32Array }) { grid.deadFuelMoisture1hPct.fill(6); grid.deadFuelMoisture10hPct.fill(7); grid.deadFuelMoisture100hPct.fill(8); options?.onStatus?.({ mode: 'ready', detail: '100% coverage', replay: false, snapshotId: 'test', coveragePct: 100 }); } }) }));
++vi.mock('../data/landfireEvt', () => ({ landfireEvt: (onStatus?: (status: { mode: 'loading' | 'ready' | 'unavailable'; detail: string; eligibleCells: number; uncalibratedCells: number }) => void) => ({ id: 'evt-test', source: { name: 'EVT test', mode: 'live' as const }, fill(grid: { evt: Int16Array }) { const control = controls.evt.shift(); onStatus?.({ mode: 'loading', detail: 'loading EVT', eligibleCells: 0, uncalibratedCells: 0 }); const complete = () => { grid.evt.fill(7035); onStatus?.({ mode: 'ready', detail: 'EVT complete', eligibleCells: grid.evt.length, uncalibratedCells: 0 }); }; if (!control) { complete(); return; } return control.promise.then(complete, (error) => { onStatus?.({ mode: 'unavailable', detail: error.message, eligibleCells: 0, uncalibratedCells: 0 }); throw error; }); } }) }));
++
++import { getEngine, useSimStore, waitForGeneration } from '../../state/store';
++import { ConstantEnvironmentField } from '../types';
++
++beforeAll(async () => { await getEngine().ready; await waitForGeneration(); });
++beforeEach(() => { controls.elevation.length = 0; controls.fuel.length = 0; controls.evt.length = 0; useSimStore.getState().cancelReplacement(); useSimStore.getState().setViewBbox(TEST_VIEW_BBOX); });
++afterEach(() => { useSimStore.getState().pause(); });
++
++describe('atomic private-to-published input generations', () => {
++  it('guards direct references to a superseded engine across every public simulation mutation', async () => {
++    const prior = getEngine();
++    prior.resetFires();
++    expect(prior.ignite(0, 0)).toBe(true);
++    const priorState = prior.grid.state.slice();
++    const priorStats = prior.stats();
++    const priorField = prior.environmentField;
++    const priorSpotting = prior.spottingEnabled;
+     const elevation = deferred();
+     const fuel = deferred();
+     controls.elevation.push(elevation);
+     controls.fuel.push(fuel);
+-    useSimStore.getState().setViewBbox({ west: -122, south: 39, east: -121.8, north: 39.2 });
++
+     useSimStore.getState().captureViewArea();
+ 
+-    const replacement = getEngine();
+-    expect(replacement.grid).not.toBe(oldGrid);
+-    expect(useSimStore.getState()).toMatchObject({ engineStatus: 'loading', displayMode: 'elevation', elevationScale: null });
+-    const initialStats = replacement.stats();
++    expect(useSimStore.getState().engineStatus).toBe('superseded');
++    expect(getEngine()).toBe(prior);
++    expect(prior.publicationStatus).toBe('superseded');
++    expect(prior.runnable).toBe(false);
++    expect(prior.ignite(0, 1)).toBe(false);
++    expect(prior.step()).toEqual(priorStats);
++    prior.resetFires();
++    prior.setEnvironmentField(new ConstantEnvironmentField({ windSpeedMps: 99, windFromDeg: 1, relHumidityPct: 1, airTempC: 99 }));
++    prior.setSpottingEnabled(!priorSpotting);
+     useSimStore.getState().play();
+-    useSimStore.getState().toggleRun();
+     useSimStore.getState().stepOnce();
+-    useSimStore.getState().igniteAtLngLat(-121.9, 39.1);
+-    replacement.step();
+-    replacement.ignite(1, 1);
++    useSimStore.getState().resetFires();
++    useSimStore.getState().igniteAtLngLat(-121.605, 39.755);
+     expect(useSimStore.getState().running).toBe(false);
+-    expect(replacement.stats()).toEqual(initialStats);
++    expect(prior.grid.state).toEqual(priorState);
++    expect(prior.stats()).toEqual(priorStats);
++    expect(prior.environmentField).toBe(priorField);
++    expect(prior.spottingEnabled).toBe(priorSpotting);
+ 
+     elevation.resolve();
+-    await settle();
+-    expect(useSimStore.getState().engineStatus).toBe('loading');
++    await Promise.resolve();
++    expect(useSimStore.getState().engineStatus).toBe('superseded');
+     fuel.resolve();
+-    await replacement.ready;
+-    await settle();
++    await waitForGeneration();
++
++    const replacement = getEngine();
+     expect(useSimStore.getState().engineStatus).toBe('ready');
+-    expect(useSimStore.getState().displayMode).toBe('elevation');
+-    expect(useSimStore.getState().elevationScale?.minM).toBe(600);
+-    const modelElevation = replacement.grid.elevation.slice();
+-    const modelState = replacement.grid.state.slice();
+-    useSimStore.getState().setDisplayMode('base');
+-    useSimStore.getState().setDisplayMode('fuel');
+-    useSimStore.getState().setDisplayMode('elevation');
+-    useSimStore.getState().resetFires();
+-    expect(useSimStore.getState().displayMode).toBe('elevation');
+-    expect(replacement.grid.elevation).toEqual(modelElevation);
+-    expect(replacement.grid.state).toEqual(modelState);
++    expect(replacement).not.toBe(prior);
++    expect(replacement.grid.elevation[0]).toBe(600);
++    expect(replacement.runnable).toBe(true);
++    expect(prior.publicationStatus).toBe('disposed');
++    useSimStore.getState().cancelReplacement();
++    expect(getEngine()).toBe(replacement);
++    expect(prior.ignite(0, 1)).toBe(false);
+   });
+ 
+-  it('preserves a previously selected elevation mode across an isolated loading-to-error transition', async () => {
+-    useSimStore.getState().setDisplayMode('elevation');
+-    const failed = deferred();
+-    controls.elevation.push(failed);
++  it('restores direct mutation only for the intact generation retained after replacement failure', async () => {
++    const prior = getEngine();
++    prior.resetFires();
++    expect(prior.ignite(0, 0)).toBe(true);
++    const retainedState = prior.grid.state.slice();
++    const retainedStats = prior.stats();
++    const elevation = deferred();
++    controls.elevation.push(elevation);
+     useSimStore.getState().captureViewArea();
+-    expect(useSimStore.getState()).toMatchObject({
+-      engineStatus: 'loading',
+-      displayMode: 'elevation',
+-      elevationScale: null,
+-    });
+-    failed.reject(new Error('selected elevation failed'));
+-    await getEngine().ready.catch(() => undefined);
+-    await settle();
+-    expect(useSimStore.getState()).toMatchObject({
+-      engineStatus: 'error',
+-      displayMode: 'elevation',
+-      elevationScale: null,
+-    });
++    elevation.reject(new Error('3DEP unavailable'));
++
++    await waitForGeneration();
++    expect(useSimStore.getState()).toMatchObject({ engineStatus: 'error', running: false });
++    expect(useSimStore.getState().engineDetail).toContain('3DEP unavailable');
++    expect(getEngine()).toBe(prior);
++    expect(prior.publicationStatus).toBe('superseded');
++    expect(prior.ignite(0, 1)).toBe(false);
++    expect(prior.step()).toEqual(retainedStats);
++    prior.resetFires();
++    expect(prior.grid.state).toEqual(retainedState);
++
++    useSimStore.getState().cancelReplacement();
++
++    expect(useSimStore.getState()).toMatchObject({ engineStatus: 'ready', running: false });
++    expect(getEngine()).toBe(prior);
++    expect(prior.publicationStatus).toBe('published');
++    expect(prior.runnable).toBe(true);
++    expect(prior.step().tick).toBe(retainedStats.tick + 1);
++    prior.resetFires();
+   });
+ 
+-  it('fails closed with concrete retry and ignores stale generation callbacks', async () => {
+-    const stale = deferred();
+-    controls.elevation.push(stale);
+-    useSimStore.getState().captureViewArea();
+-    const staleEngine = getEngine();
++  it('disposes stale private generations and ignores delayed failure callbacks after a newer replacement publishes', async () => {
++    const prior = getEngine(); const stale = deferred(); controls.elevation.push(stale); useSimStore.getState().captureViewArea(); useSimStore.getState().captureViewArea(); await waitForGeneration();
++    expect(useSimStore.getState().engineStatus).toBe('ready'); expect(getEngine()).not.toBe(prior); stale.reject(new Error('late stale failure')); await stale.promise.catch(() => undefined); await Promise.resolve();
++    expect(useSimStore.getState()).toMatchObject({ engineStatus: 'ready' }); expect(useSimStore.getState().engineDetail).not.toContain('late stale failure');
++  });
+ 
++  it('does not hash or publish until delayed mandatory EVT succeeds', async () => {
++    const prior = getEngine();
++    const evt = deferred();
++    controls.evt.push(evt);
+     useSimStore.getState().captureViewArea();
+-    const current = getEngine();
+-    expect(current).not.toBe(staleEngine);
+-    await settle();
+-    expect(useSimStore.getState().engineStatus).toBe('ready');
+-    stale.reject(new Error('stale failure'));
+-    await staleEngine.ready.catch(() => undefined);
+-    await settle();
++    await Promise.resolve();
++    expect(useSimStore.getState().engineStatus).toBe('superseded');
++    expect(getEngine()).toBe(prior);
++    evt.resolve();
++    await waitForGeneration();
+     expect(useSimStore.getState().engineStatus).toBe('ready');
+-    expect(useSimStore.getState().engineDetail).not.toContain('stale failure');
++    expect(getEngine()).not.toBe(prior);
++    expect(useSimStore.getState().runManifest?.inputs.evt).toEqual({ id: 'landfire-lf2024-evt', mode: 'live', validTimesMs: [] });
++  });
+ 
+-    const staleSuccess = deferred();
+-    controls.elevation.push(staleSuccess);
+-    useSimStore.getState().captureViewArea();
+-    const successEngine = getEngine();
++  it('fails a delayed mandatory EVT privately and retains the prior published run', async () => {
++    const prior = getEngine();
++    const evt = deferred();
++    controls.evt.push(evt);
+     useSimStore.getState().captureViewArea();
+-    await getEngine().ready;
+-    await settle();
+-    staleSuccess.status?.({ mode: 'loading', detail: 'late stale status' });
+-    staleSuccess.resolve();
+-    await successEngine.ready;
+-    await settle();
++    evt.reject(new Error('EVT unavailable'));
++    await waitForGeneration();
++    expect(useSimStore.getState().engineStatus).toBe('error');
++    expect(useSimStore.getState().engineDetail).toContain('EVT unavailable');
++    expect(getEngine()).toBe(prior);
++    useSimStore.getState().cancelReplacement();
++    expect(getEngine()).toBe(prior);
+     expect(useSimStore.getState().engineStatus).toBe('ready');
+-    expect(useSimStore.getState().elevationData.detail).not.toContain('stale');
++  });
+ 
+-    const failed = deferred();
+-    controls.elevation.push(failed);
++  it('recovers a failed private EVT generation by constructing a fresh live replacement', async () => {
++    const prior = getEngine();
++    const evt = deferred();
++    controls.evt.push(evt);
+     useSimStore.getState().captureViewArea();
+-    failed.reject(new Error('3DEP unavailable for bbox'));
+-    await getEngine().ready.catch(() => undefined);
+-    await settle();
+-    expect(useSimStore.getState()).toMatchObject({ engineStatus: 'error', running: false, elevationScale: null });
+-    expect(useSimStore.getState().engineDetail).toContain('3DEP unavailable for bbox');
+-    useSimStore.getState().retryElevation();
+-    await settle();
++    evt.reject(new Error('EVT retry required'));
++    await waitForGeneration();
++    expect(useSimStore.getState().engineStatus).toBe('error');
++    expect(getEngine()).toBe(prior);
++    useSimStore.getState().retryLive();
++    await waitForGeneration();
+     expect(useSimStore.getState().engineStatus).toBe('ready');
++    expect(getEngine()).not.toBe(prior);
++    expect(useSimStore.getState().runManifest?.selectedProfileId).toBeNull();
+   });
+ 
+-  it('prevents an already queued timer callback from stepping after replacement fails', async () => {
+-    const queued: { callback: (() => void) | null } = { callback: null };
+-    vi.stubGlobal('window', {
+-      setInterval: vi.fn((callback: () => void) => {
+-        queued.callback = callback;
+-        return 41;
+-      }),
+-      clearInterval: vi.fn(),
+-    });
+-    const previous = getEngine();
+-    const step = vi.spyOn(previous, 'step');
+-    useSimStore.getState().play();
+-    expect(useSimStore.getState().running).toBe(true);
+-    expect(queued.callback).not.toBeNull();
+-
+-    const failed = deferred();
+-    controls.elevation.push(failed);
++  it('publishes an equivalent complete manifest regardless of provider completion order', async () => {
++    const elevationFirst = deferred(); const fuelFirst = deferred(); const evtFirst = deferred();
++    controls.elevation.push(elevationFirst); controls.fuel.push(fuelFirst); controls.evt.push(evtFirst);
+     useSimStore.getState().captureViewArea();
+-    failed.reject(new Error('replacement error'));
+-    await getEngine().ready.catch(() => undefined);
+-    await settle();
+-    expect(useSimStore.getState()).toMatchObject({ engineStatus: 'error', running: false });
+-    queued.callback?.();
+-    expect(step).not.toHaveBeenCalled();
+-  });
++    evtFirst.resolve(); fuelFirst.resolve(); elevationFirst.resolve();
++    await waitForGeneration();
++    const first = useSimStore.getState().runManifest;
++    const firstInputs = getEngine().grid.evt.slice();
+ 
+-  it('replays through one store-to-render full repaint and GPU upload', async () => {
+-    const scheduled: FrameRequestCallback[] = [];
+-    vi.stubGlobal('document', {
+-      hidden: false,
+-      addEventListener: vi.fn(),
+-      removeEventListener: vi.fn(),
+-    });
+-    vi.stubGlobal('requestAnimationFrame', vi.fn((callback: FrameRequestCallback) => {
+-      scheduled.push(callback);
+-      return scheduled.length;
+-    }));
+-    const texImage2D = vi.fn();
+-    const texSubImage2D = vi.fn();
+-    const gl = {
+-      TEXTURE_2D: 1,
+-      UNPACK_ALIGNMENT: 2,
+-      UNPACK_ROW_LENGTH: 3,
+-      UNPACK_SKIP_ROWS: 4,
+-      TEXTURE_MIN_FILTER: 5,
+-      TEXTURE_MAG_FILTER: 6,
+-      TEXTURE_WRAP_S: 7,
+-      TEXTURE_WRAP_T: 8,
+-      NEAREST: 9,
+-      CLAMP_TO_EDGE: 10,
+-      RGBA: 11,
+-      UNSIGNED_BYTE: 12,
+-      createTexture: () => ({}),
+-      createBuffer: () => ({}),
+-      bindTexture: vi.fn(),
+-      texParameteri: vi.fn(),
+-      texImage2D,
+-      texSubImage2D,
+-      pixelStorei: vi.fn(),
+-    };
+-    const layer = new FireRasterLayer(() => getEngine(), () => 'moisture', () => null, () => '1h');
+-    layer.onAdd({ triggerRepaint: vi.fn() } as never, gl as never);
+-    layer.setGrid(getEngine().grid);
+-    scheduled.shift()!(0);
+-    expect(layer.stats.fullUploads).toBe(1);
+-    const invalidate = vi.spyOn(layer, 'invalidate');
+-    const offGrid = simEvents.on('grid', () => layer.setGrid(getEngine().grid));
+-    const offInvalidate = simEvents.on('invalidate', () => layer.invalidate());
+-    try {
+-      useSimStore.getState().replayMoistureSnapshot('m2-test-replay');
+-      await getEngine().ready;
+-      await settle();
+-      expect(invalidate).toHaveBeenCalledOnce();
+-      expect(scheduled).toHaveLength(1);
+-      scheduled[0](16);
+-      expect(layer.stats.fullUploads).toBe(2);
+-      expect(texImage2D).toHaveBeenCalledOnce();
+-      expect(texSubImage2D).toHaveBeenCalledOnce();
+-    } finally {
+-      offGrid();
+-      offInvalidate();
+-    }
++    const elevationLast = deferred(); const fuelLast = deferred(); const evtLast = deferred();
++    controls.elevation.push(elevationLast); controls.fuel.push(fuelLast); controls.evt.push(evtLast);
++    useSimStore.getState().captureViewArea();
++    elevationLast.resolve(); fuelLast.resolve(); evtLast.resolve();
++    await waitForGeneration();
++    const second = useSimStore.getState().runManifest;
++    expect(second?.artifacts).toEqual(first?.artifacts);
++    expect(second?.inputs).toEqual(first?.inputs);
++    expect(getEngine().grid.evt).toEqual(firstInputs);
+   });
+ 
+-  it('does not allow elevation to be newly selected while blocked', async () => {
+-    useSimStore.getState().setDisplayMode('base');
+-    const loading = deferred();
+-    controls.elevation.push(loading);
+-    useSimStore.getState().captureViewArea();
+-    useSimStore.getState().setDisplayMode('elevation');
+-    expect(useSimStore.getState().displayMode).toBe('base');
+-    loading.reject(new Error('no coverage'));
+-    await getEngine().ready.catch(() => undefined);
+-    useSimStore.getState().setDisplayMode('elevation');
+-    expect(useSimStore.getState().displayMode).toBe('base');
++  it('reports a durable capture storage failure without changing the published generation', async () => {
++    const prior = getEngine();
++    await useSimStore.getState().saveCompleteOfflineProfile();
++    expect(useSimStore.getState().captureStatus).toBe('error');
++    expect(useSimStore.getState().captureDetail).not.toBe('');
++    expect(getEngine()).toBe(prior);
+   });
+ });
+diff --git a/src/engine/__tests__/storeWeather.test.ts b/src/engine/__tests__/storeWeather.test.ts
+index 0a95108..66e8ee3 100644
+--- a/src/engine/__tests__/storeWeather.test.ts
++++ b/src/engine/__tests__/storeWeather.test.ts
+@@ -33,12 +33,23 @@ vi.mock('../data/liveDeadFuelMoisture', () => ({
+     },
+   }),
+ }));
++vi.mock('../data/landfireEvt', () => ({
++  landfireEvt: (onStatus?: (status: { mode: 'ready'; detail: string; eligibleCells: number; uncalibratedCells: number }) => void) => ({
++    id: 'evt-test',
++    source: { name: 'test EVT', mode: 'live' },
++    fill(grid: { evt: Int16Array }) {
++      grid.evt.fill(7035);
++      onStatus?.({ mode: 'ready', detail: '100% test coverage', eligibleCells: grid.evt.length, uncalibratedCells: 0 });
++    },
++  }),
++}));
+ 
+-import { getEngine, useSimStore } from '../../state/store';
++import { getEngine, useSimStore, waitForGeneration } from '../../state/store';
+ 
+ class TrackingField implements EnvironmentField {
+   readonly mode = 'live' as const;
+   readonly resolved: number[] = [];
++  readonly forecast = { currentTimeMs: Date.UTC(2026, 6, 15), validTimesMs: [Date.UTC(2026, 6, 15), Date.UTC(2026, 6, 15, 1)] };
+ 
+   resolveTick(minutes: number): void {
+     this.resolved.push(minutes);
+@@ -53,50 +64,51 @@ class TrackingField implements EnvironmentField {
+ }
+ 
+ describe('weather store transitions', () => {
+-  beforeEach(() => {
++  beforeEach(async () => {
+     mocks.fetchWeather.mockReset();
+     const state = useSimStore.getState();
+     state.resetFires();
+     state.setEnvField({ windSpeedMps: 6, windFromDeg: 240, relHumidityPct: 28, airTempC: 31 });
++    await waitForGeneration();
+   });
+ 
+   afterEach(() => {
+     getEngine().dispose();
+   });
+ 
+-  it('activates LIVE atomically, freezes displayed values on edit, and preserves state on failure', async () => {
++  it('publishes LIVE and manual weather only through private manifest-backed replacements', async () => {
+     const first = new TrackingField();
+     mocks.fetchWeather.mockResolvedValueOnce(first);
+     await useSimStore.getState().fetchLiveWeather();
++    await waitForGeneration();
+     let state = useSimStore.getState();
+     expect(state.environmentMode).toBe('live');
+     expect(state.weatherStatus).toBe('live');
+     expect(state.env).toEqual({ windSpeedMps: 12, windFromDeg: 350, relHumidityPct: 18, airTempC: 36 });
+-    expect(state.factors).toEqual([]);
++    expect(state.runManifest?.inputs.weather).toEqual({ id: 'open-meteo-forecast', mode: 'live', validTimesMs: [Date.UTC(2026, 6, 15), Date.UTC(2026, 6, 15), Date.UTC(2026, 6, 15, 1)] });
+ 
++    const publishedLive = getEngine();
+     state.setEnvField({ airTempC: 41 });
++    expect(useSimStore.getState().engineStatus).toBe('superseded');
++    expect(getEngine()).toBe(publishedLive);
++    expect(publishedLive.environmentField).toBe(first);
++    await waitForGeneration();
+     state = useSimStore.getState();
+     expect(state.environmentMode).toBe('manual');
+     expect(state.env).toEqual({ windSpeedMps: 12, windFromDeg: 350, relHumidityPct: 18, airTempC: 41 });
+-    expect(state.factors).toEqual([]);
++    expect(getEngine()).not.toBe(publishedLive);
+ 
+-    const second = new TrackingField();
+-    mocks.fetchWeather.mockResolvedValueOnce(second);
+-    await state.fetchLiveWeather();
+-    const beforeFailure = useSimStore.getState();
+-    const preservedEnv = beforeFailure.env;
+-    const preservedField = getEngine().environmentField;
++    const beforeFailure = getEngine();
+     mocks.fetchWeather.mockRejectedValueOnce(new Error('offline'));
+-    await beforeFailure.fetchLiveWeather();
++    await state.fetchLiveWeather();
+     state = useSimStore.getState();
+-    expect(state.environmentMode).toBe('live');
++    expect(state.environmentMode).toBe('manual');
+     expect(state.weatherStatus).toBe('error');
+     expect(state.weatherError).toBe('offline');
+-    expect(state.env).toBe(preservedEnv);
+-    expect(getEngine().environmentField).toBe(preservedField);
++    expect(getEngine()).toBe(beforeFailure);
+   });
+ 
+-  it('lets a manual edit deterministically defeat an older deferred LIVE fetch', async () => {
++  it('lets a manual private replacement deterministically defeat an older deferred LIVE fetch', async () => {
+     let completeFetch: (field: EnvironmentField) => void = () => {
+       throw new Error('fetch resolver was not installed');
+     };
+@@ -105,9 +117,12 @@ describe('weather store transitions', () => {
+     });
+     mocks.fetchWeather.mockReturnValueOnce(deferred);
+     const request = useSimStore.getState().fetchLiveWeather();
++    const prior = getEngine();
+     useSimStore.getState().setEnvField({ airTempC: 44 });
++    expect(getEngine()).toBe(prior);
+     completeFetch(new TrackingField());
+     await request;
++    await waitForGeneration();
+ 
+     const state = useSimStore.getState();
+     expect(state.environmentMode).toBe('manual');
+@@ -116,27 +131,25 @@ describe('weather store transitions', () => {
+     expect(getEngine().environmentField.mode).toBe('manual');
+   });
+ 
+-  it('keeps grid-center provenance through fetch while burning and ignition before the first step', async () => {
++  it('keeps the grid-center weather provenance on the newly published generation', async () => {
+     const field = new TrackingField();
++    mocks.fetchWeather.mockResolvedValueOnce(field);
++    await useSimStore.getState().fetchLiveWeather();
++    await waitForGeneration();
+     const engine = getEngine();
+     engine.grid.fuel.fill(FBFM.GR2);
+     expect(engine.ignite(10, 10)).toBe(true);
+     expect(useSimStore.getState().weatherSampleLabel).toBe('GRID CENTER');
+-
+-    mocks.fetchWeather.mockResolvedValueOnce(field);
+-    await useSimStore.getState().fetchLiveWeather();
+-    expect(useSimStore.getState().weatherSampleLabel).toBe('GRID CENTER');
+-    expect(engine.representativeSample).toBe('grid-center');
+-
+     engine.step();
+     expect(useSimStore.getState().weatherSampleLabel).toBe('ACTIVE-FRONT MAX');
+     expect(engine.representativeSample).toBe('active-front');
+   });
+ 
+-  it('rewinds LIVE forecast on reset and invalidates it on a grid reroll', async () => {
++  it('rewinds the selected LIVE forecast on reset and retains it through a new seed generation', async () => {
+     const field = new TrackingField();
+     mocks.fetchWeather.mockResolvedValueOnce(field);
+     await useSimStore.getState().fetchLiveWeather();
++    await waitForGeneration();
+     const engine = getEngine();
+     engine.grid.fuel.fill(FBFM.GR2);
+     engine.ignite(10, 10);
+@@ -148,9 +161,11 @@ describe('weather store transitions', () => {
+     expect(field.resolved.at(-1)).toBe(0);
+     expect(useSimStore.getState().weatherSampleLabel).toBe('GRID CENTER');
+     useSimStore.getState().rerollSeed();
++    expect(useSimStore.getState().engineStatus).toBe('superseded');
++    await waitForGeneration();
+     const state = useSimStore.getState();
+-    expect(state.environmentMode).toBe('manual');
+-    expect(state.weatherStatus).toBe('idle');
+-    expect(getEngine().environmentField.mode).toBe('manual');
++    expect(state.environmentMode).toBe('live');
++    expect(state.weatherStatus).toBe('live');
++    expect(getEngine().environmentField).toBe(field);
+   });
+ });
+diff --git a/src/engine/data/completeProfile.ts b/src/engine/data/completeProfile.ts
+new file mode 100644
+index 0000000..e10f3ce
+--- /dev/null
++++ b/src/engine/data/completeProfile.ts
+@@ -0,0 +1,211 @@
++import type { BBox, EnvironmentState, SimTuning } from '../types';
++import { sha256 } from './moistureStorage';
++import type { DataSourceRef, ProviderSet } from './providers';
++
++export const COMPLETE_PROFILE_SCHEMA_VERSION = 1;
++export const COMPLETE_PROFILE_DB_NAME = 'emberline-complete-input-profiles-v1';
++export const COMPLETE_PROFILE_ARTIFACTS = ['elevation', 'fuel', 'moisture1h', 'moisture10h', 'moisture100h', 'evt'] as const;
++type ArtifactName = typeof COMPLETE_PROFILE_ARTIFACTS[number];
++
++export interface CompleteProfileConfiguration {
++  readonly seed: number;
++  readonly rows: number;
++  readonly cols: number;
++  readonly cellSizeM: number;
++  readonly bbox: BBox;
++  readonly crs: 'EPSG:4326';
++  readonly environment: EnvironmentState;
++  readonly tuning: Pick<SimTuning, 'spreadScale' | 'maxSpreadProb' | 'minutesPerTick'>;
++  readonly factorOverrides: Readonly<Record<string, { readonly enabled: boolean; readonly weight: number }>>;
++  readonly spottingEnabled: boolean;
++}
++
++export interface CompleteProfileArtifact {
++  readonly sha256: string;
++  readonly byteLength: number;
++}
++
++export type CompleteProfileInputId =
++  | 'usgs-3dep-bare-earth'
++  | 'landfire-lf2024-fbfm40'
++  | 'gridmet-nbm-nelson'
++  | 'landfire-lf2024-evt'
++  | 'manual-environment'
++  | 'open-meteo-forecast'
++  | 'captured-environment';
++
++export interface CompleteProfileInputIdentity {
++  readonly id: CompleteProfileInputId;
++  readonly mode: 'live' | 'manual' | 'captured';
++  readonly validTimesMs: readonly number[];
++}
++export interface CompleteProfileManifest {
++  readonly schemaVersion: 1;
++  readonly id: string;
++  readonly capturedAtMs: number;
++  readonly sourceProfile: 'live-capture';
++  /** Stable provider identities and every source-valid instant, never UI detail text. */
++  readonly inputs: Readonly<Record<'elevation' | 'fuel' | 'moisture' | 'evt' | 'weather', CompleteProfileInputIdentity>>;
++  readonly configuration: CompleteProfileConfiguration;
++  readonly artifacts: Readonly<Record<ArtifactName, CompleteProfileArtifact>>;
++}
++
++export interface CompleteProfilePayloads {
++  readonly elevation: ArrayBuffer;
++  readonly fuel: ArrayBuffer;
++  readonly moisture1h: ArrayBuffer;
++  readonly moisture10h: ArrayBuffer;
++  readonly moisture100h: ArrayBuffer;
++  readonly evt: ArrayBuffer;
++}
++
++export interface CompleteProfile extends CompleteProfilePayloads { readonly manifest: CompleteProfileManifest }
++export class CompleteProfileUnavailableError extends Error {
++  constructor(detail: string) { super(`COMPLETE PROFILE UNAVAILABLE: ${detail}`); this.name = 'CompleteProfileUnavailableError'; }
++}
++
++function copy(bytes: ArrayBuffer): ArrayBuffer { return bytes.slice(0); }
++function validNumber(value: unknown, label: string): number {
++  if (typeof value !== 'number' || !Number.isFinite(value)) throw new CompleteProfileUnavailableError(`${label} is malformed`);
++  return value;
++}
++function record(value: unknown, label: string): Record<string, unknown> {
++  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new CompleteProfileUnavailableError(`${label} is malformed`);
++  return value as Record<string, unknown>;
++}
++function validBbox(value: unknown): BBox {
++  const box = record(value, 'configuration.bbox');
++  const west = validNumber(box.west, 'configuration.bbox.west'); const east = validNumber(box.east, 'configuration.bbox.east');
++  const south = validNumber(box.south, 'configuration.bbox.south'); const north = validNumber(box.north, 'configuration.bbox.north');
++  if (!(west < east && south < north)) throw new CompleteProfileUnavailableError('configuration bbox is invalid');
++  return { west, east, south, north };
++}
++function exactBbox(a: BBox, b: BBox): boolean { return a.west === b.west && a.east === b.east && a.south === b.south && a.north === b.north; }
++function artifacts(value: unknown): Record<ArtifactName, CompleteProfileArtifact> {
++  const source = record(value, 'artifacts'); const output = {} as Record<ArtifactName, CompleteProfileArtifact>;
++  for (const name of COMPLETE_PROFILE_ARTIFACTS) {
++    const artifact = record(source[name], `artifacts.${name}`);
++    if (typeof artifact.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(artifact.sha256)) throw new CompleteProfileUnavailableError(`artifacts.${name}.sha256 is malformed`);
++    const byteLength = validNumber(artifact.byteLength, `artifacts.${name}.byteLength`);
++    if (!Number.isSafeInteger(byteLength) || byteLength <= 0) throw new CompleteProfileUnavailableError(`artifacts.${name}.byteLength is malformed`);
++    output[name] = { sha256: artifact.sha256, byteLength };
++  }
++  return output;
++}
++
++const INPUT_IDS: Readonly<Record<'elevation' | 'fuel' | 'moisture' | 'evt' | 'weather', readonly CompleteProfileInputId[]>> = {
++  elevation: ['usgs-3dep-bare-earth'],
++  fuel: ['landfire-lf2024-fbfm40'],
++  moisture: ['gridmet-nbm-nelson'],
++  evt: ['landfire-lf2024-evt'],
++  weather: ['manual-environment', 'open-meteo-forecast', 'captured-environment'],
++};
++
++/** Runtime-check persisted records before they are allowed to construct an engine. */
++export function parseCompleteProfileManifest(value: unknown): CompleteProfileManifest {
++  const source = record(value, 'manifest');
++  if (source.schemaVersion !== COMPLETE_PROFILE_SCHEMA_VERSION || typeof source.id !== 'string' || !/^cp1-[0-9]+-[a-f0-9]{16}$/.test(source.id)) throw new CompleteProfileUnavailableError('manifest identity is malformed');
++  const capturedAtMs = validNumber(source.capturedAtMs, 'capturedAtMs');
++  if (!Number.isSafeInteger(capturedAtMs)) throw new CompleteProfileUnavailableError('capturedAtMs is malformed');
++  if (source.sourceProfile !== 'live-capture') throw new CompleteProfileUnavailableError('profile did not originate from a live capture');
++  const inputsSource = record(source.inputs, 'inputs');
++  const inputs = {} as Record<'elevation' | 'fuel' | 'moisture' | 'evt' | 'weather', CompleteProfileInputIdentity>;
++  for (const name of ['elevation', 'fuel', 'moisture', 'evt', 'weather'] as const) {
++    const input = record(inputsSource[name], `inputs.${name}`);
++    if (typeof input.id !== 'string' || !INPUT_IDS[name].includes(input.id as CompleteProfileInputId) || (input.mode !== 'live' && input.mode !== 'manual' && input.mode !== 'captured') || !Array.isArray(input.validTimesMs)) throw new CompleteProfileUnavailableError(`inputs.${name} is malformed`);
++    const validTimesMs = input.validTimesMs.map((time, index) => {
++      const value = validNumber(time, `inputs.${name}.validTimesMs[${index}]`);
++      if (!Number.isSafeInteger(value)) throw new CompleteProfileUnavailableError(`inputs.${name}.validTimesMs[${index}] is malformed`);
++      return value;
++    });
++    inputs[name] = { id: input.id as CompleteProfileInputId, mode: input.mode, validTimesMs };
++  }
++  const configurationSource = record(source.configuration, 'configuration');
++  const seed = validNumber(configurationSource.seed, 'configuration.seed'); const rows = validNumber(configurationSource.rows, 'configuration.rows'); const cols = validNumber(configurationSource.cols, 'configuration.cols'); const cellSizeM = validNumber(configurationSource.cellSizeM, 'configuration.cellSizeM');
++  if (!Number.isSafeInteger(seed) || !Number.isSafeInteger(rows) || !Number.isSafeInteger(cols) || rows < 1 || cols < 1 || cellSizeM <= 0 || configurationSource.crs !== 'EPSG:4326') throw new CompleteProfileUnavailableError('configuration is malformed');
++  const environmentSource = record(configurationSource.environment, 'configuration.environment');
++  const environment: EnvironmentState = {
++    windSpeedMps: validNumber(environmentSource.windSpeedMps, 'configuration.environment.windSpeedMps'),
++    windFromDeg: validNumber(environmentSource.windFromDeg, 'configuration.environment.windFromDeg'),
++    relHumidityPct: validNumber(environmentSource.relHumidityPct, 'configuration.environment.relHumidityPct'),
++    airTempC: validNumber(environmentSource.airTempC, 'configuration.environment.airTempC'),
++  };
++  const tuningSource = record(configurationSource.tuning, 'configuration.tuning');
++  const tuning = { spreadScale: validNumber(tuningSource.spreadScale, 'configuration.tuning.spreadScale'), maxSpreadProb: validNumber(tuningSource.maxSpreadProb, 'configuration.tuning.maxSpreadProb'), minutesPerTick: validNumber(tuningSource.minutesPerTick, 'configuration.tuning.minutesPerTick') };
++  const overrides = record(configurationSource.factorOverrides, 'configuration.factorOverrides');
++  const factorOverrides: Record<string, { enabled: boolean; weight: number }> = {};
++  for (const [id, raw] of Object.entries(overrides)) { const factor = record(raw, `configuration.factorOverrides.${id}`); if (typeof factor.enabled !== 'boolean') throw new CompleteProfileUnavailableError(`configuration.factorOverrides.${id}.enabled is malformed`); factorOverrides[id] = { enabled: factor.enabled, weight: validNumber(factor.weight, `configuration.factorOverrides.${id}.weight`) }; }
++  if (typeof configurationSource.spottingEnabled !== 'boolean') throw new CompleteProfileUnavailableError('configuration.spottingEnabled is malformed');
++  return { schemaVersion: 1, id: source.id, capturedAtMs, sourceProfile: 'live-capture', inputs, configuration: { seed, rows, cols, cellSizeM, bbox: validBbox(configurationSource.bbox), crs: 'EPSG:4326', environment: { ...environment }, tuning, factorOverrides, spottingEnabled: configurationSource.spottingEnabled }, artifacts: artifacts(source.artifacts) };
++}
++
++export async function verifyCompleteProfile(profile: CompleteProfile): Promise<CompleteProfile> {
++  const manifest = parseCompleteProfileManifest(profile.manifest);
++  const cells = manifest.configuration.rows * manifest.configuration.cols;
++  const expectedBytes: Record<ArtifactName, number> = { elevation: cells * Float32Array.BYTES_PER_ELEMENT, fuel: cells, moisture1h: cells * Float32Array.BYTES_PER_ELEMENT, moisture10h: cells * Float32Array.BYTES_PER_ELEMENT, moisture100h: cells * Float32Array.BYTES_PER_ELEMENT, evt: cells * Int16Array.BYTES_PER_ELEMENT };
++  for (const name of COMPLETE_PROFILE_ARTIFACTS) {
++    const bytes = profile[name]; const artifact = manifest.artifacts[name];
++    if (!(bytes instanceof ArrayBuffer) || bytes.byteLength !== expectedBytes[name] || bytes.byteLength !== artifact.byteLength || await sha256(bytes) !== artifact.sha256) throw new CompleteProfileUnavailableError(`artifact ${name} is missing or corrupt`);
++  }
++  return { manifest, elevation: copy(profile.elevation), fuel: copy(profile.fuel), moisture1h: copy(profile.moisture1h), moisture10h: copy(profile.moisture10h), moisture100h: copy(profile.moisture100h), evt: copy(profile.evt) };
++}
++
++export function exactProfileConfiguration(a: CompleteProfileConfiguration, b: CompleteProfileConfiguration): boolean {
++  return a.seed === b.seed && a.rows === b.rows && a.cols === b.cols && a.cellSizeM === b.cellSizeM && a.crs === b.crs && exactBbox(a.bbox, b.bbox)
++    && JSON.stringify(a.environment) === JSON.stringify(b.environment) && JSON.stringify(a.tuning) === JSON.stringify(b.tuning)
++    && JSON.stringify(a.factorOverrides) === JSON.stringify(b.factorOverrides) && a.spottingEnabled === b.spottingEnabled;
++}
++
++export interface CompleteProfileStore { save(profile: CompleteProfile): Promise<void>; load(id: string): Promise<CompleteProfile>; list(): Promise<readonly CompleteProfileManifest[]>; delete(id: string): Promise<void> }
++export class MemoryCompleteProfileStore implements CompleteProfileStore {
++  readonly profiles = new Map<string, CompleteProfile>();
++  async save(profile: CompleteProfile): Promise<void> { const verified = await verifyCompleteProfile(profile); this.profiles.set(verified.manifest.id, verified); }
++  async load(id: string): Promise<CompleteProfile> { const profile = this.profiles.get(id); if (!profile) throw new CompleteProfileUnavailableError('profile is missing or evicted'); return verifyCompleteProfile(profile); }
++  async list(): Promise<readonly CompleteProfileManifest[]> { return [...this.profiles.values()].map((profile) => parseCompleteProfileManifest(profile.manifest)).sort((a, b) => b.capturedAtMs - a.capturedAtMs); }
++  async delete(id: string): Promise<void> { this.profiles.delete(id); }
++}
++
++function requestResult<T>(request: IDBRequest<T>): Promise<T> { const { promise, resolve, reject } = Promise.withResolvers<T>(); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error ?? new Error('IndexedDB request failed')); return promise; }
++function transactionDone(transaction: IDBTransaction): Promise<void> { const { promise, resolve, reject } = Promise.withResolvers<void>(); transaction.oncomplete = () => resolve(); transaction.onerror = () => reject(transaction.error ?? new Error('IndexedDB transaction failed')); transaction.onabort = () => reject(transaction.error ?? new Error('IndexedDB transaction aborted')); return promise; }
++export class IndexedDbCompleteProfileStore implements CompleteProfileStore {
++  constructor(private readonly dbName = COMPLETE_PROFILE_DB_NAME) {}
++  private async database(): Promise<IDBDatabase> { if (!globalThis.indexedDB) throw new Error('IndexedDB is unavailable; complete offline profiles cannot be saved'); const request = indexedDB.open(this.dbName, 1); request.onupgradeneeded = () => { if (!request.result.objectStoreNames.contains('profiles')) request.result.createObjectStore('profiles', { keyPath: 'manifest.id' }); }; return requestResult(request); }
++  async save(profile: CompleteProfile): Promise<void> { const verified = await verifyCompleteProfile(profile); const db = await this.database(); try { const tx = db.transaction('profiles', 'readwrite'); const done = transactionDone(tx); tx.objectStore('profiles').put(verified); await done; } finally { db.close(); } }
++  async load(id: string): Promise<CompleteProfile> { const db = await this.database(); try { const tx = db.transaction('profiles', 'readonly'); const profile = await requestResult(tx.objectStore('profiles').get(id)); await transactionDone(tx); if (!profile) throw new CompleteProfileUnavailableError('profile is missing or evicted'); return verifyCompleteProfile(profile as CompleteProfile); } finally { db.close(); } }
++  async list(): Promise<readonly CompleteProfileManifest[]> { const db = await this.database(); try { const tx = db.transaction('profiles', 'readonly'); const profiles = await requestResult(tx.objectStore('profiles').getAll()) as CompleteProfile[]; await transactionDone(tx); return profiles.map((profile) => parseCompleteProfileManifest(profile.manifest)).sort((a, b) => b.capturedAtMs - a.capturedAtMs); } finally { db.close(); } }
++  async delete(id: string): Promise<void> { const db = await this.database(); try { const tx = db.transaction('profiles', 'readwrite'); const done = transactionDone(tx); tx.objectStore('profiles').delete(id); await done; } finally { db.close(); } }
++}
++
++export function profileProviders(load: () => Promise<CompleteProfile>, expected: CompleteProfileConfiguration, status: (detail: string) => void, onManifest?: (manifest: CompleteProfileManifest) => void): ProviderSet {
++  let loaded: Promise<CompleteProfile> | null = null;
++  const profile = () => loaded ??= load().then((value) => {
++    if (!exactProfileConfiguration(value.manifest.configuration, expected)) throw new CompleteProfileUnavailableError('profile configuration does not exactly match the failed replacement');
++    onManifest?.(value.manifest);
++    return value;
++  });
++  const source: DataSourceRef = { name: 'Captured complete live profile', mode: 'replay', note: 'Offline fallback selected explicitly by operator' };
++  return {
++    elevation: {
++      id: 'profile-elevation', source,
++      async fill(grid) { status('Validating captured complete offline profile…'); grid.elevation.set(new Float32Array((await profile()).elevation)); },
++    },
++    fuel: {
++      id: 'profile-fuel', source,
++      async fill(grid) { status('Validating captured complete offline profile…'); grid.fuel.set(new Uint8Array((await profile()).fuel)); },
++    },
++    deadFuelMoisture: {
++      id: 'profile-moisture', source,
++      async fill(grid) {
++        status('Validating captured complete offline profile…');
++        const data = await profile();
++        grid.deadFuelMoisture1hPct.set(new Float32Array(data.moisture1h));
++        grid.deadFuelMoisture10hPct.set(new Float32Array(data.moisture10h));
++        grid.deadFuelMoisture100hPct.set(new Float32Array(data.moisture100h));
++      },
++    },
++    spottingEligibility: {
++      id: 'profile-evt', source,
++      async fill(grid) { status('Validating captured complete offline profile…'); grid.evt.set(new Int16Array((await profile()).evt)); },
++    },
++  };
++}
+diff --git a/src/engine/data/landfire.ts b/src/engine/data/landfire.ts
+index 2943b76..55400e4 100644
+--- a/src/engine/data/landfire.ts
++++ b/src/engine/data/landfire.ts
+@@ -1,6 +1,5 @@
+ import { fromArrayBuffer } from 'geotiff';
+ import { FBFM, FUEL_BY_CODE } from '../types';
+-import { syntheticFuel } from './synthetic';
+ import type { LayerProvider } from './providers';
+ import type { SimGrid } from '../grid';
+ 
+@@ -16,9 +15,9 @@ import type { SimGrid } from '../grid';
+  * grid-cell center to its source pixel (nearest neighbor) using the raster's
+  * own origin and pixel scale.
+  *
+- * Coverage is CONUS; grids outside it (or offline sessions) keep the
+- * synthetic mosaic written first, and the status callback reports the
+- * fallback so the UI can badge the layer honestly.
++ * Coverage is CONUS. A live request must completely prepare before its
++ * private generation can publish; offline recovery is supplied by an explicit
++ * captured complete profile, never by an invented fuel mosaic.
+  */
+ const IMAGE_SERVER =
+   'https://lfps.usgs.gov/arcgis/rest/services/Landfire_LF2024/LF2024_FBFM40_CONUS/ImageServer';
+@@ -26,7 +25,7 @@ const FETCH_TIMEOUT_MS = 20_000;
+ const MAX_REQUEST_SIZE = 2048;
+ 
+ export interface FuelDataStatus {
+-  mode: 'loading' | 'live' | 'synthetic';
++  mode: 'loading' | 'live' | 'replay' | 'error';
+   detail: string;
+ }
+ 
+@@ -79,7 +78,7 @@ export function applyFbfmRaster(grid: SimGrid, raster: FbfmRaster): number {
+   return unknown;
+ }
+ 
+-export async function fetchFbfm40(grid: SimGrid): Promise<FbfmRaster> {
++export async function fetchFbfm40(grid: SimGrid, signal?: AbortSignal): Promise<FbfmRaster> {
+   const { west, south, east, north } = grid.bbox;
+   // Because the server fits the bbox inside `size` preserving degree aspect,
+   // a square request sized by the LONGER degree axis comes back at ~native
+@@ -95,7 +94,7 @@ export async function fetchFbfm40(grid: SimGrid): Promise<FbfmRaster> {
+     `&bboxSR=4326&imageSR=4326&size=${size},${size}` +
+     '&format=tiff&pixelType=S16&interpolation=RSP_NearestNeighbor&f=image';
+ 
+-  const res = await fetch(url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
++  const res = await fetch(url, { signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(FETCH_TIMEOUT_MS)]) : AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+   const contentType = res.headers.get('content-type') ?? '';
+   if (!res.ok) throw new Error(`LANDFIRE HTTP ${res.status}`);
+   // ArcGIS quirk: errors come back as HTTP 200 with a JSON body.
+@@ -124,31 +123,41 @@ export async function fetchFbfm40(grid: SimGrid): Promise<FbfmRaster> {
+ }
+ 
+ /**
+- * Synthetic-first live provider: fallback fuel is written immediately and
+- * real data overwrites it when available. The engine remains blocked until
+- * this fetch settles and every other mandatory provider is ready.
++ * Live-only LANDFIRE provider. It stages decoded raster data and commits it
++ * only after the complete request succeeds; failures reject the private
++ * generation so recovery remains an explicit operator choice.
+  */
+ export function landfireFuel(onStatus?: (status: FuelDataStatus) => void): LayerProvider {
++  let activeRequest: AbortController | null = null;
+   return {
+     id: 'fuel-landfire',
+     source: { name: 'LANDFIRE LF2024 FBFM40', mode: 'live', url: 'https://landfire.gov/fuel/fbfm40' },
+     async fill(grid) {
+-      syntheticFuel.fill(grid);
+-      onStatus?.({ mode: 'loading', detail: 'Fetching LANDFIRE FBFM40…' });
++      activeRequest?.abort();
++      const request = new AbortController();
++      activeRequest = request;
++      onStatus?.({ mode: 'loading', detail: 'Fetching complete LANDFIRE FBFM40…' });
+       try {
+-        const raster = await fetchFbfm40(grid);
+-        const unknown = applyFbfmRaster(grid, raster);
++        const raster = await fetchFbfm40(grid, request.signal);
++        if (request.signal.aborted) return;
++        const staged = new Uint8Array(grid.size);
++        const stagingGrid = { ...grid, fuel: staged } as SimGrid;
++        const unknown = applyFbfmRaster(stagingGrid, raster);
++        if (request.signal.aborted) return;
++        grid.fuel.set(staged);
+         const pct = ((100 * unknown) / grid.size).toFixed(0);
+-        onStatus?.({
+-          mode: 'live',
+-          detail: unknown > 0 ? `LF2024 · ${pct}% outside coverage → barren` : 'LF2024 · 30 m native',
+-        });
+-      } catch (err) {
+-        onStatus?.({
+-          mode: 'synthetic',
+-          detail: `Fallback: ${err instanceof Error ? err.message : String(err)}`,
+-        });
++        onStatus?.({ mode: 'live', detail: unknown > 0 ? `LF2024 · ${pct}% outside coverage → barren` : 'LF2024 · 30 m native' });
++      } catch (error) {
++        const detail = error instanceof Error ? error.message : String(error);
++        onStatus?.({ mode: 'error', detail });
++        throw error;
++      } finally {
++        if (activeRequest === request) activeRequest = null;
+       }
+     },
++    dispose() {
++      activeRequest?.abort();
++      activeRequest = null;
++    },
+   };
+ }
+diff --git a/src/engine/data/openMeteo.ts b/src/engine/data/openMeteo.ts
+index fcf7291..f95766a 100644
+--- a/src/engine/data/openMeteo.ts
++++ b/src/engine/data/openMeteo.ts
+@@ -23,6 +23,10 @@ export interface WeatherLattice {
+ export interface OpenMeteoForecastData {
+   readonly lattice: WeatherLattice;
+   readonly hours: number;
++  /** Provider-valid instants, retained with the field for manifest provenance. */
++  readonly validTimesMs: readonly number[];
++  /** Provider current-time instant, retained separately from the forecast timeline. */
++  readonly currentTimeMs: number;
+   readonly windSpeedMps: Float32Array;
+   readonly windFromDeg: Float32Array;
+   readonly relHumidityPct: Float32Array;
+@@ -183,6 +187,7 @@ export function parseOpenMeteoResponse(payload: unknown, lattice: WeatherLattice
+   let hours = 0;
+   let referenceTimes: string[] | null = null;
+   let referenceCurrentTime: string | null = null;
++  let referenceCurrentTimeMs = 0;
+   // Open-Meteo preserves request order but reports forecast-model grid coordinates.
+   // Keep the requested lattice as interpolation geometry and use response order as slot mapping.
+   let windSpeedMps!: Float32Array;
+@@ -227,8 +232,10 @@ export function parseOpenMeteoResponse(payload: unknown, lattice: WeatherLattice
+     if (currentTime.instant < firstHourlyInstant || currentTime.instant >= endHourlyInstant) {
+       throw new Error(`Open-Meteo location ${location} has current.time outside the hourly timeline`);
+     }
+-    if (referenceCurrentTime === null) referenceCurrentTime = currentTime.text;
+-    else if (currentTime.text !== referenceCurrentTime) {
++    if (referenceCurrentTime === null) {
++      referenceCurrentTime = currentTime.text;
++      referenceCurrentTimeMs = currentTime.instant;
++    } else if (currentTime.text !== referenceCurrentTime) {
+       throw new Error(`Open-Meteo location ${location} has a mismatched current.time`);
+     }
+ 
+@@ -252,7 +259,7 @@ export function parseOpenMeteoResponse(payload: unknown, lattice: WeatherLattice
+     }
+   }
+ 
+-  return { lattice, hours, windSpeedMps, windFromDeg, relHumidityPct, airTempC };
++  return { lattice, hours, validTimesMs: referenceTimes!.map((time) => Date.parse(`${time}Z`)), currentTimeMs: referenceCurrentTimeMs, windSpeedMps, windFromDeg, relHumidityPct, airTempC };
+ }
+ 
+ export function normalizeDegrees(degrees: number): number {
+diff --git a/src/engine/engine.ts b/src/engine/engine.ts
+index 91ffe00..f1d1024 100644
+--- a/src/engine/engine.ts
++++ b/src/engine/engine.ts
+@@ -33,6 +33,13 @@ import {
+ } from './types';
+ import { hasRothermelFuelModel, midflameWindSpeedMps, rothermelResult, rothermelSpreadRateMPerMin, type DeadFuelMoisturePct } from './rothermel';
+ 
++export type EnginePublicationStatus = 'private' | 'published' | 'superseded' | 'disposed';
++
++/** Store-owned lifecycle state observed by the engine but not exposed for mutation. */
++export interface EnginePublicationLifecycle {
++  readonly state: Exclude<EnginePublicationStatus, 'disposed'>;
++}
++
+ export interface EngineOptions {
+   grid: GridConfig;
+   tuning?: Partial<SimTuning>;
+@@ -44,6 +51,8 @@ export interface EngineOptions {
+   spottingEnabled?: boolean;
+   factors: SpreadFactor[];
+   factorOverrides?: Record<string, { enabled?: boolean; weight?: number }>;
++  /** Omit for standalone engines; stores pass a private lifecycle controller. */
++  publicationLifecycle?: EnginePublicationLifecycle;
+ }
+ 
+ /**
+@@ -68,6 +77,8 @@ export class SimulationEngine {
+   readonly tuning: SimTuning;
+   /** Settles after required local-spread providers/factors prepare; EVT remains fail-closed for spotting only. */
+   readonly ready: Promise<void>;
++  /** EVT remains background for local engine consumers; manifest owners may await it explicitly. */
++  readonly spottingReady: Promise<void>;
+   readiness: 'loading' | 'ready' | 'error' = 'loading';
+   readinessError: Error | null = null;
+ 
+@@ -87,6 +98,7 @@ export class SimulationEngine {
+   readonly spottingAlbiniApproximationDisclosure = FBFM40_ALBINI_APPROXIMATION_DISCLOSURE;
+   /** Provider ownership is generation-scoped; dispose aborts replaced async work. */
+   private readonly providers: ProviderSet;
++  private readonly publicationLifecycle: EnginePublicationLifecycle;
+   private disposed = false;
+ 
+   private burning: number[] = [];
+@@ -130,6 +142,7 @@ export class SimulationEngine {
+       minutesPerTick: this.grid.cellSizeM / REFERENCE_CELL_M,
+       ...opts.tuning,
+     };
++    this.publicationLifecycle = opts.publicationLifecycle ?? { state: 'published' };
+     this.environmentField = opts.environmentField;
+     this.providers = opts.providers;
+     this.environmentField.resolveTick(0);
+@@ -193,28 +206,32 @@ export class SimulationEngine {
+     for (const slot of this.registry.list()) enqueue(() => slot.factor.prepare?.({ grid: this.grid, env: this.env }));
+     if (opts.providers.spottingEligibility) {
+       this.spottingStatus = 'loading';
+-      const markUnavailable = (error: unknown) => {
++      const complete = () => { this.spottingStatus = 'ready'; };
++      const fail = (error: unknown) => {
+         this.spottingStatus = 'unavailable';
+         this.spottingError = error instanceof Error ? error.message : String(error);
++        throw error;
+       };
+-      const prepareSpottingEligibility = () => {
++      if (rasterPrerequisites.length === 0) {
+         try {
+-          const work = opts.providers.spottingEligibility!.fill(this.grid);
+-          if (work && typeof work.then === 'function') {
+-            void work.then(
+-              () => { this.spottingStatus = 'ready'; },
+-              markUnavailable,
+-            );
+-          } else this.spottingStatus = 'ready';
++          const work = opts.providers.spottingEligibility.fill(this.grid);
++          this.spottingReady = work && typeof work.then === 'function'
++            ? work.then(complete, fail)
++            : (complete(), Promise.resolve());
+         } catch (error) {
+-          markUnavailable(error);
++          this.spottingReady = Promise.reject(error).then(complete, fail);
+         }
+-      };
+-      // EVT is mandatory for spotting but must not hold ordinary local spread
+-      // hostage to an external request. Until this settles, spotting is inert.
+-      if (rasterPrerequisites.length === 0) prepareSpottingEligibility();
+-      else void Promise.all(rasterPrerequisites).then(prepareSpottingEligibility, markUnavailable);
++      } else {
++        this.spottingReady = Promise.all(rasterPrerequisites)
++          .then(() => opts.providers.spottingEligibility!.fill(this.grid))
++          .then(complete, fail);
++      }
++    } else {
++      this.spottingReady = Promise.resolve();
+     }
++    // Keep background/provider disposal rejections observed for local-engine
++    // consumers; manifest owners still await `spottingReady` fail-closed.
++    void this.spottingReady.catch(() => undefined);
+     if (pending.length === 0) {
+       try {
+         this.finishPreparation();
+@@ -239,6 +256,16 @@ export class SimulationEngine {
+     }
+   }
+ 
++  /** Publication state is engine-visible even when a store retains a direct reference. */
++  get publicationStatus(): EnginePublicationStatus {
++    return this.disposed ? 'disposed' : this.publicationLifecycle.state;
++  }
++
++  /** Only a prepared, currently published, intact generation may mutate simulation state. */
++  get runnable(): boolean {
++    return this.readiness === 'ready' && this.publicationStatus === 'published';
++  }
++
+   /**
+    * Ends provider-owned work for a replaced engine generation. Readiness may
+    * still settle afterward, but stale callbacks cannot retain external work.
+@@ -255,12 +282,14 @@ export class SimulationEngine {
+ 
+   /** Atomically activate a field and refresh its grid-center display sample. */
+   setEnvironmentField(field: EnvironmentField): void {
++    if (!this.runnable) return;
+     this.environmentField = field;
+     field.resolveTick(this.tick * this.tuning.minutesPerTick);
+     this.sampleGridCenter(this.env);
+   }
+   /** Enable/disable nonlocal proposals without changing local spread readiness. */
+   setSpottingEnabled(enabled: boolean): void {
++    if (!this.runnable) return;
+     this.spottingEnabled = enabled;
+     this.emit();
+   }
+@@ -277,7 +306,7 @@ export class SimulationEngine {
+ 
+   /** Ignite a cell. Returns false when out of bounds, unburnable, or already hit. */
+   ignite(row: number, col: number): boolean {
+-    if (this.readiness !== 'ready') return false;
++    if (!this.runnable) return false;
+     if (!this.grid.inBounds(row, col)) return false;
+     const i = this.grid.idx(row, col);
+     const { state, fuel, burnTimer, ignitionTick } = this.grid;
+@@ -296,7 +325,7 @@ export class SimulationEngine {
+    * winner and a new ignition cannot spread until the following tick.
+    */
+   step(): TickStats {
+-    if (this.readiness !== 'ready') return this.stats();
++    if (!this.runnable) return this.stats();
+     const { grid, tuning } = this;
+     const { state, fuel, burnTimer, ignitionTick } = grid;
+     const dirs = grid.dirs;
+@@ -489,6 +518,7 @@ export class SimulationEngine {
+ 
+   /** Extinguish all fire and reset the clock; terrain layers are kept. */
+   resetFires(): void {
++    if (!this.runnable) return;
+     const { state, burnTimer, ignitionTick } = this.grid;
+     state.fill(CellState.Fuel);
+     burnTimer.fill(0);
+diff --git a/src/state/store.ts b/src/state/store.ts
+index 5bffaa2..00fc533 100644
+--- a/src/state/store.ts
++++ b/src/state/store.ts
+@@ -1,5 +1,5 @@
+ import { create } from 'zustand';
+-import { SimulationEngine } from '../engine/engine';
++import { SimulationEngine, type EnginePublicationLifecycle } from '../engine/engine';
+ import { bboxFromCenter, gridConfigFromBBox } from '../engine/grid';
+ import { computeRisk, type RiskIndex } from '../engine/risk';
+ import { landfireFuel, type FuelDataStatus } from '../engine/data/landfire';
+@@ -7,475 +7,350 @@ import { landfireEvt, type EvtDataStatus } from '../engine/data/landfireEvt';
+ import { usgs3depElevation, type ElevationDataStatus } from '../engine/data/usgs3dep';
+ import { liveDeadFuelMoisture, type MoistureDataStatus } from '../engine/data/liveDeadFuelMoisture';
+ import { IndexedDbMoistureSnapshotStore, type MoistureLivePolicy, type MoistureManifest } from '../engine/data/moistureStorage';
+-import { fetchOpenMeteoField } from '../engine/data/openMeteo';
++import { IndexedDbCompleteProfileStore, type CompleteProfile, type CompleteProfileConfiguration, type CompleteProfileManifest, type CompleteProfilePayloads, profileProviders } from '../engine/data/completeProfile';
++import { fetchOpenMeteoField, OpenMeteoEnvironmentField } from '../engine/data/openMeteo';
+ import type { SourceMode } from '../engine/data/providers';
+ import { FBFM40_ALBINI_APPROXIMATION_DISCLOSURE, type EmberEvent } from '../engine/spotting';
+-import { ConstantEnvironmentField, DEFAULT_ENV, type BBox, type EnvironmentState, type GridConfig, type TickStats } from '../engine/types';
++import { ConstantEnvironmentField, DEFAULT_ENV, REFERENCE_CELL_M } from '../engine/types';
++import type { BBox, EnvironmentField, EnvironmentState, GridConfig, TickStats } from '../engine/types';
+ import { buildElevationColorScale, type ElevationColorScale } from '../ui/elevationLayer';
+ import type { MoistureClass } from '../ui/moistureLayer';
+ import { simEvents } from './events';
+ 
+-export interface GridInfo {
+-  rows: number;
+-  cols: number;
+-  cellSizeM: number;
+-  seed: number;
+-  bbox: BBox;
+-}
+-
+-export interface FactorView {
+-  id: string;
+-  label: string;
+-  description: string;
+-  sourceName: string;
+-  sourceMode: SourceMode | EngineStatus;
+-  enabled: boolean;
+-  weight: number;
+-}
+-
++export interface GridInfo { rows: number; cols: number; cellSizeM: number; seed: number; bbox: BBox }
++export interface FactorView { id: string; label: string; description: string; sourceName: string; sourceMode: SourceMode | EngineStatus; enabled: boolean; weight: number }
+ export type EnvironmentMode = 'manual' | 'live';
+ export type WeatherStatus = 'idle' | 'loading' | 'live' | 'error';
+-export type EngineStatus = 'loading' | 'ready' | 'error';
++/** `superseded` retains a prior visual run but blocks every state-advancing action. */
++export type EngineStatus = 'loading' | 'ready' | 'error' | 'superseded';
++export type InputProfileMode = 'live' | 'offline-fallback';
+ export type DisplayMode = 'base' | 'fuel' | 'elevation' | 'moisture';
++export interface ManifestInputIdentity {
++  readonly id: 'usgs-3dep-bare-earth' | 'landfire-lf2024-fbfm40' | 'gridmet-nbm-nelson' | 'landfire-lf2024-evt' | 'manual-environment' | 'open-meteo-forecast' | 'captured-environment';
++  readonly mode: 'live' | 'captured' | 'manual';
++  readonly validTimesMs: readonly number[];
++}
++export interface WeatherInput {
++  readonly field: EnvironmentField;
++  readonly identity: ManifestInputIdentity;
++}
++export interface RunManifest {
++  readonly generationId: number;
++  readonly createdMs: number;
++  readonly inputProfile: InputProfileMode;
++  /** The persisted profile selected for replay, never a display status string. */
++  readonly selectedProfileId: string | null;
++  readonly configuration: CompleteProfileConfiguration;
++  readonly artifacts: Readonly<Record<'elevation' | 'fuel' | 'moisture1h' | 'moisture10h' | 'moisture100h' | 'evt', { readonly sha256: string; readonly byteLength: number }>>;
++  readonly inputs: Readonly<Record<'fuel' | 'elevation' | 'moisture' | 'evt' | 'weather', ManifestInputIdentity>>;
++}
+ 
+ export interface SimStore {
+-  running: boolean;
+-  speedTps: number;
+-  stats: TickStats;
+-  env: EnvironmentState;
+-  risk: RiskIndex;
+-  environmentMode: EnvironmentMode;
+-  weatherStatus: WeatherStatus;
+-  weatherError: string | null;
+-  weatherSampleLabel: 'ACTIVE-FRONT MAX' | 'GRID CENTER';
+-  factors: FactorView[];
+-  gridInfo: GridInfo;
+-  spreadScale: number;
+-  fuelData: FuelDataStatus;
+-  elevationData: ElevationDataStatus;
+-  engineStatus: EngineStatus;
+-  engineDetail: string;
+-  elevationScale: ElevationColorScale | null;
+-  minutesPerTick: number;
+-  displayMode: DisplayMode;
+-  moistureClass: MoistureClass;
+-  moistureData: MoistureDataStatus;
+-  moistureLivePolicy: MoistureLivePolicy;
+-  moistureSnapshots: readonly MoistureManifest[];
+-  spottingEnabled: boolean;
+-  spottingData: EvtDataStatus;
+-  spottingTransportDisclosure: 'RESEARCH-ONLY · SPHERICAL-PROXY';
+-  spottingAlbiniApproximationDisclosure: typeof FBFM40_ALBINI_APPROXIMATION_DISCLOSURE;
+-  emberEvents: readonly EmberEvent[];
+-  viewBbox: BBox | null;
+-
+-  play(): void;
+-  pause(): void;
+-  toggleRun(): void;
+-  stepOnce(): void;
+-  resetFires(): void;
+-  setSpeed(tps: number): void;
+-  setEnvField(patch: Partial<EnvironmentState>): void;
+-  fetchLiveWeather(): Promise<void>;
+-  setFactorEnabled(id: string, enabled: boolean): void;
+-  setFactorWeight(id: string, weight: number): void;
+-  setSpreadScale(scale: number): void;
+-  setDisplayMode(mode: DisplayMode): void;
+-  setMoistureClass(moistureClass: MoistureClass): void;
+-  setSpottingEnabled(enabled: boolean): void;
+-  refreshMoistureSnapshots(): Promise<void>;
+-  replayMoistureSnapshot(id: string): void;
+-  setMoistureLivePolicy(policy: MoistureLivePolicy): void;
+-  deleteMoistureSnapshot(id: string): Promise<void>;
+-  setViewBbox(bbox: BBox): void;
+-  igniteAtLngLat(lng: number, lat: number): void;
+-  rerollSeed(): void;
+-  captureViewArea(): void;
+-  retryElevation(): void;
++  running: boolean; speedTps: number; stats: TickStats; env: EnvironmentState; risk: RiskIndex;
++  environmentMode: EnvironmentMode; weatherStatus: WeatherStatus; weatherError: string | null; weatherSampleLabel: 'ACTIVE-FRONT MAX' | 'GRID CENTER';
++  factors: FactorView[]; gridInfo: GridInfo; spreadScale: number; fuelData: FuelDataStatus; elevationData: ElevationDataStatus;
++  engineStatus: EngineStatus; engineDetail: string; inputProfile: InputProfileMode; runManifest: RunManifest | null;
++  elevationScale: ElevationColorScale | null; minutesPerTick: number; displayMode: DisplayMode; moistureClass: MoistureClass;
++  moistureData: MoistureDataStatus; moistureLivePolicy: MoistureLivePolicy; moistureSnapshots: readonly MoistureManifest[];
++  completeProfiles: readonly CompleteProfileManifest[]; captureStatus: 'idle' | 'saving' | 'saved' | 'error'; captureDetail: string;
++  spottingEnabled: boolean; spottingData: EvtDataStatus; spottingTransportDisclosure: 'RESEARCH-ONLY · SPHERICAL-PROXY';
++  spottingAlbiniApproximationDisclosure: typeof FBFM40_ALBINI_APPROXIMATION_DISCLOSURE; emberEvents: readonly EmberEvent[]; viewBbox: BBox | null;
++  play(): void; pause(): void; toggleRun(): void; stepOnce(): void; resetFires(): void; setSpeed(tps: number): void;
++  setEnvField(patch: Partial<EnvironmentState>): void; fetchLiveWeather(): Promise<void>; setFactorEnabled(id: string, enabled: boolean): void;
++  setFactorWeight(id: string, weight: number): void; setSpreadScale(scale: number): void; setDisplayMode(mode: DisplayMode): void;
++  setMoistureClass(moistureClass: MoistureClass): void; setSpottingEnabled(enabled: boolean): void; refreshMoistureSnapshots(): Promise<void>;
++  replayMoistureSnapshot(id: string): void; setMoistureLivePolicy(policy: MoistureLivePolicy): void; deleteMoistureSnapshot(id: string): Promise<void>;
++  refreshCompleteProfiles(): Promise<void>; saveCompleteOfflineProfile(): Promise<void>; retryLive(): void; retryOfflineFallback(profileId: string): void; cancelReplacement(): void;
++  setViewBbox(bbox: BBox): void; igniteAtLngLat(lng: number, lat: number): void; rerollSeed(): void; captureViewArea(): void; retryElevation(): void;
+ }
+ 
+ const DEFAULT_SEED = 1409;
+ const DEFAULT_CONFIG = gridConfigFromBBox(bboxFromCenter(39.762, -121.605, 12_000), DEFAULT_SEED);
+-const INITIAL_FUEL: FuelDataStatus = { mode: 'loading', detail: 'Fetching LANDFIRE FBFM40…' };
++const INITIAL_FUEL: FuelDataStatus = { mode: 'loading', detail: 'Fetching complete LANDFIRE FBFM40…' };
+ const INITIAL_ELEVATION: ElevationDataStatus = { mode: 'loading', detail: 'Fetching mandatory USGS 3DEP Bare Earth elevation…' };
+ const INITIAL_MOISTURE: MoistureDataStatus = { mode: 'loading', detail: 'Fetching mandatory live dead-fuel moisture…', replay: false, snapshotId: null };
+ const INITIAL_SPOTTING: EvtDataStatus = { mode: 'loading', detail: 'Fetching mandatory LF2024 EVT eligibility…', eligibleCells: 0, uncalibratedCells: 0 };
++const ARTIFACT_NAMES = ['elevation', 'fuel', 'moisture1h', 'moisture10h', 'moisture100h', 'evt'] as const;
++
++type ArtifactName = typeof ARTIFACT_NAMES[number];
++interface GenerationPublication extends EnginePublicationLifecycle { state: 'private' | 'published' | 'superseded' }
++interface GenerationSpec { readonly grid: GridConfig; readonly env: EnvironmentState; readonly weather: WeatherInput; readonly tuning: { spreadScale: number; maxSpreadProb: number }; readonly factorOverrides: Record<string, { enabled: boolean; weight: number }>; readonly spottingEnabled: boolean; readonly profile: InputProfileMode; readonly profileId: string | null }
++interface Generation { readonly id: number; readonly retainedGenerationId: number | null; readonly publication: GenerationPublication; engine: SimulationEngine; readonly spec: GenerationSpec; fuel: FuelDataStatus; elevation: ElevationDataStatus; moisture: MoistureDataStatus; spotting: EvtDataStatus; status: EngineStatus; manifest: RunManifest | null; profileInputs: CompleteProfileManifest['inputs'] | null }
+ 
+-let unsubTick: (() => void) | null = null;
+ let timer: number | null = null;
+-let engineToken = 0;
++let tickOff: (() => void) | null = null;
++let nextGenerationId = 0;
++let published: Generation | null = null;
++let preparing: Generation | null = null;
++let failed: Generation | null = null;
+ let storeCreated = false;
+-let fuelStatus: FuelDataStatus = INITIAL_FUEL;
+-let elevationStatus: ElevationDataStatus = INITIAL_ELEVATION;
+-let moistureStatus: MoistureDataStatus = INITIAL_MOISTURE;
+-let spottingStatus: EvtDataStatus = INITIAL_SPOTTING;
+-const moistureStorage = new IndexedDbMoistureSnapshotStore();
+-let weatherToken = 0;
++let generationCompletion: Promise<void> = Promise.resolve();
+ let moistureLivePolicy: MoistureLivePolicy = 'verified';
++let weatherToken = 0;
++const moistureStorage = new IndexedDbMoistureSnapshotStore();
++const profileStorage = new IndexedDbCompleteProfileStore();
+ 
+-function stopTimer(): void {
+-  if (timer !== null) {
+-    window.clearInterval(timer);
+-    timer = null;
+-  }
++function stopTimer(): void { if (timer !== null) { window.clearInterval(timer); timer = null; } }
++function gridInfoOf(engine: SimulationEngine): GridInfo { const { grid } = engine; return { rows: grid.rows, cols: grid.cols, cellSizeM: grid.cellSizeM, seed: grid.seed, bbox: grid.bbox }; }
++function factorViews(engine: SimulationEngine, environmentMode: EnvironmentMode): FactorView[] { return engine.registry.list().map((slot) => ({ id: slot.factor.id, label: slot.factor.label, description: slot.factor.description, sourceName: slot.factor.source.name, sourceMode: slot.factor.id === 'wind' || slot.factor.id === 'moisture' ? environmentMode : slot.factor.id === 'slope' && engine.readiness !== 'ready' ? engine.readiness : slot.factor.source.mode, enabled: slot.enabled, weight: slot.weight })); }
++function factorOverrides(engine: SimulationEngine): Record<string, { enabled: boolean; weight: number }> { return Object.fromEntries(engine.registry.list().map((slot) => [slot.factor.id, { enabled: slot.enabled, weight: slot.weight }])); }
++function configuration(spec: GenerationSpec, engine: SimulationEngine): CompleteProfileConfiguration { return { seed: engine.grid.seed, rows: engine.grid.rows, cols: engine.grid.cols, cellSizeM: engine.grid.cellSizeM, bbox: { ...engine.grid.bbox }, crs: 'EPSG:4326', environment: { ...spec.env }, tuning: { spreadScale: engine.tuning.spreadScale, maxSpreadProb: engine.tuning.maxSpreadProb, minutesPerTick: engine.tuning.minutesPerTick }, factorOverrides: spec.factorOverrides, spottingEnabled: spec.spottingEnabled }; }
++function expectedProfileConfiguration(spec: GenerationSpec): CompleteProfileConfiguration { return { seed: spec.grid.seed, rows: spec.grid.rows, cols: spec.grid.cols, cellSizeM: spec.grid.cellSizeM, bbox: { ...spec.grid.bbox }, crs: 'EPSG:4326', environment: { ...spec.env }, tuning: { ...spec.tuning, minutesPerTick: spec.grid.cellSizeM / REFERENCE_CELL_M }, factorOverrides: spec.factorOverrides, spottingEnabled: spec.spottingEnabled }; }
++function statusDetail(status: EngineStatus): string { return status === 'superseded' ? 'Preparing a private replacement; prior run is visual context only' : 'Waiting for complete declared inputs…'; }
++function activeEngine(): SimulationEngine { const value = published ?? preparing ?? failed; if (!value) throw new Error('No simulation generation exists'); return value.engine; }
++function interactive(): boolean { return published !== null && published.status === 'ready' && useSimStore.getState().engineStatus === 'ready'; }
++function typedBytes(view: ArrayBufferView): ArrayBuffer { return view.buffer.slice(view.byteOffset, view.byteOffset + view.byteLength) as ArrayBuffer; }
++function profilePayloads(engine: SimulationEngine): CompleteProfilePayloads { const { grid } = engine; return { elevation: typedBytes(grid.elevation), fuel: typedBytes(grid.fuel), moisture1h: typedBytes(grid.deadFuelMoisture1hPct), moisture10h: typedBytes(grid.deadFuelMoisture10hPct), moisture100h: typedBytes(grid.deadFuelMoisture100hPct), evt: typedBytes(grid.evt) }; }
++function weatherSample(field: EnvironmentField, bbox: BBox): EnvironmentState {
++  const value: EnvironmentState = { ...DEFAULT_ENV };
++  field.resolveTick(0);
++  field.sampleInto((bbox.north + bbox.south) / 2, (bbox.east + bbox.west) / 2, value);
++  return value;
+ }
+-
+-function factorViews(e: SimulationEngine, environmentMode: EnvironmentMode): FactorView[] {
+-  return e.registry.list().map((slot) => ({
+-    id: slot.factor.id,
+-    label: slot.factor.label,
+-    description: slot.factor.description,
+-    sourceName: slot.factor.source.name,
+-    sourceMode:
+-      slot.factor.id === 'wind' || slot.factor.id === 'moisture'
+-        ? environmentMode
+-        : slot.factor.id === 'slope' && e.readiness !== 'ready'
+-          ? e.readiness
+-          : slot.factor.source.mode,
+-    enabled: slot.enabled,
+-    weight: slot.weight,
+-  }));
++function manualWeather(env: EnvironmentState, mode: 'manual' | 'captured' = 'manual'): WeatherInput {
++  return { field: new ConstantEnvironmentField(env), identity: { id: mode === 'manual' ? 'manual-environment' : 'captured-environment', mode, validTimesMs: [] } };
+ }
+-
+-function gridInfoOf(e: SimulationEngine): GridInfo {
+-  const grid = e.grid;
+-  return { rows: grid.rows, cols: grid.cols, cellSizeM: grid.cellSizeM, seed: grid.seed, bbox: grid.bbox };
++function liveWeather(field: OpenMeteoEnvironmentField): WeatherInput {
++  return { field, identity: { id: 'open-meteo-forecast', mode: 'live', validTimesMs: [field.forecast.currentTimeMs, ...field.forecast.validTimesMs] } };
+ }
+-
+-function buildEngine(config: GridConfig, previous?: SimulationEngine, replayId?: string): SimulationEngine {
+-  const overrides: Record<string, { enabled: boolean; weight: number }> = {};
+-  if (previous) {
+-    for (const slot of previous.registry.list()) {
+-      overrides[slot.factor.id] = { enabled: slot.enabled, weight: slot.weight };
+-    }
+-  }
+-  const token = ++engineToken;
+-  fuelStatus = INITIAL_FUEL;
+-  elevationStatus = INITIAL_ELEVATION;
+-  moistureStatus = { ...INITIAL_MOISTURE, replay: Boolean(replayId), snapshotId: replayId ?? null };
+-  spottingStatus = INITIAL_SPOTTING;
+-  const onFuelStatus = (status: FuelDataStatus) => {
+-    if (token !== engineToken) return;
+-    fuelStatus = status;
+-    if (!storeCreated) return;
+-    useSimStore.setState({ fuelData: status });
+-  };
+-  const onElevationStatus = (status: ElevationDataStatus) => {
+-    if (token !== engineToken) return;
+-    elevationStatus = status;
+-    if (!storeCreated) return;
+-    useSimStore.setState({ elevationData: status });
+-  };
+-  const onMoistureStatus = (status: MoistureDataStatus) => {
+-    if (token !== engineToken) return;
+-    moistureStatus = status;
+-    if (!storeCreated) return;
+-    useSimStore.setState({ moistureData: status });
+-  };
+-  const onSpottingStatus = (status: EvtDataStatus) => {
+-    if (token !== engineToken) return;
+-    spottingStatus = status;
+-    if (!storeCreated) return;
+-    useSimStore.setState({ spottingData: status });
++function makeSpec(grid: GridConfig, base?: Generation, patch?: Partial<Pick<GenerationSpec, 'env' | 'weather' | 'tuning' | 'factorOverrides' | 'spottingEnabled'>>): GenerationSpec {
++  const engine = base?.engine;
++  const env = { ...(patch?.env ?? base?.spec.env ?? engine?.env ?? DEFAULT_ENV) };
++  return { grid, env, weather: patch?.weather ?? base?.spec.weather ?? manualWeather(env), tuning: { spreadScale: patch?.tuning?.spreadScale ?? base?.spec.tuning.spreadScale ?? engine?.tuning.spreadScale ?? 1, maxSpreadProb: patch?.tuning?.maxSpreadProb ?? base?.spec.tuning.maxSpreadProb ?? engine?.tuning.maxSpreadProb ?? 1 }, factorOverrides: patch?.factorOverrides ?? (engine ? factorOverrides(engine) : {}), spottingEnabled: patch?.spottingEnabled ?? base?.spec.spottingEnabled ?? engine?.spottingEnabled ?? false, profile: 'live', profileId: null };
++}
++function updatePending(generation: Generation): void {
++  if (!storeCreated || preparing !== generation) return;
++  useSimStore.setState({ fuelData: generation.fuel, elevationData: generation.elevation, moistureData: generation.moisture, spottingData: generation.spotting, engineDetail: generation.spec.profile === 'offline-fallback' ? 'Validating explicit offline fallback profile…' : 'Preparing complete live replacement inputs…' });
++}
++function buildGeneration(spec: GenerationSpec, retainedGenerationId: number | null = null): Generation {
++  const publication: GenerationPublication = { state: 'private' };
++  const generation: Generation = {
++    id: ++nextGenerationId,
++    retainedGenerationId,
++    publication,
++    engine: null as unknown as SimulationEngine,
++    spec,
++    fuel: spec.profile === 'offline-fallback' ? { mode: 'loading' as const, detail: 'Validating captured fuel artifact…' } : INITIAL_FUEL,
++    elevation: spec.profile === 'offline-fallback' ? { mode: 'loading' as const, detail: 'Validating captured elevation artifact…' } : INITIAL_ELEVATION,
++    moisture: { ...INITIAL_MOISTURE, replay: spec.profile === 'offline-fallback', snapshotId: spec.profileId },
++    spotting: spec.profile === 'offline-fallback' ? { ...INITIAL_SPOTTING, detail: 'Validating captured EVT artifact…' } : INITIAL_SPOTTING,
++    status: 'loading' as EngineStatus,
++    manifest: null,
++    profileInputs: null,
+   };
+-  previous?.dispose();
+-  return new SimulationEngine({
+-    grid: config,
+-    factors: [],
+-    providers: {
+-      elevation: usgs3depElevation(onElevationStatus),
+-      fuel: landfireFuel(onFuelStatus),
+-      deadFuelMoisture: liveDeadFuelMoisture({ replayId, livePolicy: moistureLivePolicy, storage: moistureStorage, onStatus: onMoistureStatus }),
+-      spottingEligibility: landfireEvt(onSpottingStatus),
+-    },
+-    environmentField: new ConstantEnvironmentField(previous ? { ...previous.env } : DEFAULT_ENV),
+-    tuning: previous
+-      ? { spreadScale: previous.tuning.spreadScale, maxSpreadProb: previous.tuning.maxSpreadProb }
+-      : undefined,
+-    factorOverrides: previous ? overrides : undefined,
+-    spottingEnabled: previous?.spottingEnabled ?? false,
+-  });
++  const id = generation.id;
++  const onFuel = (status: FuelDataStatus) => { if (generation.id !== id) return; generation.fuel = status; updatePending(generation); };
++  const onElevation = (status: ElevationDataStatus) => { if (generation.id !== id) return; generation.elevation = status; updatePending(generation); };
++  const onMoisture = (status: MoistureDataStatus) => { if (generation.id !== id) return; generation.moisture = status; updatePending(generation); };
++  const onSpotting = (status: EvtDataStatus) => { if (generation.id !== id) return; generation.spotting = status; updatePending(generation); };
++  const providers = spec.profile === 'offline-fallback'
++    ? profileProviders(
++      () => profileStorage.load(spec.profileId!),
++      expectedProfileConfiguration(spec),
++      (detail) => { generation.moisture = { ...generation.moisture, detail }; updatePending(generation); },
++      (manifest) => { generation.profileInputs = manifest.inputs; },
++    )
++    : { elevation: usgs3depElevation(onElevation), fuel: landfireFuel(onFuel), deadFuelMoisture: liveDeadFuelMoisture({ livePolicy: moistureLivePolicy, storage: moistureStorage, onStatus: onMoisture }), spottingEligibility: landfireEvt(onSpotting) };
++  generation.engine = new SimulationEngine({ grid: spec.grid, factors: [], providers, environmentField: spec.weather.field, tuning: spec.tuning, factorOverrides: spec.factorOverrides, spottingEnabled: spec.spottingEnabled, publicationLifecycle: publication });
++  return generation;
+ }
+ 
+-let engine = buildEngine(DEFAULT_CONFIG);
+-
+-export function getEngine(): SimulationEngine {
+-  return engine;
++async function manifestFor(generation: Generation): Promise<RunManifest> {
++  const payloads = profilePayloads(generation.engine);
++  const pairs = await Promise.all(ARTIFACT_NAMES.map(async (name) => {
++    const bytes = payloads[name];
++    const digest = await crypto.subtle.digest('SHA-256', bytes);
++    return [name, { sha256: Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join(''), byteLength: bytes.byteLength }] as const;
++  }));
++  const artifacts = Object.fromEntries(pairs) as Record<ArtifactName, { sha256: string; byteLength: number }>;
++  let inputs: RunManifest['inputs'];
++  if (generation.spec.profile === 'offline-fallback') {
++    const captured = generation.profileInputs;
++    if (!captured) throw new Error('Verified captured profile inputs are unavailable.');
++    const replayIdentity = (identity: CompleteProfileManifest['inputs'][keyof CompleteProfileManifest['inputs']]): ManifestInputIdentity => ({
++      id: identity.id,
++      mode: 'captured',
++      validTimesMs: [...identity.validTimesMs],
++    });
++    inputs = {
++      fuel: replayIdentity(captured.fuel),
++      elevation: replayIdentity(captured.elevation),
++      moisture: replayIdentity(captured.moisture),
++      evt: replayIdentity(captured.evt),
++      weather: replayIdentity(captured.weather),
++    };
++  } else {
++    const moistureTimes = [generation.moisture.requestedTimeMs, generation.moisture.gridMetValidDayMs].filter((time): time is number => time != null);
++    inputs = {
++      fuel: { id: 'landfire-lf2024-fbfm40', mode: 'live', validTimesMs: [] },
++      elevation: { id: 'usgs-3dep-bare-earth', mode: 'live', validTimesMs: [] },
++      moisture: { id: 'gridmet-nbm-nelson', mode: 'live', validTimesMs: moistureTimes },
++      evt: { id: 'landfire-lf2024-evt', mode: 'live', validTimesMs: [] },
++      weather: { ...generation.spec.weather.identity, validTimesMs: [...generation.spec.weather.identity.validTimesMs] },
++    };
++  }
++  return {
++    generationId: generation.id,
++    createdMs: Date.now(),
++    inputProfile: generation.spec.profile,
++    selectedProfileId: generation.spec.profileId,
++    configuration: configuration(generation.spec, generation.engine),
++    artifacts,
++    inputs,
++  };
+ }
+-
+-function wireReady(target: SimulationEngine, token: number): void {
+-  target.ready.then(
+-    () => {
+-      if (token !== engineToken || target !== engine) return;
+-      const elevationScale = buildElevationColorScale(target.grid.elevation);
+-      useSimStore.setState({
+-        engineStatus: 'ready',
+-        engineDetail: 'All configured providers settled · simulation ready',
+-        elevationData: elevationStatus,
+-        fuelData: fuelStatus,
+-        elevationScale,
+-        moistureData: moistureStatus,
+-        factors: factorViews(target, useSimStore.getState().environmentMode),
+-        spottingData: spottingStatus,
+-      });
+-      void moistureStorage.list().then((moistureSnapshots) => {
+-        if (token === engineToken && target === engine) useSimStore.setState({ moistureSnapshots });
+-      }).catch(() => undefined);
+-      simEvents.emit('invalidate');
++function publishState(generation: Generation): Partial<SimStore> { const engine = generation.engine; const env = { ...engine.env }; const environmentMode = generation.spec.weather.identity.mode === 'live' ? 'live' : 'manual'; return { running: false, stats: engine.stats(), gridInfo: gridInfoOf(engine), env, risk: computeRisk(env), factors: factorViews(engine, environmentMode), environmentMode, weatherStatus: environmentMode === 'live' ? 'live' : 'idle', weatherError: null, weatherSampleLabel: 'GRID CENTER', spreadScale: engine.tuning.spreadScale, fuelData: generation.fuel, elevationData: generation.elevation, moistureData: generation.moisture, spottingData: generation.spotting, engineStatus: 'ready', engineDetail: generation.spec.profile === 'offline-fallback' ? 'Captured complete profile replay ready; source times and age are preserved below' : 'Complete live manifest published; simulation ready', inputProfile: generation.spec.profile, runManifest: generation.manifest, elevationScale: buildElevationColorScale(engine.grid.elevation), minutesPerTick: engine.tuning.minutesPerTick, spottingEnabled: engine.spottingEnabled, spottingAlbiniApproximationDisclosure: engine.spottingAlbiniApproximationDisclosure, emberEvents: engine.emberEvents.entries() }; }
++function watch(generation: Generation): void {
++  const completion = Promise.all([generation.engine.ready, generation.engine.spottingReady]).then(
++    async () => {
++      if (preparing !== generation) return;
++      if (generation.spec.profile === 'offline-fallback') {
++        generation.fuel = { mode: 'replay', detail: 'Captured verified fuel artifact' };
++        generation.elevation = { mode: 'ready', detail: 'Captured verified elevation artifact' };
++        generation.moisture = { ...generation.moisture, mode: 'ready', replay: true, detail: 'Captured verified dead-fuel moisture artifacts' };
++        generation.spotting = { ...generation.spotting, mode: 'ready', detail: 'Captured verified EVT eligibility artifact' };
++      }
++      const manifest = await manifestFor(generation);
++      if (preparing !== generation) return;
++      generation.manifest = manifest;
++      generation.status = 'ready';
++      generation.publication.state = 'published';
++      const prior = published;
++      published = generation;
++      preparing = null;
++      failed = null;
++      prior?.engine.dispose();
++      tickOff?.();
++      tickOff = generation.engine.onTick(onTick);
++      useSimStore.setState(publishState(generation)); simEvents.emit('grid'); simEvents.emit('invalidate');
+     },
+-    (error) => {
+-      if (token !== engineToken || target !== engine) return;
+-      stopTimer();
+-      useSimStore.setState({
+-        running: false,
+-        engineStatus: 'error',
+-        engineDetail: error instanceof Error ? error.message : String(error),
+-        elevationData: elevationStatus,
+-        fuelData: fuelStatus,
+-        moistureData: moistureStatus.mode === 'loading'
+-          ? { mode: 'error', detail: error instanceof Error ? error.message : String(error), replay: Boolean(moistureStatus.replay), snapshotId: moistureStatus.snapshotId }
+-          : moistureStatus,
+-        elevationScale: null,
+-        spottingData: spottingStatus,
+-      });
++    (error: unknown) => {
++      if (preparing !== generation) return;
++      generation.status = 'error'; preparing = null; failed = generation; generation.engine.dispose(); stopTimer();
++      useSimStore.setState({ running: false, engineStatus: 'error', engineDetail: error instanceof Error ? error.message : String(error), inputProfile: generation.spec.profile, elevationScale: published ? buildElevationColorScale(published.engine.grid.elevation) : null });
+       simEvents.emit('invalidate');
+     },
+   );
++  generationCompletion = completion.then(() => undefined, () => undefined);
+ }
++function onTick(stats: TickStats): void { if (!interactive() || !published) return; const engine = published.engine; const env = { ...engine.env }; useSimStore.setState({ stats, env, risk: computeRisk(env), weatherSampleLabel: engine.representativeSample === 'active-front' ? 'ACTIVE-FRONT MAX' : 'GRID CENTER', emberEvents: engine.emberEvents.entries() }); simEvents.emit('paint'); if (useSimStore.getState().running && stats.burningCount === 0 && stats.tick > 0) useSimStore.getState().pause(); }
++
++const initial = buildGeneration(makeSpec(DEFAULT_CONFIG));
++preparing = initial;
++
++export function getEngine(): SimulationEngine { return activeEngine(); }
++export function waitForGeneration(): Promise<void> { return generationCompletion; }
+ 
+ export const useSimStore = create<SimStore>()((set, get) => {
+-  const startTimer = () => {
++  const begin = (spec: GenerationSpec) => {
+     stopTimer();
+-    const target = engine;
+-    timer = window.setInterval(() => {
+-      if (target !== engine || get().engineStatus !== 'ready') {
+-        stopTimer();
+-        if (get().running) set({ running: false });
+-        return;
+-      }
+-      target.step();
+-    }, Math.max(25, 1000 / get().speedTps));
++    if (preparing) preparing.engine.dispose();
++    failed = null;
++    const retained = published;
++    if (retained?.engine.publicationStatus === 'published') {
++      retained.status = 'superseded';
++      retained.publication.state = 'superseded';
++    }
++    const generation = buildGeneration(spec, retained?.id ?? null);
++    preparing = generation;
++    set({ running: false, engineStatus: retained ? 'superseded' : 'loading', engineDetail: statusDetail(retained ? 'superseded' : 'loading'), inputProfile: spec.profile, fuelData: generation.fuel, elevationData: generation.elevation, moistureData: generation.moisture, spottingData: generation.spotting, elevationScale: retained ? buildElevationColorScale(retained.engine.grid.elevation) : null });
++    watch(generation);
+   };
+-  const rebuild = (config: GridConfig, replayId?: string) => {
+-    get().pause();
+-    weatherToken++;
+-    const previous = engine;
+-    engine = buildEngine(config, previous, replayId);
+-    const token = engineToken;
+-    wireTick();
+-    const env = { ...engine.env };
+-    set({
+-      stats: engine.stats(),
+-      gridInfo: gridInfoOf(engine),
+-      factors: factorViews(engine, 'manual'),
+-      env,
+-      risk: computeRisk(env),
+-      environmentMode: 'manual',
+-      weatherStatus: 'idle',
+-      weatherError: null,
+-      weatherSampleLabel: 'GRID CENTER',
+-      spreadScale: engine.tuning.spreadScale,
+-      fuelData: fuelStatus,
+-      elevationData: elevationStatus,
+-      moistureData: moistureStatus,
+-      engineStatus: 'loading',
+-      engineDetail: 'Waiting for elevation, fuel, moisture, and factor preparation…',
+-      elevationScale: null,
+-      minutesPerTick: engine.tuning.minutesPerTick,
+-      spottingEnabled: engine.spottingEnabled,
+-      spottingData: spottingStatus,
+-      spottingAlbiniApproximationDisclosure: engine.spottingAlbiniApproximationDisclosure,
+-      emberEvents: engine.emberEvents.entries(),
+-    });
+-    // Replay preserves target geometry, so defer its sole full repaint until
+-    // retained moisture has been reconstructed. Emitting grid here would upload
+-    // an intermediate empty raster and wireReady would upload it again.
+-    if (!replayId) simEvents.emit('grid');
+-    wireReady(engine, token);
++  const rebuild = (grid: GridConfig, patch?: Partial<Pick<GenerationSpec, 'env' | 'weather' | 'tuning' | 'factorOverrides' | 'spottingEnabled'>>) => begin(makeSpec(grid, published ?? failed ?? preparing ?? undefined, patch));
++  const restorePublished = (replacement: Generation) => {
++    if (!published || replacement.retainedGenerationId !== published.id || published.engine.publicationStatus !== 'superseded') return;
++    published.publication.state = 'published';
++    published.status = 'ready';
++    failed = null;
++    set(publishState(published));
++    simEvents.emit('invalidate');
+   };
+-
+   return {
+-    running: false,
+-    speedTps: 10,
+-    stats: engine.stats(),
+-    env: { ...engine.env },
+-    risk: computeRisk(engine.env),
+-    environmentMode: 'manual',
+-    weatherStatus: 'idle',
+-    weatherError: null,
+-    weatherSampleLabel: 'GRID CENTER',
+-    factors: factorViews(engine, 'manual'),
+-    gridInfo: gridInfoOf(engine),
+-    spreadScale: engine.tuning.spreadScale,
+-    fuelData: fuelStatus,
+-    elevationData: elevationStatus,
+-    engineStatus: 'loading',
+-    engineDetail: 'Waiting for elevation, fuel, moisture, and factor preparation…',
+-    elevationScale: null,
+-    minutesPerTick: engine.tuning.minutesPerTick,
+-    displayMode: 'fuel',
+-    moistureClass: '1h',
+-    moistureData: moistureStatus,
+-    moistureLivePolicy,
+-    moistureSnapshots: [],
+-    viewBbox: engine.grid.bbox,
+-    spottingEnabled: engine.spottingEnabled,
+-    spottingData: spottingStatus,
+-    spottingTransportDisclosure: engine.spottingDisclosure,
+-    spottingAlbiniApproximationDisclosure: engine.spottingAlbiniApproximationDisclosure,
+-    emberEvents: engine.emberEvents.entries(),
+-
+-    play() {
+-      if (get().engineStatus !== 'ready' || get().running) return;
+-      set({ running: true });
+-      startTimer();
+-    },
+-    pause() {
+-      stopTimer();
+-      if (get().running) set({ running: false });
+-    },
+-    toggleRun() {
+-      if (get().engineStatus !== 'ready') return;
+-      get().running ? get().pause() : get().play();
+-    },
+-    stepOnce() {
+-      if (get().engineStatus !== 'ready') return;
+-      engine.step();
+-    },
+-    resetFires() {
+-      get().pause();
+-      engine.resetFires();
+-      simEvents.emit('invalidate');
+-    },
+-    setSpeed(tps) {
+-      set({ speedTps: tps });
+-      if (get().running && get().engineStatus === 'ready') startTimer();
+-    },
++    running: false, speedTps: 10, stats: initial.engine.stats(), env: { ...initial.engine.env }, risk: computeRisk(initial.engine.env), environmentMode: 'manual', weatherStatus: 'idle', weatherError: null, weatherSampleLabel: 'GRID CENTER', factors: factorViews(initial.engine, 'manual'), gridInfo: gridInfoOf(initial.engine), spreadScale: initial.engine.tuning.spreadScale, fuelData: initial.fuel, elevationData: initial.elevation, engineStatus: 'loading', engineDetail: statusDetail('loading'), inputProfile: 'live', runManifest: null, elevationScale: null, minutesPerTick: initial.engine.tuning.minutesPerTick, displayMode: 'fuel', moistureClass: '1h', moistureData: initial.moisture, moistureLivePolicy, moistureSnapshots: [], completeProfiles: [], captureStatus: 'idle', captureDetail: '', viewBbox: initial.engine.grid.bbox, spottingEnabled: initial.engine.spottingEnabled, spottingData: initial.spotting, spottingTransportDisclosure: initial.engine.spottingDisclosure, spottingAlbiniApproximationDisclosure: initial.engine.spottingAlbiniApproximationDisclosure, emberEvents: initial.engine.emberEvents.entries(),
++    play() { if (!interactive() || get().running || !published) return; const target = published.engine; set({ running: true }); stopTimer(); timer = window.setInterval(() => { if (!interactive() || !published || published.engine !== target) { stopTimer(); if (get().running) set({ running: false }); return; } target.step(); }, Math.max(25, 1000 / get().speedTps)); },
++    pause() { stopTimer(); if (get().running) set({ running: false }); },
++    toggleRun() { if (!interactive()) return; get().running ? get().pause() : get().play(); },
++    stepOnce() { if (interactive() && published) published.engine.step(); },
++    resetFires() { if (!interactive() || !published) return; get().pause(); published.engine.resetFires(); simEvents.emit('invalidate'); },
++    setSpeed(tps) { set({ speedTps: tps }); if (get().running) get().play(); },
+     setEnvField(patch) {
+       weatherToken++;
+-      const next = { ...get().env, ...patch };
+-      engine.setEnvironmentField(new ConstantEnvironmentField(next));
+-      set({
+-        env: { ...engine.env },
+-        risk: computeRisk(engine.env),
+-        environmentMode: 'manual',
+-        weatherStatus: 'idle',
+-        weatherError: null,
+-        weatherSampleLabel: engine.representativeSample === 'active-front' ? 'ACTIVE-FRONT MAX' : 'GRID CENTER',
+-        factors: factorViews(engine, 'manual'),
+-      });
++      if (!interactive() || !published) return;
++      const base = published;
++      const env = { ...base.spec.env, ...patch };
++      rebuild({ ...base.spec.grid, bbox: { ...base.spec.grid.bbox } }, { env, weather: manualWeather(env) });
+     },
+     async fetchLiveWeather() {
++      if (!interactive() || !published) return;
+       const requestToken = ++weatherToken;
+-      const targetEngine = engine;
++      const target = published;
+       set({ weatherStatus: 'loading', weatherError: null });
+       try {
+-        const field = await fetchOpenMeteoField(targetEngine.grid.bbox);
+-        if (requestToken !== weatherToken || targetEngine !== engine) return;
+-        targetEngine.setEnvironmentField(field);
+-        const env = { ...targetEngine.env };
+-        set({
+-          env,
+-          risk: computeRisk(env),
+-          environmentMode: 'live',
+-          weatherStatus: 'live',
+-          weatherError: null,
+-          weatherSampleLabel: targetEngine.representativeSample === 'active-front' ? 'ACTIVE-FRONT MAX' : 'GRID CENTER',
+-          factors: factorViews(targetEngine, 'live'),
+-        });
++        const field = await fetchOpenMeteoField(target.engine.grid.bbox);
++        if (requestToken !== weatherToken || !interactive() || published?.engine !== target.engine) return;
++        const weather = liveWeather(field);
++        const env = weatherSample(field, target.engine.grid.bbox);
++        rebuild({ ...target.spec.grid, bbox: { ...target.spec.grid.bbox } }, { env, weather });
+       } catch (error) {
+-        if (requestToken !== weatherToken || targetEngine !== engine) return;
++        if (requestToken !== weatherToken || published?.engine !== target.engine) return;
+         set({ weatherStatus: 'error', weatherError: error instanceof Error ? error.message : 'Open-Meteo request failed' });
+       }
+     },
+-    setFactorEnabled(id, enabled) {
+-      engine.registry.setEnabled(id, enabled);
+-      set({ factors: factorViews(engine, get().environmentMode) });
+-    },
+-    setFactorWeight(id, weight) {
+-      engine.registry.setWeight(id, weight);
+-      set({ factors: factorViews(engine, get().environmentMode) });
+-    },
+-    setSpreadScale(scale) {
+-      engine.tuning.spreadScale = scale;
+-      set({ spreadScale: scale });
+-    },
+-    setDisplayMode(mode) {
+-      if ((mode === 'elevation' || mode === 'moisture') && get().engineStatus !== 'ready' && get().displayMode !== mode) return;
+-      if (mode === get().displayMode) return;
+-      set({ displayMode: mode });
+-      simEvents.emit('invalidate');
+-    },
+-    setMoistureClass(moistureClass) {
+-      if (moistureClass === get().moistureClass) return;
+-      set({ moistureClass });
+-      simEvents.emit('invalidate');
+-    },
+-    setMoistureLivePolicy(policy) {
+-      if (policy === moistureLivePolicy) return;
+-      moistureLivePolicy = policy;
+-      set({ moistureLivePolicy: policy });
+-      rebuild(gridConfigFromBBox(engine.grid.bbox, engine.grid.seed, engine.grid.cols));
+-    },
+-    setSpottingEnabled(enabled) {
+-      engine.setSpottingEnabled(enabled);
+-      set({ spottingEnabled: enabled });
+-    },
+-    async refreshMoistureSnapshots() {
++    setFactorEnabled(id, enabled) { if (!interactive() || !published) return; const overrides = factorOverrides(published.engine); if (!overrides[id]) return; overrides[id] = { ...overrides[id], enabled }; rebuild({ ...published.spec.grid, bbox: { ...published.spec.grid.bbox } }, { factorOverrides: overrides }); },
++    setFactorWeight(id, weight) { if (!interactive() || !published) return; const overrides = factorOverrides(published.engine); if (!overrides[id]) return; overrides[id] = { ...overrides[id], weight }; rebuild({ ...published.spec.grid, bbox: { ...published.spec.grid.bbox } }, { factorOverrides: overrides }); },
++    setSpreadScale(scale) { if (!interactive() || !published) return; rebuild({ ...published.spec.grid, bbox: { ...published.spec.grid.bbox } }, { tuning: { spreadScale: scale, maxSpreadProb: published.engine.tuning.maxSpreadProb } }); },
++    setDisplayMode(mode) { if ((mode === 'elevation' || mode === 'moisture') && !published && get().displayMode !== mode) return; if (mode === get().displayMode) return; set({ displayMode: mode }); simEvents.emit('invalidate'); },
++    setMoistureClass(moistureClass) { if (moistureClass !== get().moistureClass) { set({ moistureClass }); simEvents.emit('invalidate'); } },
++    setMoistureLivePolicy(policy) { if (policy === moistureLivePolicy) return; moistureLivePolicy = policy; set({ moistureLivePolicy: policy }); const base = published ?? failed ?? preparing; if (base) rebuild({ ...base.spec.grid, bbox: { ...base.spec.grid.bbox } }); },
++    setSpottingEnabled(enabled) { if (!interactive() || !published) return; rebuild({ ...published.spec.grid, bbox: { ...published.spec.grid.bbox } }, { spottingEnabled: enabled }); },
++    async refreshMoistureSnapshots() { try { set({ moistureSnapshots: await moistureStorage.list() }); } catch { set({ moistureSnapshots: [] }); } },
++    replayMoistureSnapshot() { /* A moisture-only replay is not a complete profile and cannot create a runnable generation. */ },
++    async deleteMoistureSnapshot(id) { await moistureStorage.delete(id); await get().refreshMoistureSnapshots(); },
++    async refreshCompleteProfiles() { try { set({ completeProfiles: await profileStorage.list() }); } catch { set({ completeProfiles: [] }); } },
++    async saveCompleteOfflineProfile() {
++      if (!interactive() || !published || published.spec.profile !== 'live') { set({ captureStatus: 'error', captureDetail: 'Only a ready live generation can be captured.' }); return; }
++      const generation = published;
++      if (generation.fuel.mode !== 'live' || generation.elevation.mode !== 'ready' || generation.moisture.mode !== 'ready' || generation.moisture.replay || generation.spotting.mode !== 'ready') { set({ captureStatus: 'error', captureDetail: 'Complete capture requires every mandatory live artifact to be ready.' }); return; }
++      set({ captureStatus: 'saving', captureDetail: 'Hashing and storing every complete input artifact…' });
+       try {
+-        set({ moistureSnapshots: await moistureStorage.list() });
+-      } catch {
+-        set({ moistureSnapshots: [] });
++        const payloads = profilePayloads(generation.engine);
++        const artifacts = {} as Record<ArtifactName, { sha256: string; byteLength: number }>;
++        for (const name of ARTIFACT_NAMES) artifacts[name] = { sha256: await crypto.subtle.digest('SHA-256', payloads[name]).then((digest) => Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')), byteLength: payloads[name].byteLength };
++        const capturedAtMs = Date.now();
++        const inputs = generation.manifest?.inputs;
++        if (!inputs) throw new Error('Published generation has no complete manifest.');
++        const profile: CompleteProfile = { manifest: { schemaVersion: 1, id: `cp1-${capturedAtMs}-${artifacts.elevation.sha256.slice(0, 16)}`, capturedAtMs, sourceProfile: 'live-capture', inputs: { elevation: { ...inputs.elevation, validTimesMs: [...inputs.elevation.validTimesMs] }, fuel: { ...inputs.fuel, validTimesMs: [...inputs.fuel.validTimesMs] }, moisture: { ...inputs.moisture, validTimesMs: [...inputs.moisture.validTimesMs] }, evt: { ...inputs.evt, validTimesMs: [...inputs.evt.validTimesMs] }, weather: { ...inputs.weather, validTimesMs: [...inputs.weather.validTimesMs] } }, configuration: configuration(generation.spec, generation.engine), artifacts }, ...payloads };
++        await profileStorage.save(profile);
++        if (published !== generation || !interactive()) return;
++        set({ completeProfiles: await profileStorage.list(), captureStatus: 'saved', captureDetail: `Saved complete live profile ${profile.manifest.id}; captured ${new Date(capturedAtMs).toISOString()}.` });
++      } catch (error) {
++        if (published === generation) set({ captureStatus: 'error', captureDetail: error instanceof Error ? error.message : String(error) });
+       }
+     },
+-    replayMoistureSnapshot(id) {
+-      rebuild(gridConfigFromBBox(engine.grid.bbox, engine.grid.seed, engine.grid.cols), id);
+-    },
+-    async deleteMoistureSnapshot(id) {
+-      await moistureStorage.delete(id);
+-      set({ moistureSnapshots: await moistureStorage.list() });
+-    },
+-    setViewBbox(bbox) {
+-      set({ viewBbox: bbox });
+-    },
+-    igniteAtLngLat(lng, lat) {
+-      if (get().engineStatus !== 'ready') return;
+-      const cell = engine.grid.lngLatToCell(lng, lat);
+-      if (cell) engine.ignite(cell.row, cell.col);
++    retryLive() { const base = failed ?? published; if (!base) return; rebuild({ ...base.spec.grid, bbox: { ...base.spec.grid.bbox } }, { env: base.spec.env, weather: manualWeather(base.spec.env) }); },
++    retryOfflineFallback(profileId) { const base = failed ?? published; if (!base) return; const spec = makeSpec({ ...base.spec.grid, bbox: { ...base.spec.grid.bbox } }, base); begin({ ...spec, weather: manualWeather(spec.env, 'captured'), profile: 'offline-fallback', profileId }); },
++    cancelReplacement() {
++      const replacement = preparing ?? failed;
++      if (!replacement || !published || replacement.retainedGenerationId !== published.id || published.engine.publicationStatus !== 'superseded') return;
++      if (preparing === replacement) {
++        replacement.engine.dispose();
++        preparing = null;
++      }
++      failed = null;
++      restorePublished(replacement);
+     },
++    setViewBbox(bbox) { set({ viewBbox: bbox }); },
++    igniteAtLngLat(lng, lat) { if (!interactive() || !published) return; const cell = published.engine.grid.lngLatToCell(lng, lat); if (cell) published.engine.ignite(cell.row, cell.col); },
+     rerollSeed() {
+-      const seed = (Math.random() * 0x7fffffff) | 0;
+-      rebuild(gridConfigFromBBox(engine.grid.bbox, seed, engine.grid.cols));
+-    },
+-    captureViewArea() {
+-      const bbox = get().viewBbox;
+-      if (bbox) rebuild(gridConfigFromBBox(bbox, engine.grid.seed));
+-    },
+-    retryElevation() {
+-      rebuild(gridConfigFromBBox(engine.grid.bbox, engine.grid.seed, engine.grid.cols));
++      const base = published ?? failed ?? preparing;
++      if (!base) return;
++      weatherToken++;
++      rebuild(gridConfigFromBBox(base.engine.grid.bbox, (Math.random() * 0x7fffffff) | 0, base.engine.grid.cols));
+     },
++    captureViewArea() { const base = published ?? failed ?? preparing; const bbox = get().viewBbox; if (base && bbox) rebuild(gridConfigFromBBox(bbox, base.engine.grid.seed)); },
++    retryElevation() { const base = failed ?? published ?? preparing; if (base) rebuild({ ...base.spec.grid, bbox: { ...base.spec.grid.bbox } }); },
+   };
+ });
+ 
+-function wireTick(): void {
+-  unsubTick?.();
+-  const target = engine;
+-  unsubTick = target.onTick((stats) => {
+-    if (target !== engine || target.readiness !== 'ready') return;
+-    const env = { ...target.env };
+-    useSimStore.setState({
+-      stats,
+-      env,
+-      risk: computeRisk(env),
+-      weatherSampleLabel: target.representativeSample === 'active-front' ? 'ACTIVE-FRONT MAX' : 'GRID CENTER',
+-      emberEvents: target.emberEvents.entries(),
+-    });
+-    simEvents.emit('paint');
+-    const state = useSimStore.getState();
+-    if (state.running && stats.burningCount === 0 && stats.tick > 0) state.pause();
+-  });
+-}
+-
+ storeCreated = true;
+-wireTick();
+-wireReady(engine, engineToken);
++watch(initial);
+diff --git a/src/ui/__tests__/SimulationPanel.test.ts b/src/ui/__tests__/SimulationPanel.test.ts
+index 0bf0714..8593efb 100644
+--- a/src/ui/__tests__/SimulationPanel.test.ts
++++ b/src/ui/__tests__/SimulationPanel.test.ts
+@@ -1,7 +1,7 @@
+ import { createElement, isValidElement, type ReactNode } from 'react';
+ import { renderToStaticMarkup } from 'react-dom/server';
+ import { describe, expect, it, vi } from 'vitest';
+-const actions = vi.hoisted(() => ({ refresh: vi.fn(), replay: vi.fn(), remove: vi.fn(), setPolicy: vi.fn() }));
++const actions = vi.hoisted(() => ({ refresh: vi.fn(), replay: vi.fn(), remove: vi.fn(), setPolicy: vi.fn(), retryLive: vi.fn(), retryOffline: vi.fn(), cancel: vi.fn() }));
+ const view = vi.hoisted(() => ({
+   state: {
+     gridInfo: { rows: 2, cols: 3, cellSizeM: 30, seed: 1 },
+@@ -71,4 +71,36 @@ describe('moisture-input replay, degraded-live, and spotting controls', () => {
+     expect(markup).toContain('FBFM40→ALBINI APPROXIMATION · NOT AN OPERATIONAL SPOTTING PREDICTION');
+     expect(markup).toContain('medium-conifer-slash');
+   });
++
++  it('renders structured profile identities and every captured valid time, with recovery actions', () => {
++    actions.retryLive.mockReset(); actions.retryOffline.mockReset(); actions.cancel.mockReset();
++    Object.assign(view.state as unknown as Record<string, unknown>, {
++      engineStatus: 'error',
++      engineDetail: 'EVT unavailable',
++      completeProfiles: [{
++        id: 'cp1-1700000000000-0123456789abcdef',
++        capturedAtMs: Date.UTC(2026, 6, 15),
++        inputs: {
++          elevation: { id: 'usgs-3dep-bare-earth', mode: 'live', validTimesMs: [] },
++          fuel: { id: 'landfire-lf2024-fbfm40', mode: 'live', validTimesMs: [] },
++          moisture: { id: 'gridmet-nbm-nelson', mode: 'live', validTimesMs: [Date.UTC(2026, 6, 14), Date.UTC(2026, 6, 15)] },
++          evt: { id: 'landfire-lf2024-evt', mode: 'live', validTimesMs: [] },
++          weather: { id: 'open-meteo-forecast', mode: 'live', validTimesMs: [Date.UTC(2026, 6, 15, 1)] },
++        },
++      }],
++      retryLive: actions.retryLive,
++      retryOfflineFallback: actions.retryOffline,
++      cancelReplacement: actions.cancel,
++    });
++    const markup = renderToStaticMarkup(createElement(SimulationPanel));
++    expect(markup).toContain('open-meteo-forecast (live)');
++    expect(markup).toContain('2026-07-14T00:00:00.000Z');
++    expect(markup).toContain('2026-07-15T00:00:00.000Z');
++    expect(markup).toContain('2026-07-15T01:00:00.000Z');
++    const tree = SimulationPanel();
++    visit(tree, (label, click) => { if (['RETRY LIVE', 'RETRY OFFLINE', 'CANCEL'].includes(label)) click?.(); });
++    expect(actions.retryLive).toHaveBeenCalledOnce();
++    expect(actions.retryOffline).toHaveBeenCalledWith('cp1-1700000000000-0123456789abcdef');
++    expect(actions.cancel).toHaveBeenCalledOnce();
++  });
+ });
+diff --git a/src/ui/panels/SimulationPanel.tsx b/src/ui/panels/SimulationPanel.tsx
+index c867f8d..70edb2b 100644
+--- a/src/ui/panels/SimulationPanel.tsx
++++ b/src/ui/panels/SimulationPanel.tsx
+@@ -11,6 +11,12 @@ export function SimulationPanel() {
+   const moistureData = useSimStore((s) => s.moistureData);
+   const moistureLivePolicy = useSimStore((s) => s.moistureLivePolicy);
+   const moistureSnapshots = useSimStore((s) => s.moistureSnapshots) ?? [];
++  const engineStatus = useSimStore((s) => s.engineStatus ?? 'loading');
++  const engineDetail = useSimStore((s) => s.engineDetail ?? 'Waiting for complete declared inputs…');
++  const inputProfile = useSimStore((s) => s.inputProfile ?? 'live');
++  const completeProfiles = useSimStore((s) => s.completeProfiles) ?? [];
++  const captureStatus = useSimStore((s) => s.captureStatus ?? 'idle');
++  const captureDetail = useSimStore((s) => s.captureDetail ?? '');
+   const spottingEnabled = useSimStore((s) => s.spottingEnabled ?? false);
+   const spottingData = useSimStore((s) => s.spottingData ?? UNAVAILABLE_SPOTTING);
+   const spottingTransportDisclosure = useSimStore((s) => s.spottingTransportDisclosure ?? 'RESEARCH-ONLY · SPHERICAL-PROXY');
+@@ -20,10 +26,16 @@ export function SimulationPanel() {
+   const setSpreadScale = useSimStore((s) => s.setSpreadScale);
+   const rerollSeed = useSimStore((s) => s.rerollSeed);
+   const captureViewArea = useSimStore((s) => s.captureViewArea);
+-  const refreshMoistureSnapshots = useSimStore((s) => s.refreshMoistureSnapshots);
+-  const replayMoistureSnapshot = useSimStore((s) => s.replayMoistureSnapshot);
+-  const deleteMoistureSnapshot = useSimStore((s) => s.deleteMoistureSnapshot);
++  const refreshMoistureSnapshots = useSimStore((s) => s.refreshMoistureSnapshots ?? (async () => undefined));
++  const replayMoistureSnapshot = useSimStore((s) => s.replayMoistureSnapshot ?? (() => undefined));
++  const deleteMoistureSnapshot = useSimStore((s) => s.deleteMoistureSnapshot ?? (async () => undefined));
+   const setMoistureLivePolicy = useSimStore((s) => s.setMoistureLivePolicy);
++  const refreshCompleteProfiles = useSimStore((s) => s.refreshCompleteProfiles ?? (async () => undefined));
++  const saveCompleteOfflineProfile = useSimStore((s) => s.saveCompleteOfflineProfile ?? (async () => undefined));
++  const retryLive = useSimStore((s) => s.retryLive ?? (() => undefined));
++  const retryOfflineFallback = useSimStore((s) => s.retryOfflineFallback ?? (() => undefined));
++  const cancelReplacement = useSimStore((s) => s.cancelReplacement ?? (() => undefined));
++  const canInteract = engineStatus === 'ready';
+ 
+   return (
+     <section className="panel">
+@@ -31,13 +43,25 @@ export function SimulationPanel() {
+         <h2 className="panel-title">SIMULATION</h2>
+         <span className="panel-sub">DETERMINISTIC CA</span>
+       </header>
+-
++      <div className="ctl-row" title={engineDetail}>
++        <span className="ctl-label">INPUT GENERATION</span>
++        <span className="ctl-value ctl-detail">{engineDetail}</span>
++        <span className={`badge badge-${engineStatus}`}>{engineStatus.toUpperCase()}</span>
++      </div>
++      {engineStatus === 'superseded' && <p className="panel-note">The prior run remains as non-interactive visual context while its replacement is prepared privately.</p>}
++      {engineStatus === 'error' && (
++        <div className="ctl-row">
++          <span className="ctl-label">RECOVERY</span>
++          <button type="button" className="mini-btn" onClick={retryLive}>RETRY LIVE</button>
++          <button type="button" className="mini-btn" onClick={cancelReplacement}>CANCEL</button>
++        </div>
++      )}
+       <div className="ctl-row">
+         <span className="ctl-label">AREA</span>
+         <span className="ctl-value">
+           {gridInfo.cols} × {gridInfo.rows} · {Math.round(gridInfo.cellSizeM)} M/CELL
+         </span>
+-        <button type="button" className="mini-btn" onClick={captureViewArea} title="Rebuild the grid over the current map view">
++        <button type="button" className="mini-btn" disabled={!canInteract} onClick={captureViewArea} title="Prepare a replacement grid over the current map view">
+           CAPTURE VIEW
+         </button>
+       </div>
+@@ -45,7 +69,7 @@ export function SimulationPanel() {
+       <div className="ctl-row">
+         <span className="ctl-label">SEED</span>
+         <span className="ctl-value">{gridInfo.seed}</span>
+-        <button type="button" className="mini-btn" onClick={rerollSeed} title="Rebuild inputs with a new simulation seed">
++        <button type="button" className="mini-btn" disabled={!canInteract} onClick={rerollSeed} title="Prepare complete inputs with a new simulation seed">
+           NEW SEED
+         </button>
+       </div>
+@@ -70,8 +94,8 @@ export function SimulationPanel() {
+       )}
+       <div className="ctl-row" role="radiogroup" aria-label="100-hour gridMET freshness policy">
+         <span className="ctl-label">100H LIVE POLICY</span>
+-        <button type="button" role="radio" aria-checked={moistureLivePolicy === 'verified'} className="mini-btn" disabled={moistureData?.replay} onClick={() => setMoistureLivePolicy('verified')}>VERIFIED ≤48H</button>
+-        <button type="button" role="radio" aria-checked={moistureLivePolicy === 'degraded'} className="mini-btn" disabled={moistureData?.replay} onClick={() => setMoistureLivePolicy('degraded')}>DEGRADED ≤72H</button>
++        <button type="button" role="radio" aria-checked={moistureLivePolicy === 'verified'} className="mini-btn" disabled={!canInteract || moistureData?.replay} onClick={() => setMoistureLivePolicy('verified')}>VERIFIED ≤48H</button>
++        <button type="button" role="radio" aria-checked={moistureLivePolicy === 'degraded'} className="mini-btn" disabled={!canInteract || moistureData?.replay} onClick={() => setMoistureLivePolicy('degraded')}>DEGRADED ≤72H</button>
+       </div>
+       {moistureLivePolicy === 'degraded' && !moistureData?.replay && (
+         <p className="panel-note">
+@@ -83,7 +107,7 @@ export function SimulationPanel() {
+         <span className="ctl-label">EMBER SPOTTING</span>
+         <span className="ctl-value ctl-detail">{spottingData.detail}</span>
+         <label className="switch" title="Enable research-only nonlocal ember proposals">
+-          <input type="checkbox" checked={spottingEnabled} disabled={spottingData.mode !== 'ready'} onChange={(event) => setSpottingEnabled(event.target.checked)} />
++          <input type="checkbox" checked={spottingEnabled} disabled={!canInteract || spottingData.mode !== 'ready'} onChange={(event) => setSpottingEnabled(event.target.checked)} />
+           <span>ON</span>
+         </label>
+         <span className={`badge badge-${spottingData.mode}`}>{spottingData.mode.toUpperCase()}</span>
+@@ -103,18 +127,38 @@ export function SimulationPanel() {
+           </span>
+         </div>
+       ))}
++      <div className="ctl-row">
++        <span className="ctl-label">COMPLETE OFFLINE PROFILE</span>
++        <button type="button" className="mini-btn" disabled={!canInteract || inputProfile !== 'live' || captureStatus === 'saving'} onClick={() => void saveCompleteOfflineProfile()}>SAVE COMPLETE PROFILE</button>
++        <button type="button" className="mini-btn" onClick={() => void refreshCompleteProfiles()}>REFRESH LOCAL</button>
++      </div>
++      {captureDetail && <p className="panel-note" data-status={captureStatus}>{captureDetail}</p>}
++      {completeProfiles.map((profile) => {
++        const ageHours = ((Date.now() - profile.capturedAtMs) / 3_600_000).toFixed(1);
++        const capturedInputs = Object.entries(profile.inputs).map(([name, input]) => `${name}: ${input.id} (${input.mode})`).join(' · ');
++        const validTimes = Object.values(profile.inputs).flatMap((input) => input.validTimesMs).sort((a, b) => a - b);
++        return (
++          <div className="ctl-row" key={profile.id}>
++            <span className="ctl-value ctl-detail">
++              REPLAY OF {new Date(profile.capturedAtMs).toISOString()} · {ageHours}H old · {capturedInputs} · VALID TIMES: {validTimes.length === 0 ? 'NONE' : validTimes.map((time) => new Date(time).toISOString()).join(', ')} · {profile.id}
++            </span>
++            {engineStatus === 'error' && <button type="button" className="mini-btn" onClick={() => retryOfflineFallback(profile.id)}>RETRY OFFLINE</button>}
++          </div>
++        );
++      })}
++      <p className="panel-note">Offline fallback replays only a deliberately saved complete live profile with matching area, grid, seed, configuration, and every verified artifact hash. It is not a claim about current conditions.</p>
+       <div className="ctl-row">
+         <span className="ctl-label">MOISTURE-INPUT REPLAY</span>
+         <button type="button" className="mini-btn" onClick={() => void refreshMoistureSnapshots?.()}>REFRESH LOCAL</button>
+       </div>
+       {moistureSnapshots.map((snapshot) => (
+         <div className="ctl-row" key={snapshot.id}>
+-          <span className="ctl-value ctl-detail">{new Date(snapshot.requestedTimeMs).toISOString()} · {snapshot.geometry.bbox.west.toFixed(2)},{snapshot.geometry.bbox.south.toFixed(2)}–{snapshot.geometry.bbox.east.toFixed(2)},{snapshot.geometry.bbox.north.toFixed(2)} · {snapshot.livePolicy.toUpperCase()} LIVE · {snapshot.id}</span>
+-          <button type="button" className="mini-btn" onClick={() => replayMoistureSnapshot?.(snapshot.id)}>REPLAY</button>
++          <span className="ctl-value ctl-detail">{new Date(snapshot.requestedTimeMs).toISOString()} · {snapshot.geometry.bbox.west.toFixed(2)},{snapshot.geometry.bbox.south.toFixed(2)}–{snapshot.geometry.bbox.east.toFixed(2)},{snapshot.geometry.bbox.north.toFixed(2)} · retained source bytes only · {snapshot.id}</span>
++          <button type="button" className="mini-btn" disabled={!canInteract} onClick={() => replayMoistureSnapshot(snapshot.id)}>REPLAY</button>
+           <button type="button" className="mini-btn" onClick={() => void deleteMoistureSnapshot?.(snapshot.id)}>DELETE</button>
+         </div>
+       ))}
+-      <p className="panel-note">Moisture-input replay restores retained source bytes only—not fuels, elevation, weather selection, ignition/fire state, RNG, or a complete simulation run. Local browser storage may be evicted.</p>
++      <p className="panel-note">A moisture cache is not a runnable simulation profile. It cannot substitute fuels, elevation, weather, EVT eligibility, configuration, or a complete manifest.</p>
+ 
+ 
+       <Slider
