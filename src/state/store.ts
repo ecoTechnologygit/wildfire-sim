@@ -8,10 +8,10 @@ import { usgs3depElevation, type ElevationDataStatus } from '../engine/data/usgs
 import { liveDeadFuelMoisture, type MoistureDataStatus } from '../engine/data/liveDeadFuelMoisture';
 import { IndexedDbMoistureSnapshotStore, type MoistureLivePolicy, type MoistureManifest } from '../engine/data/moistureStorage';
 import { IndexedDbCompleteProfileStore, type CompleteProfile, type CompleteProfileConfiguration, type CompleteProfileManifest, type CompleteProfilePayloads, profileProviders } from '../engine/data/completeProfile';
-import { fetchOpenMeteoField } from '../engine/data/openMeteo';
+import { fetchOpenMeteoField, OpenMeteoEnvironmentField } from '../engine/data/openMeteo';
 import type { SourceMode } from '../engine/data/providers';
 import { FBFM40_ALBINI_APPROXIMATION_DISCLOSURE, type EmberEvent } from '../engine/spotting';
-import { ConstantEnvironmentField, DEFAULT_ENV, type BBox, type EnvironmentState, type GridConfig, type TickStats } from '../engine/types';
+import { ConstantEnvironmentField, DEFAULT_ENV, type BBox, type EnvironmentField, type EnvironmentState, type GridConfig, type TickStats } from '../engine/types';
 import { buildElevationColorScale, type ElevationColorScale } from '../ui/elevationLayer';
 import type { MoistureClass } from '../ui/moistureLayer';
 import { simEvents } from './events';
@@ -24,14 +24,24 @@ export type WeatherStatus = 'idle' | 'loading' | 'live' | 'error';
 export type EngineStatus = 'loading' | 'ready' | 'error' | 'superseded';
 export type InputProfileMode = 'live' | 'offline-fallback';
 export type DisplayMode = 'base' | 'fuel' | 'elevation' | 'moisture';
+export interface ManifestInputIdentity {
+  readonly id: 'usgs-3dep-bare-earth' | 'landfire-lf2024-fbfm40' | 'gridmet-nbm-nelson' | 'landfire-lf2024-evt' | 'manual-environment' | 'open-meteo-forecast' | 'captured-environment';
+  readonly mode: 'live' | 'captured' | 'manual';
+  readonly validTimesMs: readonly number[];
+}
+export interface WeatherInput {
+  readonly field: EnvironmentField;
+  readonly identity: ManifestInputIdentity;
+}
 export interface RunManifest {
   readonly generationId: number;
   readonly createdMs: number;
   readonly inputProfile: InputProfileMode;
-  readonly profileId: string | null;
+  /** The persisted profile selected for replay, never a display status string. */
+  readonly selectedProfileId: string | null;
   readonly configuration: CompleteProfileConfiguration;
   readonly artifacts: Readonly<Record<'elevation' | 'fuel' | 'moisture1h' | 'moisture10h' | 'moisture100h' | 'evt', { readonly sha256: string; readonly byteLength: number }>>;
-  readonly provenance: Readonly<Record<'fuel' | 'elevation' | 'moisture' | 'evt', string>>;
+  readonly inputs: Readonly<Record<'fuel' | 'elevation' | 'moisture' | 'evt' | 'weather', ManifestInputIdentity>>;
 }
 
 export interface SimStore {
@@ -62,7 +72,7 @@ const INITIAL_SPOTTING: EvtDataStatus = { mode: 'loading', detail: 'Fetching man
 const ARTIFACT_NAMES = ['elevation', 'fuel', 'moisture1h', 'moisture10h', 'moisture100h', 'evt'] as const;
 
 type ArtifactName = typeof ARTIFACT_NAMES[number];
-interface GenerationSpec { readonly grid: GridConfig; readonly env: EnvironmentState; readonly tuning: { spreadScale: number; maxSpreadProb: number }; readonly factorOverrides: Record<string, { enabled: boolean; weight: number }>; readonly spottingEnabled: boolean; readonly profile: InputProfileMode; readonly profileId: string | null }
+interface GenerationSpec { readonly grid: GridConfig; readonly env: EnvironmentState; readonly weather: WeatherInput; readonly tuning: { spreadScale: number; maxSpreadProb: number }; readonly factorOverrides: Record<string, { enabled: boolean; weight: number }>; readonly spottingEnabled: boolean; readonly profile: InputProfileMode; readonly profileId: string | null }
 interface Generation { readonly id: number; engine: SimulationEngine; readonly spec: GenerationSpec; fuel: FuelDataStatus; elevation: ElevationDataStatus; moisture: MoistureDataStatus; spotting: EvtDataStatus; status: EngineStatus; manifest: RunManifest | null }
 
 let timer: number | null = null;
@@ -89,12 +99,23 @@ function activeEngine(): SimulationEngine { const value = published ?? preparing
 function interactive(): boolean { return published !== null && published.status === 'ready' && useSimStore.getState().engineStatus === 'ready'; }
 function typedBytes(view: ArrayBufferView): ArrayBuffer { return view.buffer.slice(view.byteOffset, view.byteOffset + view.byteLength) as ArrayBuffer; }
 function profilePayloads(engine: SimulationEngine): CompleteProfilePayloads { const { grid } = engine; return { elevation: typedBytes(grid.elevation), fuel: typedBytes(grid.fuel), moisture1h: typedBytes(grid.deadFuelMoisture1hPct), moisture10h: typedBytes(grid.deadFuelMoisture10hPct), moisture100h: typedBytes(grid.deadFuelMoisture100hPct), evt: typedBytes(grid.evt) }; }
-
-function makeSpec(grid: GridConfig, base?: Generation, patch?: Partial<Pick<GenerationSpec, 'env' | 'tuning' | 'factorOverrides' | 'spottingEnabled'>>): GenerationSpec {
-  const engine = base?.engine;
-  return { grid, env: { ...(patch?.env ?? base?.spec.env ?? engine?.env ?? DEFAULT_ENV) }, tuning: { spreadScale: patch?.tuning?.spreadScale ?? base?.spec.tuning.spreadScale ?? engine?.tuning.spreadScale ?? 1, maxSpreadProb: patch?.tuning?.maxSpreadProb ?? base?.spec.tuning.maxSpreadProb ?? engine?.tuning.maxSpreadProb ?? 1 }, factorOverrides: patch?.factorOverrides ?? (engine ? factorOverrides(engine) : {}), spottingEnabled: patch?.spottingEnabled ?? base?.spec.spottingEnabled ?? engine?.spottingEnabled ?? false, profile: 'live', profileId: null };
+function weatherSample(field: EnvironmentField, bbox: BBox): EnvironmentState {
+  const value: EnvironmentState = { ...DEFAULT_ENV };
+  field.resolveTick(0);
+  field.sampleInto((bbox.north + bbox.south) / 2, (bbox.east + bbox.west) / 2, value);
+  return value;
 }
-
+function manualWeather(env: EnvironmentState, mode: 'manual' | 'captured' = 'manual'): WeatherInput {
+  return { field: new ConstantEnvironmentField(env), identity: { id: mode === 'manual' ? 'manual-environment' : 'captured-environment', mode, validTimesMs: [] } };
+}
+function liveWeather(field: OpenMeteoEnvironmentField): WeatherInput {
+  return { field, identity: { id: 'open-meteo-forecast', mode: 'live', validTimesMs: [field.forecast.currentTimeMs, ...field.forecast.validTimesMs] } };
+}
+function makeSpec(grid: GridConfig, base?: Generation, patch?: Partial<Pick<GenerationSpec, 'env' | 'weather' | 'tuning' | 'factorOverrides' | 'spottingEnabled'>>): GenerationSpec {
+  const engine = base?.engine;
+  const env = { ...(patch?.env ?? base?.spec.env ?? engine?.env ?? DEFAULT_ENV) };
+  return { grid, env, weather: patch?.weather ?? base?.spec.weather ?? manualWeather(env), tuning: { spreadScale: patch?.tuning?.spreadScale ?? base?.spec.tuning.spreadScale ?? engine?.tuning.spreadScale ?? 1, maxSpreadProb: patch?.tuning?.maxSpreadProb ?? base?.spec.tuning.maxSpreadProb ?? engine?.tuning.maxSpreadProb ?? 1 }, factorOverrides: patch?.factorOverrides ?? (engine ? factorOverrides(engine) : {}), spottingEnabled: patch?.spottingEnabled ?? base?.spec.spottingEnabled ?? engine?.spottingEnabled ?? false, profile: 'live', profileId: null };
+}
 function updatePending(generation: Generation): void {
   if (!storeCreated || preparing !== generation) return;
   useSimStore.setState({ fuelData: generation.fuel, elevationData: generation.elevation, moistureData: generation.moisture, spottingData: generation.spotting, engineDetail: generation.spec.profile === 'offline-fallback' ? 'Validating explicit offline fallback profile…' : 'Preparing complete live replacement inputs…' });
@@ -119,7 +140,7 @@ function buildGeneration(spec: GenerationSpec): Generation {
   const providers = spec.profile === 'offline-fallback'
     ? profileProviders(() => profileStorage.load(spec.profileId!), expectedProfileConfiguration(spec), (detail) => { generation.moisture = { ...generation.moisture, detail }; updatePending(generation); })
     : { elevation: usgs3depElevation(onElevation), fuel: landfireFuel(onFuel), deadFuelMoisture: liveDeadFuelMoisture({ livePolicy: moistureLivePolicy, storage: moistureStorage, onStatus: onMoisture }), spottingEligibility: landfireEvt(onSpotting) };
-  generation.engine = new SimulationEngine({ grid: spec.grid, factors: [], providers, environmentField: new ConstantEnvironmentField(spec.env), tuning: spec.tuning, factorOverrides: spec.factorOverrides, spottingEnabled: spec.spottingEnabled });
+  generation.engine = new SimulationEngine({ grid: spec.grid, factors: [], providers, environmentField: spec.weather.field, tuning: spec.tuning, factorOverrides: spec.factorOverrides, spottingEnabled: spec.spottingEnabled });
   return generation;
 }
 
@@ -131,11 +152,28 @@ async function manifestFor(generation: Generation): Promise<RunManifest> {
     return [name, { sha256: Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join(''), byteLength: bytes.byteLength }] as const;
   }));
   const artifacts = Object.fromEntries(pairs) as Record<ArtifactName, { sha256: string; byteLength: number }>;
-  return { generationId: generation.id, createdMs: Date.now(), inputProfile: generation.spec.profile, profileId: generation.spec.profileId, configuration: configuration(generation.spec, generation.engine), artifacts, provenance: { fuel: generation.fuel.detail, elevation: generation.elevation.detail, moisture: generation.moisture.detail, evt: generation.spotting.detail } };
+  const mode = generation.spec.profile === 'offline-fallback' ? 'captured' as const : 'live' as const;
+  const moistureTimes = [generation.moisture.requestedTimeMs, generation.moisture.gridMetValidDayMs].filter((time): time is number => time != null);
+  const weather = { ...generation.spec.weather.identity, validTimesMs: [...generation.spec.weather.identity.validTimesMs] };
+  return {
+    generationId: generation.id,
+    createdMs: Date.now(),
+    inputProfile: generation.spec.profile,
+    selectedProfileId: generation.spec.profileId,
+    configuration: configuration(generation.spec, generation.engine),
+    artifacts,
+    inputs: {
+      fuel: { id: 'landfire-lf2024-fbfm40', mode, validTimesMs: [] },
+      elevation: { id: 'usgs-3dep-bare-earth', mode, validTimesMs: [] },
+      moisture: { id: 'gridmet-nbm-nelson', mode, validTimesMs: moistureTimes },
+      evt: { id: 'landfire-lf2024-evt', mode, validTimesMs: [] },
+      weather,
+    },
+  };
 }
-function publishState(generation: Generation): Partial<SimStore> { const engine = generation.engine; const env = { ...engine.env }; return { running: false, stats: engine.stats(), gridInfo: gridInfoOf(engine), env, risk: computeRisk(env), factors: factorViews(engine, 'manual'), environmentMode: 'manual', weatherStatus: 'idle', weatherError: null, weatherSampleLabel: 'GRID CENTER', spreadScale: engine.tuning.spreadScale, fuelData: generation.fuel, elevationData: generation.elevation, moistureData: generation.moisture, spottingData: generation.spotting, engineStatus: 'ready', engineDetail: generation.spec.profile === 'offline-fallback' ? 'Captured complete profile replay ready; source times and age are preserved below' : 'Complete live manifest published; simulation ready', inputProfile: generation.spec.profile, runManifest: generation.manifest, elevationScale: buildElevationColorScale(engine.grid.elevation), minutesPerTick: engine.tuning.minutesPerTick, spottingEnabled: engine.spottingEnabled, spottingAlbiniApproximationDisclosure: engine.spottingAlbiniApproximationDisclosure, emberEvents: engine.emberEvents.entries() }; }
+function publishState(generation: Generation): Partial<SimStore> { const engine = generation.engine; const env = { ...engine.env }; const environmentMode = generation.spec.weather.identity.mode === 'live' ? 'live' : 'manual'; return { running: false, stats: engine.stats(), gridInfo: gridInfoOf(engine), env, risk: computeRisk(env), factors: factorViews(engine, environmentMode), environmentMode, weatherStatus: environmentMode === 'live' ? 'live' : 'idle', weatherError: null, weatherSampleLabel: 'GRID CENTER', spreadScale: engine.tuning.spreadScale, fuelData: generation.fuel, elevationData: generation.elevation, moistureData: generation.moisture, spottingData: generation.spotting, engineStatus: 'ready', engineDetail: generation.spec.profile === 'offline-fallback' ? 'Captured complete profile replay ready; source times and age are preserved below' : 'Complete live manifest published; simulation ready', inputProfile: generation.spec.profile, runManifest: generation.manifest, elevationScale: buildElevationColorScale(engine.grid.elevation), minutesPerTick: engine.tuning.minutesPerTick, spottingEnabled: engine.spottingEnabled, spottingAlbiniApproximationDisclosure: engine.spottingAlbiniApproximationDisclosure, emberEvents: engine.emberEvents.entries() }; }
 function watch(generation: Generation): void {
-  const completion = generation.engine.ready.then(
+  const completion = Promise.all([generation.engine.ready, generation.engine.spottingReady]).then(
     async () => {
       if (preparing !== generation) return;
       if (generation.spec.profile === 'offline-fallback') {
@@ -170,7 +208,7 @@ export function waitForGeneration(): Promise<void> { return generationCompletion
 
 export const useSimStore = create<SimStore>()((set, get) => {
   const begin = (spec: GenerationSpec) => { stopTimer(); if (preparing) preparing.engine.dispose(); failed = null; if (published) published.status = 'superseded'; const generation = buildGeneration(spec); preparing = generation; set({ running: false, engineStatus: published ? 'superseded' : 'loading', engineDetail: statusDetail(published ? 'superseded' : 'loading'), inputProfile: spec.profile, fuelData: generation.fuel, elevationData: generation.elevation, moistureData: generation.moisture, spottingData: generation.spotting, elevationScale: published ? buildElevationColorScale(published.engine.grid.elevation) : null }); watch(generation); };
-  const rebuild = (grid: GridConfig, patch?: Partial<Pick<GenerationSpec, 'env' | 'tuning' | 'factorOverrides' | 'spottingEnabled'>>) => begin(makeSpec(grid, published ?? failed ?? preparing ?? undefined, patch));
+  const rebuild = (grid: GridConfig, patch?: Partial<Pick<GenerationSpec, 'env' | 'weather' | 'tuning' | 'factorOverrides' | 'spottingEnabled'>>) => begin(makeSpec(grid, published ?? failed ?? preparing ?? undefined, patch));
   const restorePublished = () => { if (!published) return; published.status = 'ready'; failed = null; set(publishState(published)); simEvents.emit('invalidate'); };
   return {
     running: false, speedTps: 10, stats: initial.engine.stats(), env: { ...initial.engine.env }, risk: computeRisk(initial.engine.env), environmentMode: 'manual', weatherStatus: 'idle', weatherError: null, weatherSampleLabel: 'GRID CENTER', factors: factorViews(initial.engine, 'manual'), gridInfo: gridInfoOf(initial.engine), spreadScale: initial.engine.tuning.spreadScale, fuelData: initial.fuel, elevationData: initial.elevation, engineStatus: 'loading', engineDetail: statusDetail('loading'), inputProfile: 'live', runManifest: null, elevationScale: null, minutesPerTick: initial.engine.tuning.minutesPerTick, displayMode: 'fuel', moistureClass: '1h', moistureData: initial.moisture, moistureLivePolicy, moistureSnapshots: [], completeProfiles: [], captureStatus: 'idle', captureDetail: '', viewBbox: initial.engine.grid.bbox, spottingEnabled: initial.engine.spottingEnabled, spottingData: initial.spotting, spottingTransportDisclosure: initial.engine.spottingDisclosure, spottingAlbiniApproximationDisclosure: initial.engine.spottingAlbiniApproximationDisclosure, emberEvents: initial.engine.emberEvents.entries(),
@@ -183,23 +221,23 @@ export const useSimStore = create<SimStore>()((set, get) => {
     setEnvField(patch) {
       weatherToken++;
       if (!interactive() || !published) return;
-      const next = { ...get().env, ...patch };
-      published.engine.setEnvironmentField(new ConstantEnvironmentField(next));
-      set({ env: { ...published.engine.env }, risk: computeRisk(published.engine.env), environmentMode: 'manual', weatherStatus: 'idle', weatherError: null, weatherSampleLabel: published.engine.representativeSample === 'active-front' ? 'ACTIVE-FRONT MAX' : 'GRID CENTER', factors: factorViews(published.engine, 'manual') });
+      const base = published;
+      const env = { ...base.spec.env, ...patch };
+      rebuild({ ...base.spec.grid, bbox: { ...base.spec.grid.bbox } }, { env, weather: manualWeather(env) });
     },
     async fetchLiveWeather() {
       if (!interactive() || !published) return;
       const requestToken = ++weatherToken;
-      const target = published.engine;
+      const target = published;
       set({ weatherStatus: 'loading', weatherError: null });
       try {
-        const field = await fetchOpenMeteoField(target.grid.bbox);
-        if (requestToken !== weatherToken || !interactive() || published?.engine !== target) return;
-        target.setEnvironmentField(field);
-        const env = { ...target.env };
-        set({ env, risk: computeRisk(env), environmentMode: 'live', weatherStatus: 'live', weatherError: null, weatherSampleLabel: target.representativeSample === 'active-front' ? 'ACTIVE-FRONT MAX' : 'GRID CENTER', factors: factorViews(target, 'live') });
+        const field = await fetchOpenMeteoField(target.engine.grid.bbox);
+        if (requestToken !== weatherToken || !interactive() || published?.engine !== target.engine) return;
+        const weather = liveWeather(field);
+        const env = weatherSample(field, target.engine.grid.bbox);
+        rebuild({ ...target.spec.grid, bbox: { ...target.spec.grid.bbox } }, { env, weather });
       } catch (error) {
-        if (requestToken !== weatherToken || published?.engine !== target) return;
+        if (requestToken !== weatherToken || published?.engine !== target.engine) return;
         set({ weatherStatus: 'error', weatherError: error instanceof Error ? error.message : 'Open-Meteo request failed' });
       }
     },
@@ -224,7 +262,9 @@ export const useSimStore = create<SimStore>()((set, get) => {
         const artifacts = {} as Record<ArtifactName, { sha256: string; byteLength: number }>;
         for (const name of ARTIFACT_NAMES) artifacts[name] = { sha256: await crypto.subtle.digest('SHA-256', payloads[name]).then((digest) => Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')), byteLength: payloads[name].byteLength };
         const capturedAtMs = Date.now();
-        const profile: CompleteProfile = { manifest: { schemaVersion: 1, id: `cp1-${capturedAtMs}-${artifacts.elevation.sha256.slice(0, 16)}`, capturedAtMs, sourceProfile: 'live-capture', sourceModes: { elevation: 'live', fuel: 'live', moisture: 'live', evt: 'live' }, sourceValidTimes: { moistureRequestedMs: generation.moisture.requestedTimeMs ?? null, moistureGridMetMs: generation.moisture.gridMetValidDayMs ?? null }, configuration: configuration(generation.spec, generation.engine), artifacts }, ...payloads };
+        const inputs = generation.manifest?.inputs;
+        if (!inputs) throw new Error('Published generation has no complete manifest.');
+        const profile: CompleteProfile = { manifest: { schemaVersion: 1, id: `cp1-${capturedAtMs}-${artifacts.elevation.sha256.slice(0, 16)}`, capturedAtMs, sourceProfile: 'live-capture', inputs: { elevation: { ...inputs.elevation, validTimesMs: [...inputs.elevation.validTimesMs] }, fuel: { ...inputs.fuel, validTimesMs: [...inputs.fuel.validTimesMs] }, moisture: { ...inputs.moisture, validTimesMs: [...inputs.moisture.validTimesMs] }, evt: { ...inputs.evt, validTimesMs: [...inputs.evt.validTimesMs] }, weather: { ...inputs.weather, validTimesMs: [...inputs.weather.validTimesMs] } }, configuration: configuration(generation.spec, generation.engine), artifacts }, ...payloads };
         await profileStorage.save(profile);
         if (published !== generation || !interactive()) return;
         set({ completeProfiles: await profileStorage.list(), captureStatus: 'saved', captureDetail: `Saved complete live profile ${profile.manifest.id}; captured ${new Date(capturedAtMs).toISOString()}.` });
@@ -232,8 +272,8 @@ export const useSimStore = create<SimStore>()((set, get) => {
         if (published === generation) set({ captureStatus: 'error', captureDetail: error instanceof Error ? error.message : String(error) });
       }
     },
-    retryLive() { const base = failed ?? published; if (!base) return; rebuild({ ...base.spec.grid, bbox: { ...base.spec.grid.bbox } }); },
-    retryOfflineFallback(profileId) { const base = failed ?? published; if (!base) return; const spec = makeSpec({ ...base.spec.grid, bbox: { ...base.spec.grid.bbox } }, base); begin({ ...spec, profile: 'offline-fallback', profileId }); },
+    retryLive() { const base = failed ?? published; if (!base) return; rebuild({ ...base.spec.grid, bbox: { ...base.spec.grid.bbox } }, { env: base.spec.env, weather: manualWeather(base.spec.env) }); },
+    retryOfflineFallback(profileId) { const base = failed ?? published; if (!base) return; const spec = makeSpec({ ...base.spec.grid, bbox: { ...base.spec.grid.bbox } }, base); begin({ ...spec, weather: manualWeather(spec.env, 'captured'), profile: 'offline-fallback', profileId }); },
     cancelReplacement() { if (preparing) { preparing.engine.dispose(); preparing = null; } restorePublished(); },
     setViewBbox(bbox) { set({ viewBbox: bbox }); },
     igniteAtLngLat(lng, lat) { if (!interactive() || !published) return; const cell = published.engine.grid.lngLatToCell(lng, lat); if (cell) published.engine.ignite(cell.row, cell.col); },
@@ -241,10 +281,6 @@ export const useSimStore = create<SimStore>()((set, get) => {
       const base = published ?? failed ?? preparing;
       if (!base) return;
       weatherToken++;
-      if (published === base) {
-        base.engine.setEnvironmentField(new ConstantEnvironmentField(base.spec.env));
-        set({ env: { ...base.engine.env }, risk: computeRisk(base.engine.env), environmentMode: 'manual', weatherStatus: 'idle', weatherError: null, weatherSampleLabel: 'GRID CENTER', factors: factorViews(base.engine, 'manual') });
-      }
       rebuild(gridConfigFromBBox(base.engine.grid.bbox, (Math.random() * 0x7fffffff) | 0, base.engine.grid.cols));
     },
     captureViewArea() { const base = published ?? failed ?? preparing; const bbox = get().viewBbox; if (base && bbox) rebuild(gridConfigFromBBox(bbox, base.engine.grid.seed)); },

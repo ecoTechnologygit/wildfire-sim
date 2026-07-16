@@ -135,10 +135,12 @@ export function SimulationPanel() {
       {captureDetail && <p className="panel-note" data-status={captureStatus}>{captureDetail}</p>}
       {completeProfiles.map((profile) => {
         const ageHours = ((Date.now() - profile.capturedAtMs) / 3_600_000).toFixed(1);
+        const capturedInputs = Object.entries(profile.inputs).map(([name, input]) => `${name}: ${input.id} (${input.mode})`).join(' · ');
+        const validTimes = Object.values(profile.inputs).flatMap((input) => input.validTimesMs).sort((a, b) => a - b);
         return (
           <div className="ctl-row" key={profile.id}>
             <span className="ctl-value ctl-detail">
-              REPLAY OF {new Date(profile.capturedAtMs).toISOString()} · {ageHours}H old · moisture valid {profile.sourceValidTimes.moistureRequestedMs == null ? 'unknown' : new Date(profile.sourceValidTimes.moistureRequestedMs).toISOString()} · {profile.id}
+              REPLAY OF {new Date(profile.capturedAtMs).toISOString()} · {ageHours}H old · {capturedInputs} · VALID TIMES: {validTimes.length === 0 ? 'NONE' : validTimes.map((time) => new Date(time).toISOString()).join(', ')} · {profile.id}
             </span>
             {engineStatus === 'error' && <button type="button" className="mini-btn" onClick={() => retryOfflineFallback(profile.id)}>RETRY OFFLINE</button>}
           </div>

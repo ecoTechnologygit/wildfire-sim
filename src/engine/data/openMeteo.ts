@@ -23,6 +23,10 @@ export interface WeatherLattice {
 export interface OpenMeteoForecastData {
   readonly lattice: WeatherLattice;
   readonly hours: number;
+  /** Provider-valid instants, retained with the field for manifest provenance. */
+  readonly validTimesMs: readonly number[];
+  /** Provider current-time instant, retained separately from the forecast timeline. */
+  readonly currentTimeMs: number;
   readonly windSpeedMps: Float32Array;
   readonly windFromDeg: Float32Array;
   readonly relHumidityPct: Float32Array;
@@ -183,6 +187,7 @@ export function parseOpenMeteoResponse(payload: unknown, lattice: WeatherLattice
   let hours = 0;
   let referenceTimes: string[] | null = null;
   let referenceCurrentTime: string | null = null;
+  let referenceCurrentTimeMs = 0;
   // Open-Meteo preserves request order but reports forecast-model grid coordinates.
   // Keep the requested lattice as interpolation geometry and use response order as slot mapping.
   let windSpeedMps!: Float32Array;
@@ -227,8 +232,10 @@ export function parseOpenMeteoResponse(payload: unknown, lattice: WeatherLattice
     if (currentTime.instant < firstHourlyInstant || currentTime.instant >= endHourlyInstant) {
       throw new Error(`Open-Meteo location ${location} has current.time outside the hourly timeline`);
     }
-    if (referenceCurrentTime === null) referenceCurrentTime = currentTime.text;
-    else if (currentTime.text !== referenceCurrentTime) {
+    if (referenceCurrentTime === null) {
+      referenceCurrentTime = currentTime.text;
+      referenceCurrentTimeMs = currentTime.instant;
+    } else if (currentTime.text !== referenceCurrentTime) {
       throw new Error(`Open-Meteo location ${location} has a mismatched current.time`);
     }
 
@@ -252,7 +259,7 @@ export function parseOpenMeteoResponse(payload: unknown, lattice: WeatherLattice
     }
   }
 
-  return { lattice, hours, windSpeedMps, windFromDeg, relHumidityPct, airTempC };
+  return { lattice, hours, validTimesMs: referenceTimes!.map((time) => Date.parse(`${time}Z`)), currentTimeMs: referenceCurrentTimeMs, windSpeedMps, windFromDeg, relHumidityPct, airTempC };
 }
 
 export function normalizeDegrees(degrees: number): number {

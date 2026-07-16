@@ -1,7 +1,7 @@
 import { createElement, isValidElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
-const actions = vi.hoisted(() => ({ refresh: vi.fn(), replay: vi.fn(), remove: vi.fn(), setPolicy: vi.fn() }));
+const actions = vi.hoisted(() => ({ refresh: vi.fn(), replay: vi.fn(), remove: vi.fn(), setPolicy: vi.fn(), retryLive: vi.fn(), retryOffline: vi.fn(), cancel: vi.fn() }));
 const view = vi.hoisted(() => ({
   state: {
     gridInfo: { rows: 2, cols: 3, cellSizeM: 30, seed: 1 },
@@ -70,5 +70,37 @@ describe('moisture-input replay, degraded-live, and spotting controls', () => {
     expect(markup).toContain('RESEARCH-ONLY · SPHERICAL-PROXY');
     expect(markup).toContain('FBFM40→ALBINI APPROXIMATION · NOT AN OPERATIONAL SPOTTING PREDICTION');
     expect(markup).toContain('medium-conifer-slash');
+  });
+
+  it('renders structured profile identities and every captured valid time, with recovery actions', () => {
+    actions.retryLive.mockReset(); actions.retryOffline.mockReset(); actions.cancel.mockReset();
+    Object.assign(view.state as unknown as Record<string, unknown>, {
+      engineStatus: 'error',
+      engineDetail: 'EVT unavailable',
+      completeProfiles: [{
+        id: 'cp1-1700000000000-0123456789abcdef',
+        capturedAtMs: Date.UTC(2026, 6, 15),
+        inputs: {
+          elevation: { id: 'usgs-3dep-bare-earth', mode: 'live', validTimesMs: [] },
+          fuel: { id: 'landfire-lf2024-fbfm40', mode: 'live', validTimesMs: [] },
+          moisture: { id: 'gridmet-nbm-nelson', mode: 'live', validTimesMs: [Date.UTC(2026, 6, 14), Date.UTC(2026, 6, 15)] },
+          evt: { id: 'landfire-lf2024-evt', mode: 'live', validTimesMs: [] },
+          weather: { id: 'open-meteo-forecast', mode: 'live', validTimesMs: [Date.UTC(2026, 6, 15, 1)] },
+        },
+      }],
+      retryLive: actions.retryLive,
+      retryOfflineFallback: actions.retryOffline,
+      cancelReplacement: actions.cancel,
+    });
+    const markup = renderToStaticMarkup(createElement(SimulationPanel));
+    expect(markup).toContain('open-meteo-forecast (live)');
+    expect(markup).toContain('2026-07-14T00:00:00.000Z');
+    expect(markup).toContain('2026-07-15T00:00:00.000Z');
+    expect(markup).toContain('2026-07-15T01:00:00.000Z');
+    const tree = SimulationPanel();
+    visit(tree, (label, click) => { if (['RETRY LIVE', 'RETRY OFFLINE', 'CANCEL'].includes(label)) click?.(); });
+    expect(actions.retryLive).toHaveBeenCalledOnce();
+    expect(actions.retryOffline).toHaveBeenCalledWith('cp1-1700000000000-0123456789abcdef');
+    expect(actions.cancel).toHaveBeenCalledOnce();
   });
 });

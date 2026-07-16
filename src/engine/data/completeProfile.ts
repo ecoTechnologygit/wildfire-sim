@@ -25,13 +25,18 @@ export interface CompleteProfileArtifact {
   readonly byteLength: number;
 }
 
+export interface CompleteProfileInputIdentity {
+  readonly id: string;
+  readonly mode: 'live' | 'manual' | 'captured';
+  readonly validTimesMs: readonly number[];
+}
 export interface CompleteProfileManifest {
   readonly schemaVersion: 1;
   readonly id: string;
   readonly capturedAtMs: number;
   readonly sourceProfile: 'live-capture';
-  readonly sourceModes: Readonly<Record<'elevation' | 'fuel' | 'moisture' | 'evt', 'live'>>;
-  readonly sourceValidTimes: { readonly moistureRequestedMs: number | null; readonly moistureGridMetMs: number | null };
+  /** Stable provider identities and every source-valid instant, never UI detail text. */
+  readonly inputs: Readonly<Record<'elevation' | 'fuel' | 'moisture' | 'evt' | 'weather', CompleteProfileInputIdentity>>;
   readonly configuration: CompleteProfileConfiguration;
   readonly artifacts: Readonly<Record<ArtifactName, CompleteProfileArtifact>>;
 }
@@ -86,8 +91,18 @@ export function parseCompleteProfileManifest(value: unknown): CompleteProfileMan
   const capturedAtMs = validNumber(source.capturedAtMs, 'capturedAtMs');
   if (!Number.isSafeInteger(capturedAtMs)) throw new CompleteProfileUnavailableError('capturedAtMs is malformed');
   if (source.sourceProfile !== 'live-capture') throw new CompleteProfileUnavailableError('profile did not originate from a live capture');
-  const modes = record(source.sourceModes, 'sourceModes');
-  for (const name of ['elevation', 'fuel', 'moisture', 'evt'] as const) if (modes[name] !== 'live') throw new CompleteProfileUnavailableError(`sourceModes.${name} is not live`);
+  const inputsSource = record(source.inputs, 'inputs');
+  const inputs = {} as Record<'elevation' | 'fuel' | 'moisture' | 'evt' | 'weather', CompleteProfileInputIdentity>;
+  for (const name of ['elevation', 'fuel', 'moisture', 'evt', 'weather'] as const) {
+    const input = record(inputsSource[name], `inputs.${name}`);
+    if (typeof input.id !== 'string' || input.id.length === 0 || (input.mode !== 'live' && input.mode !== 'manual' && input.mode !== 'captured') || !Array.isArray(input.validTimesMs)) throw new CompleteProfileUnavailableError(`inputs.${name} is malformed`);
+    const validTimesMs = input.validTimesMs.map((time, index) => {
+      const value = validNumber(time, `inputs.${name}.validTimesMs[${index}]`);
+      if (!Number.isSafeInteger(value)) throw new CompleteProfileUnavailableError(`inputs.${name}.validTimesMs[${index}] is malformed`);
+      return value;
+    });
+    inputs[name] = { id: input.id, mode: input.mode, validTimesMs };
+  }
   const configurationSource = record(source.configuration, 'configuration');
   const seed = validNumber(configurationSource.seed, 'configuration.seed'); const rows = validNumber(configurationSource.rows, 'configuration.rows'); const cols = validNumber(configurationSource.cols, 'configuration.cols'); const cellSizeM = validNumber(configurationSource.cellSizeM, 'configuration.cellSizeM');
   if (!Number.isSafeInteger(seed) || !Number.isSafeInteger(rows) || !Number.isSafeInteger(cols) || rows < 1 || cols < 1 || cellSizeM <= 0 || configurationSource.crs !== 'EPSG:4326') throw new CompleteProfileUnavailableError('configuration is malformed');
@@ -104,9 +119,7 @@ export function parseCompleteProfileManifest(value: unknown): CompleteProfileMan
   const factorOverrides: Record<string, { enabled: boolean; weight: number }> = {};
   for (const [id, raw] of Object.entries(overrides)) { const factor = record(raw, `configuration.factorOverrides.${id}`); if (typeof factor.enabled !== 'boolean') throw new CompleteProfileUnavailableError(`configuration.factorOverrides.${id}.enabled is malformed`); factorOverrides[id] = { enabled: factor.enabled, weight: validNumber(factor.weight, `configuration.factorOverrides.${id}.weight`) }; }
   if (typeof configurationSource.spottingEnabled !== 'boolean') throw new CompleteProfileUnavailableError('configuration.spottingEnabled is malformed');
-  const validTimes = record(source.sourceValidTimes, 'sourceValidTimes');
-  for (const name of ['moistureRequestedMs', 'moistureGridMetMs'] as const) if (validTimes[name] !== null && !Number.isSafeInteger(validNumber(validTimes[name], `sourceValidTimes.${name}`))) throw new CompleteProfileUnavailableError(`sourceValidTimes.${name} is malformed`);
-  return { schemaVersion: 1, id: source.id, capturedAtMs, sourceProfile: 'live-capture', sourceModes: { elevation: 'live', fuel: 'live', moisture: 'live', evt: 'live' }, sourceValidTimes: { moistureRequestedMs: validTimes.moistureRequestedMs as number | null, moistureGridMetMs: validTimes.moistureGridMetMs as number | null }, configuration: { seed, rows, cols, cellSizeM, bbox: validBbox(configurationSource.bbox), crs: 'EPSG:4326', environment: { ...environment }, tuning, factorOverrides, spottingEnabled: configurationSource.spottingEnabled }, artifacts: artifacts(source.artifacts) };
+  return { schemaVersion: 1, id: source.id, capturedAtMs, sourceProfile: 'live-capture', inputs, configuration: { seed, rows, cols, cellSizeM, bbox: validBbox(configurationSource.bbox), crs: 'EPSG:4326', environment: { ...environment }, tuning, factorOverrides, spottingEnabled: configurationSource.spottingEnabled }, artifacts: artifacts(source.artifacts) };
 }
 
 export async function verifyCompleteProfile(profile: CompleteProfile): Promise<CompleteProfile> {

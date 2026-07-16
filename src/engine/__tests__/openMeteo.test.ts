@@ -103,7 +103,7 @@ function syntheticForecast(
       airTempC[offset] = env.airTempC;
     }
   }
-  return { lattice, hours, windSpeedMps, windFromDeg, relHumidityPct, airTempC };
+  return { lattice, hours, validTimesMs: Array.from({ length: hours }, (_, hour) => hour * 3_600_000), currentTimeMs: 0, windSpeedMps, windFromDeg, relHumidityPct, airTempC };
 }
 
 describe('Open-Meteo lattice and request', () => {
@@ -164,6 +164,8 @@ describe('Open-Meteo validation', () => {
     const lattice = createWeatherLattice(BBOX);
     const parsed = parseOpenMeteoResponse(completeResponse(lattice), lattice);
     expect(parsed.hours).toBe(168);
+    expect(parsed.currentTimeMs).toBe(Date.UTC(2026, 6, 11));
+    expect(parsed.validTimesMs).toEqual(Array.from({ length: 168 }, (_, hour) => Date.UTC(2026, 6, 11, hour)));
     expect(Array.from(parsed.windSpeedMps.slice(0, 2))).toEqual([4, 8]);
     expect(Array.from(parsed.windFromDeg.slice(0, 2))).toEqual([350, 10]);
     expect(Array.from(parsed.relHumidityPct.slice(0, 2))).toEqual([40, 60]);

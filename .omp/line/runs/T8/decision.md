@@ -6,4 +6,10 @@ Recovery deliberately does not reuse a failed/private engine. Live retry constru
 
 A complete profile owns raw provider-result arrays rather than relying on the older moisture-byte cache. The cache remains inspectable but cannot create a runnable engine. This avoids mixing a retained moisture input with newly fetched or synthetic terrain/fuel/EVT data. LANDFIRE now fails the private live generation rather than writing a synthetic fallback.
 
-The tradeoff is that a profile captures a constant selected environment sample; dynamic weather-field replay is not represented as a complete profile and therefore cannot be selected as offline fallback. This is intentionally fail-closed rather than claiming a current or synthetic weather field.
+The fallback engine replays the captured representative environment rather than falsely claiming a fresh live forecast. Its profile nevertheless retains the original structured weather identity and all source-valid times, making that limitation explicit and durable.
+
+## Rework decision
+
+Publication uses one required barrier over `engine.ready` and `engine.spottingReady`; a delayed or rejected EVT therefore cannot race manifest hashing or replace the visible generation. Weather changes follow the same lifecycle: each manual or Open-Meteo selection is a new private engine input, so no published field is ever replaced in place.
+
+Run and profile manifests retain typed source IDs, source modes, profile selection, artifact digests, and integer valid-time instants. Provider status details remain presentation only. A captured profile faithfully records the live weather identity and valid timeline while offline replay intentionally uses its captured representative environment rather than falsely claiming a new live forecast.

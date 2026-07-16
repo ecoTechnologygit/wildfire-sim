@@ -26,7 +26,7 @@ async function profile(): Promise<CompleteProfile> {
     evt: new Int16Array([7035, 7035, 7035, 7035, 7035, 7035]).buffer,
   };
   const artifacts = Object.fromEntries(await Promise.all(Object.entries(payloads).map(async ([name, bytes]) => [name, { sha256: await sha256(bytes), byteLength: bytes.byteLength }]))) as CompleteProfile['manifest']['artifacts'];
-  return { manifest: { schemaVersion: 1, id: `cp1-1700000000000-${artifacts.elevation.sha256.slice(0, 16)}`, capturedAtMs: 1_700_000_000_000, sourceProfile: 'live-capture', sourceModes: { elevation: 'live', fuel: 'live', moisture: 'live', evt: 'live' }, sourceValidTimes: { moistureRequestedMs: 1_699_999_200_000, moistureGridMetMs: 1_699_920_000_000 }, configuration, artifacts }, ...payloads };
+  return { manifest: { schemaVersion: 1, id: `cp1-1700000000000-${artifacts.elevation.sha256.slice(0, 16)}`, capturedAtMs: 1_700_000_000_000, sourceProfile: 'live-capture', inputs: { elevation: { id: 'usgs-3dep-bare-earth', mode: 'live', validTimesMs: [] }, fuel: { id: 'landfire-lf2024-fbfm40', mode: 'live', validTimesMs: [] }, moisture: { id: 'gridmet-nbm-nelson', mode: 'live', validTimesMs: [1_699_999_200_000, 1_699_920_000_000] }, evt: { id: 'landfire-lf2024-evt', mode: 'live', validTimesMs: [] }, weather: { id: 'manual-environment', mode: 'manual', validTimesMs: [] } }, configuration, artifacts }, ...payloads };
 }
 
 describe('explicit complete offline profiles', () => {
