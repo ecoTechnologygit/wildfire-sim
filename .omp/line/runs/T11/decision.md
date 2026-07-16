@@ -1,9 +1,40 @@
-# T11 final integrity decision
+# T11 final bounded rework decision
 
-The final contract uses one fail-closed path: trusted boundary frames plus a terrain mesh must carry complete canopy height, LAI, lifeform, and water-state arrays. The provider computes Floors/Raupach/Charnock z0, displacement, and friction velocity before invoking the worker, attaches those properties to the mesh, and publishes the worker series through an explicit callback. The engine switches EnvironmentField only after the worker solve succeeds; failed preparation never mutates the retained generation.
+Scope: the human-authorized seven reviewer items from review #3, nothing else. All landed
+T8/T9/T10 contracts and the accepted parts of 54ae7155 are preserved.
 
-WFIELD now computes sigma-coordinate Jacobian/terrain metrics, nonuniform vertical derivatives, and bracketed vector interpolation at canonical 10 m. Allocation estimates happen before typed-array construction and the worker enforces a hard 128 MiB default/maximum, including retained frame arrays. NBM requires strict source-grid/frame alignment and geographic halo margins. MODIS and LF2022 imports require official collection/source-cell/georeferencing/coverage metadata, content type, declared byte length, expected SHA-256, and valid QA.
+1. Wind artifact identity lives in one place: `runBundle.encodeWindSeries` / `windFrameHash`
+   serialize horizon bounds and all 25 canonical frame hashes; `decodeWindSeries` requires and
+   re-verifies them unconditionally, plus the manifest binding when present. The store reuses the
+   same helpers, so manifest, artifact, and decode can never disagree on hash computation.
+2. Production terrain-wind selection carries raw trusted-decoder captures; the provider itself
+   runs `validateNbmCapture`, `validateModisLaiImport`, and `validateLf2022CanopyHeight`
+   fail-closed inside `fill`, derives its raw audit artifacts from the validated captures, and
+   accepts only official HDF/GeoTIFF/GRIB2 content types (generic binary/octet-stream rejected).
+3. `mapNbmFrameToBoundary` is geographic: target mesh cell centres are located by lat/lng in the
+   halo-padded source lattice with cell-centre registration; index scaling is gone and the halo
+   margin is enforced at mapping time as well as capture validation.
+4. `forestRaupachRoughness` implements Floors WES Eq. 5–8 / Raupach 1994 verbatim
+   (c_d1=7.5, C_S=0.003, C_R=0.3, γ_max=0.3, Ψ_h=0.193, λ=LAI/2) with documented constants and
+   validity bounds; equation-vector tests pin exact expected values including the uncapped-γ branch.
+5. Surface properties are per frame: friction velocity/log-law/Charnock derive from each frame's
+   own boundary wind; per-cell labels are forest-raupach / nonforest-class / water-charnock; calm
+   water yields explicit z0=0 (the 1e-6 clamp is gone) and only that state may carry z0=0.
+6. Provenance is bound, not prose: the provider merges structured NBM/MODIS/LF2022 metadata,
+   consumed source-cell identities, and mapping data into the solved-series provenance; the store
+   refuses to build a wind manifest without them and binds them into RunManifest.windField.
+   CompleteProfile/RunManifest wind input identity must equal the provider identity
+   (`noaa-nbm-direct-10m-wind+wfield-1`); the legacy captured-environment placeholder is rejected.
+7. `watch()` restores the prior runnable generation for failed wind-seam replacements — both a
+   failed new selection and a failed clear (`terrainWind: null`) of a terrain-wind prior — while
+   ordinary replacement failures keep the landed T8 superseded-until-explicit-recovery contract.
+   `makeSpec` now treats an explicit `terrainWind: null` patch as a clear instead of silently
+   resurrecting the base selection.
 
-Wind identity is bound end to end. CompleteProfile requires exact input/artifact/series/provider parity and hashes persisted solved-series bytes. RunManifest requires wind input/provider/manifest/raw solved artifact together, 25 frame hashes, horizon, solved artifact hash, and source relationships. ZIP import decodes only 25 finite frames whose times, diagnostics, provenance, frame hashes, and raw artifact hash match the manifest; imported profiles reconstruct wind refs rather than fabricating orphan refs.
+Enabling fixes forced by the items themselves (surfaced by the new tests):
+- canonical role keys may contain interior capitals so the `windField` role can round-trip at all;
+- the solved-series artifact is prepended (canonical `raw/windField/01-solved-series.bin` slot);
+- the provider's per-frame finite check was quadratic (verticalMps scanned per cell) and is now linear.
 
-Tradeoff: solved wind remains a raw audit artifact (not a second normalized WAF/Rothermel path). The canonical JSON payload includes frame hashes and diagnostics so replay is exact and tamper-evident without native GRIB/WASM dependencies.
+Tradeoff: solved wind remains a raw audit artifact rather than a second normalized replay path;
+identity and replay exactness are enforced through hashes and the manifest id.

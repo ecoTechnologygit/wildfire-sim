@@ -1,9 +1,32 @@
-Focused matrix (2026-07-15):
-`npx vitest run src/engine/__tests__/windField.test.ts src/engine/__tests__/windFieldRework.test.ts src/engine/__tests__/windIntegration.test.ts src/engine/__tests__/windInputValidation.test.ts src/engine/__tests__/completeProfile.test.ts src/engine/__tests__/runBundle.test.ts src/engine/__tests__/storePortableImport.test.ts src/engine/__tests__/storeReadiness.test.ts src/engine/__tests__/storeInitialRecovery.test.ts src/engine/__tests__/storeOfflineFallback.test.ts`
-Result: 10 files passed, 37 tests passed.
+T11 final bounded rework verification (2026-07-15)
+
+Focused matrix:
+`npx vitest run src/engine/__tests__/windField.test.ts src/engine/__tests__/windFieldRework.test.ts src/engine/__tests__/windIntegration.test.ts src/engine/__tests__/windInputValidation.test.ts src/engine/__tests__/windSeriesRoundTrip.test.ts src/engine/__tests__/windProductionPreparation.test.ts src/engine/__tests__/runBundle.test.ts src/engine/__tests__/completeProfile.test.ts src/engine/__tests__/storeWeather.test.ts src/engine/__tests__/storeReadiness.test.ts src/engine/__tests__/storeInitialRecovery.test.ts src/engine/__tests__/storeOfflineFallback.test.ts src/engine/__tests__/storePortableImport.test.ts src/engine/__tests__/storeWindRetention.test.ts`
+Result: 14 files passed, 68 tests passed.
 
 Build:
 `npm run build`
 Result: TypeScript noEmit and Vite production build passed.
 
-Coverage exercised: roughness-to-field identity and fail-closed provider inputs; sigma/vertical vectors; worker resource ceiling; CompleteProfile and ZIP wind identity validation; store import/recovery regressions; mandatory official raster metadata; canonical artifact hashing. Worktree was checked with `git diff --check` (clean).
+Per-fix evidence (each fails on the pre-rework implementation):
+1. windSeriesRoundTrip: encode serializes horizon + 25 canonical frame hashes; decode round-trips
+   exactly; the pre-fix payload shape (no horizon/frameHashes) is rejected. runBundle suite
+   round-trips a full wind ZIP export->import with exact frame equality.
+2. windProductionPreparation + windInputValidation: provider consumes the three validators
+   fail-closed (tampered hash, octet-stream content type, halo shortfall, bbox mismatch,
+   incomplete lifeform arrays all rejected); raw artifacts derive from validated captures.
+3. windFieldRework geographic-mapping tests: cell-centre lat/lng lookup (index scaling would
+   surface edge columns), off-centre interpolation vector, halo rejection, nodata contributors.
+4. windField equation vectors: four exact Raupach/Floors WES Eq.5-8 vectors incl. uncapped-γ
+   branch, documented constants, validity-bound rejections.
+5. windField zero-wind-water + per-frame-surface tests; production test proves frame-12 water
+   Charnock derives from that frame's speed with exact z0 (no clamp, no frame-0 derivation).
+6. runBundle/completeProfile binding tests: tampered sourceMetadata breaks manifest identity;
+   tampered wind provider identity and legacy captured-environment ids rejected; solved-series
+   hash relationship enforced at finalize. storeWindRetention asserts the published RunManifest
+   carries real capture metadata and consumed source-cell identities end to end.
+7. storeWindRetention: failed clear (terrainWind:null) of a published terrain generation restores
+   the prior runnable generation; failed terrain replacement retains the prior; storeReadiness
+   confirms the landed T8 superseded-until-recovery contract is untouched for non-wind failures.
+
+Worktree: clean, all work committed on line/T11.

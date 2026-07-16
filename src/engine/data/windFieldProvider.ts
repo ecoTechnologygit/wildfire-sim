@@ -130,7 +130,8 @@ export function preparedWindFieldProvider(input: WindFieldProviderInput, onStatu
       if (solvedSeries.frames.length !== 25 || solvedSeries.validTimesMs.length !== 25) throw new Error('wind field requires all 25 validated frames');
       for (const frame of solvedSeries.frames) {
         if (frame.eastMps.length !== grid.size || frame.northMps.length !== grid.size || frame.verticalMps.length !== grid.size * frame.levels) throw new Error('wind frame coverage is incomplete');
-        for (let i = 0; i < grid.size; i++) if (!Number.isFinite(frame.eastMps[i]) || !Number.isFinite(frame.northMps[i]) || frame.verticalMps.some((value) => !Number.isFinite(value))) throw new Error('wind frame contains non-finite values');
+        for (let i = 0; i < grid.size; i++) if (!Number.isFinite(frame.eastMps[i]) || !Number.isFinite(frame.northMps[i])) throw new Error('wind frame contains non-finite values');
+        for (let i = 0; i < frame.verticalMps.length; i++) if (!Number.isFinite(frame.verticalMps[i])) throw new Error('wind frame contains non-finite values');
       }
       const requestedAtMs = input.requestedAtMs ?? Date.now();
       const retrievedAtMs = input.retrievedAtMs ?? requestedAtMs;

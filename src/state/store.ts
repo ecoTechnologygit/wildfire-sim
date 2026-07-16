@@ -132,7 +132,9 @@ function liveWeather(field: OpenMeteoEnvironmentField): WeatherInput {
 function makeSpec(grid: GridConfig, base?: Generation, patch?: GenerationPatch): GenerationSpec {
   const engine = base?.engine;
   const env = { ...(patch?.env ?? base?.spec.env ?? engine?.env ?? DEFAULT_ENV) };
-  return { grid, env, weather: patch?.weather ?? base?.spec.weather ?? manualWeather(env), terrainWind: patch?.terrainWind ?? base?.spec.terrainWind ?? null, tuning: { spreadScale: patch?.tuning?.spreadScale ?? base?.spec.tuning.spreadScale ?? engine?.tuning.spreadScale ?? 1, maxSpreadProb: patch?.tuning?.maxSpreadProb ?? base?.spec.tuning.maxSpreadProb ?? engine?.tuning.maxSpreadProb ?? 1, minutesPerTick: patch?.tuning?.minutesPerTick ?? base?.spec.tuning.minutesPerTick ?? engine?.tuning.minutesPerTick ?? grid.cellSizeM / REFERENCE_CELL_M }, factorOverrides: patch?.factorOverrides ?? (engine ? factorOverrides(engine) : {}), spottingEnabled: patch?.spottingEnabled ?? base?.spec.spottingEnabled ?? engine?.spottingEnabled ?? false, profile: 'live', profileId: null, importedBundle: null };
+  /** An explicit `terrainWind: null` patch is a clear; only an absent key inherits the base selection. */
+  const terrainWind = patch !== undefined && 'terrainWind' in patch ? patch.terrainWind ?? null : base?.spec.terrainWind ?? null;
+  return { grid, env, weather: patch?.weather ?? base?.spec.weather ?? manualWeather(env), terrainWind, tuning: { spreadScale: patch?.tuning?.spreadScale ?? base?.spec.tuning.spreadScale ?? engine?.tuning.spreadScale ?? 1, maxSpreadProb: patch?.tuning?.maxSpreadProb ?? base?.spec.tuning.maxSpreadProb ?? engine?.tuning.maxSpreadProb ?? 1, minutesPerTick: patch?.tuning?.minutesPerTick ?? base?.spec.tuning.minutesPerTick ?? engine?.tuning.minutesPerTick ?? grid.cellSizeM / REFERENCE_CELL_M }, factorOverrides: patch?.factorOverrides ?? (engine ? factorOverrides(engine) : {}), spottingEnabled: patch?.spottingEnabled ?? base?.spec.spottingEnabled ?? engine?.spottingEnabled ?? false, profile: 'live', profileId: null, importedBundle: null };
 }
 function updatePending(generation: Generation): void {
   if (!storeCreated || preparing !== generation) return;
@@ -572,7 +574,8 @@ function watch(generation: Generation): void {
     releaseGenerationCaptures(generation);
     stopTimer();
     const prior = published;
-    if (prior && prior.publication.state === 'superseded') {
+    /** Wind-seam replacements (a new selection, or a clear of a terrain-wind prior) restore the prior runnable generation; ordinary replacement failures keep the T8 superseded-until-recovery contract. */
+    if (prior && prior.publication.state === 'superseded' && (generation.spec.terrainWind || prior.resolvedTerrainWind)) {
       prior.publication.state = 'published';
       prior.status = 'ready';
       useSimStore.setState({ ...publishState(prior), running: false, engineStatus: 'error', engineDetail: `Replacement failed; prior runnable generation retained for recovery. ${error instanceof Error ? error.message : String(error)}`, windFieldStatus: 'error', windFieldDetail: generation.spec.terrainWind ? `Replacement rejected; prior terrain/weather generation retained. ${error instanceof Error ? error.message : String(error)}` : `Replacement without terrain wind failed; prior generation retained. ${error instanceof Error ? error.message : String(error)}` });
