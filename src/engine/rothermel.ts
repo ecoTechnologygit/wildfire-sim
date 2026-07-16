@@ -375,6 +375,23 @@ function byramHeatPerAreaBtuFt2(
   const liveEta = fuelMoistureDamping(liveWeighted, liveExtinction);
   return Math.max(0, m.heatBtuPerLb * (m.deadNetLoad * deadEta + m.liveNetLoad * liveEta));
 }
+/**
+ * Allocation-free Byram intensity seam for a directional Rothermel spread
+ * rate. The returned unit is MW m⁻¹; crown diagnostics convert it explicitly
+ * to Van Wagner's kW m⁻¹ threshold unit.
+ */
+export function byramFirelineIntensityMWPerM(
+  fuelCode: number,
+  deadFuelMoisture1hPct: DeadFuelMoisturePct,
+  deadFuelMoisture10hPct: DeadFuelMoisturePct,
+  deadFuelMoisture100hPct: DeadFuelMoisturePct,
+  spreadRateMPerMin: number,
+): number {
+  const heatPerAreaBtuFt2 = byramHeatPerAreaBtuFt2(
+    fuelCode, deadFuelMoisture1hPct, deadFuelMoisture10hPct, deadFuelMoisture100hPct,
+  );
+  return Math.max(0, heatPerAreaBtuFt2 * (spreadRateMPerMin / FT_TO_M) * BTU_PER_FT_MIN_TO_MW_PER_M);
+}
 
 /** Typed Byram result for the once-per-source spotting phase. */
 export function rothermelResult(
@@ -396,11 +413,10 @@ export function rothermelResult(
     midflameWindSpeedMps, windTowardE, windTowardN, slopeGrade, slopeTowardE, slopeTowardN,
     spreadTowardE, spreadTowardN,
   );
-  const heatPerAreaBtuFt2 = byramHeatPerAreaBtuFt2(
-    fuelCode, deadFuelMoisture1hPct, deadFuelMoisture10hPct, deadFuelMoisture100hPct,
-  );
   return {
     spreadRateMPerMin,
-    byramFirelineIntensityMWPerM: Math.max(0, heatPerAreaBtuFt2 * (spreadRateMPerMin / FT_TO_M) * BTU_PER_FT_MIN_TO_MW_PER_M),
+    byramFirelineIntensityMWPerM: byramFirelineIntensityMWPerM(
+      fuelCode, deadFuelMoisture1hPct, deadFuelMoisture10hPct, deadFuelMoisture100hPct, spreadRateMPerMin,
+    ),
   };
 }

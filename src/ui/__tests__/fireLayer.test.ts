@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SimulationEngine } from '../../engine/engine';
+import { CrownClassification } from '../../engine/crown';
 import { benchmarkDeadFuelMoisture, uniformElevation, uniformFuel } from '../../engine/data/synthetic';
-import { ConstantEnvironmentField, DEFAULT_ENV, FBFM } from '../../engine/types';
-import { FireRasterLayer } from '../fireLayer';
+import { CellState, ConstantEnvironmentField, DEFAULT_ENV, FBFM } from '../../engine/types';
+import { FireRasterLayer, writeRasterCell } from '../fireLayer';
 
 function engine(): SimulationEngine {
   return new SimulationEngine({
@@ -92,5 +93,32 @@ describe('FireRasterLayer allocation-free paint and upload path', () => {
     scheduled.at(-1)!(48);
     expect(layer.stats.fullUploads).toBe(beforeGridReplacement + 1);
     expect(layer.stats.bandUploads).toBe(1);
+  });
+
+  it('renders initiated sources inside the opaque active-fire branch without overriding ember or burned precedence', () => {
+    const sim = engine();
+    const output = new Uint8Array(sim.grid.size * 4);
+    sim.grid.state[0] = CellState.Burning;
+    sim.grid.ignitionTick[0] = 0;
+    sim.grid.crownClassification[0] = CrownClassification.CrownInitiated;
+    writeRasterCell(sim, 0, 'base', null, output);
+    expect([...output.slice(0, 4)]).toEqual([255, 64, 210, 255]);
+
+    sim.grid.ignitionAttribution[0] = 2;
+    writeRasterCell(sim, 0, 'base', null, output);
+    expect(output.slice(1, 4)).toEqual(new Uint8Array([210, 255, 255]));
+
+    sim.grid.state[0] = CellState.Burned;
+    writeRasterCell(sim, 0, 'base', null, output);
+    expect([...output.slice(0, 4)]).toEqual([24, 19, 15, 214]);
+  });
+
+  it('leaves ordinary active-fire pixels unchanged when no crown source has been evaluated', () => {
+    const sim = engine();
+    const output = new Uint8Array(sim.grid.size * 4);
+    sim.grid.state[0] = CellState.Burning;
+    sim.grid.ignitionTick[0] = 0;
+    writeRasterCell(sim, 0, 'base', null, output);
+    expect([...output.slice(0, 4)]).toEqual([243, 227, 170, 255]);
   });
 });

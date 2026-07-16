@@ -1,6 +1,7 @@
 import { useSimStore } from '../state/store';
 import { formatHa, formatSimTime } from './format';
 import { FBFM40_ALBINI_APPROXIMATION_DISCLOSURE } from '../engine/spotting';
+import { CROWN_INITIATION_DISCLOSURE, CROWN_MIXED_VINTAGE_PROVENANCE } from '../engine/crown';
 const UNAVAILABLE_SPOTTING = { mode: 'unavailable' as const, detail: 'LF2024 EVT eligibility unavailable' };
 
 export function StatusBar() {
@@ -21,6 +22,7 @@ export function StatusBar() {
   const spottingEnabled = useSimStore((s) => s.spottingEnabled ?? false);
   const spottingData = useSimStore((s) => s.spottingData ?? UNAVAILABLE_SPOTTING);
   const spottingAlbiniApproximationDisclosure = useSimStore((s) => s.spottingAlbiniApproximationDisclosure ?? FBFM40_ALBINI_APPROXIMATION_DISCLOSURE);
+  const crownData = useSimStore((s) => s.crownData) ?? { mode: 'unavailable' as const, detail: 'LF2022 CBH unavailable', coveredBurnableCells: 0 };
 
   return (
     <header className="statusbar">
@@ -75,6 +77,12 @@ export function StatusBar() {
         <span className="metric-label">EMBER SPOTTING · {spottingEnabled ? 'ENABLED' : 'DISABLED'}</span>
         <span className={`metric-value input-${spottingData.mode}`}>
           LF2024 EVT {spottingData.mode.toUpperCase()} · GROUP-LEVEL ELIGIBILITY · RESEARCH-ONLY · SPHERICAL-PROXY · {spottingAlbiniApproximationDisclosure}
+        </span>
+      </div>
+      <div className="metric metric-inputs" title={crownData.detail}>
+        <span className="metric-label">CROWN INITIATION · {crownData.mode.toUpperCase()}</span>
+        <span className={`metric-value input-${crownData.mode}`}>
+          LF2022 CBH · {CROWN_MIXED_VINTAGE_PROVENANCE} · {CROWN_INITIATION_DISCLOSURE}
         </span>
       </div>
       <div className="statusbar-spacer" />

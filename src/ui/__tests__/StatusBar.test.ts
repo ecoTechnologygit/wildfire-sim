@@ -69,4 +69,13 @@ describe('StatusBar weather provenance', () => {
     expect(markup).toContain('RESEARCH-ONLY · SPHERICAL-PROXY');
     expect(markup).toContain('FBFM40→ALBINI APPROXIMATION · NOT AN OPERATIONAL SPOTTING PREDICTION');
   });
+  it('shows CBH provider state, mixed vintages, and initiation-only scope independently of surface readiness', () => {
+    Object.assign(view.state as unknown as Record<string, unknown>, {
+      crownData: { mode: 'unavailable', detail: 'LF2022 CBH nodata on burnable cell', coveredBurnableCells: 0 },
+    });
+    const markup = renderToStaticMarkup(createElement(StatusBar));
+    expect(markup).toContain('CROWN INITIATION · UNAVAILABLE');
+    expect(markup).toContain('MIXED-VINTAGE · LF2022 CBH / LF2024 FUEL-VEGETATION');
+    expect(markup).toContain('INITIATION DIAGNOSTIC ONLY · NO CROWN SPREAD MODEL');
+  });
 });

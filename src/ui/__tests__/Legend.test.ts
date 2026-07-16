@@ -94,4 +94,10 @@ describe('exclusive base data legend', () => {
     expect(markup).toContain('RESEARCH-ONLY · SPHERICAL-PROXY');
     expect(markup).toContain('FBFM40→ALBINI APPROXIMATION · NOT AN OPERATIONAL SPOTTING PREDICTION');
   });
+  it('labels crown-source rendering as mixed-vintage initiation diagnosis rather than crown spread', () => {
+    const markup = renderToStaticMarkup(createElement(Legend));
+    expect(markup).toContain('CROWN-INITIATED SOURCE');
+    expect(markup).toContain('INITIATION DIAGNOSTIC ONLY · NO CROWN SPREAD MODEL');
+    expect(markup).toContain('MIXED-VINTAGE · LF2022 CBH / LF2024 FUEL-VEGETATION');
+  });
 });

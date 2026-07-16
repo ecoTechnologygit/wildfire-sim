@@ -4,6 +4,7 @@ import { bboxFromCenter, gridConfigFromBBox } from '../engine/grid';
 import { computeRisk, type RiskIndex } from '../engine/risk';
 import { landfireFuel, type FuelDataStatus } from '../engine/data/landfire';
 import { landfireEvt, type EvtDataStatus } from '../engine/data/landfireEvt';
+import { landfireCbh, type CbhDataStatus } from '../engine/data/landfireCbh';
 import { usgs3depElevation, type ElevationDataStatus } from '../engine/data/usgs3dep';
 import { liveDeadFuelMoisture, type MoistureDataStatus } from '../engine/data/liveDeadFuelMoisture';
 import { IndexedDbMoistureSnapshotStore, type MoistureLivePolicy, type MoistureManifest } from '../engine/data/moistureStorage';
@@ -14,6 +15,7 @@ import { canonicalJson, ENGINE_IDENTITY, finalizeRunManifest, type NormalizedArt
 import { exportRunBundle as encodeRunBundle, importRunBundle as decodeRunBundle, type VerifiedRunBundle } from '../engine/data/runBundle';
 import { decodeNormalizedWeather, encodeNormalizedWeather } from '../engine/data/weatherProfile';
 import { FBFM40_ALBINI_APPROXIMATION_DISCLOSURE, type EmberEvent } from '../engine/spotting';
+import { CROWN_INITIATION_DISCLOSURE, CROWN_MIXED_VINTAGE_PROVENANCE, type CrownThresholdEvent } from '../engine/crown';
 import { ConstantEnvironmentField, DEFAULT_ENV, REFERENCE_CELL_M } from '../engine/types';
 import type { BBox, EnvironmentField, EnvironmentState, GridConfig, TickStats } from '../engine/types';
 import { buildElevationColorScale, type ElevationColorScale } from '../ui/elevationLayer';
@@ -49,6 +51,8 @@ export interface SimStore {
   archiveStatus: 'idle' | 'exporting' | 'exported' | 'importing' | 'imported' | 'error'; archiveDetail: string;
   spottingEnabled: boolean; spottingData: EvtDataStatus; spottingTransportDisclosure: 'RESEARCH-ONLY · SPHERICAL-PROXY';
   spottingAlbiniApproximationDisclosure: typeof FBFM40_ALBINI_APPROXIMATION_DISCLOSURE; emberEvents: readonly EmberEvent[]; viewBbox: BBox | null;
+  crownData?: CbhDataStatus; crownEvents?: readonly CrownThresholdEvent[];
+  crownDisclosure?: typeof CROWN_INITIATION_DISCLOSURE; crownMixedVintageProvenance?: typeof CROWN_MIXED_VINTAGE_PROVENANCE;
   play(): void; pause(): void; toggleRun(): void; stepOnce(): void; resetFires(): void; setSpeed(tps: number): void;
   setEnvField(patch: Partial<EnvironmentState>): void; fetchLiveWeather(): Promise<void>; setFactorEnabled(id: string, enabled: boolean): void;
   setFactorWeight(id: string, weight: number): void; setSpreadScale(scale: number): void; setDisplayMode(mode: DisplayMode): void;
@@ -65,13 +69,14 @@ const INITIAL_FUEL: FuelDataStatus = { mode: 'loading', detail: 'Fetching comple
 const INITIAL_ELEVATION: ElevationDataStatus = { mode: 'loading', detail: 'Fetching mandatory USGS 3DEP Bare Earth elevation…' };
 const INITIAL_MOISTURE: MoistureDataStatus = { mode: 'loading', detail: 'Fetching mandatory live dead-fuel moisture…', replay: false, snapshotId: null };
 const INITIAL_SPOTTING: EvtDataStatus = { mode: 'loading', detail: 'Fetching mandatory LF2024 EVT eligibility…', eligibleCells: 0, uncalibratedCells: 0 };
+const INITIAL_CROWN: CbhDataStatus = { mode: 'loading', detail: `Fetching mandatory LF2022 CBH · ${CROWN_MIXED_VINTAGE_PROVENANCE}…`, coveredBurnableCells: 0 };
 const ARTIFACT_NAMES = ['elevation', 'fuel', 'moisture1h', 'moisture10h', 'moisture100h', 'evt'] as const satisfies readonly NormalizedArtifactName[];
 
 type ArtifactName = typeof ARTIFACT_NAMES[number];
 interface GenerationPublication extends EnginePublicationLifecycle { state: 'private' | 'published' | 'superseded' }
 interface GenerationSpec { readonly grid: GridConfig; readonly env: EnvironmentState; weather: WeatherInput; readonly tuning: { spreadScale: number; maxSpreadProb: number; minutesPerTick: number }; readonly factorOverrides: Record<string, { enabled: boolean; weight: number }>; readonly spottingEnabled: boolean; readonly profile: InputProfileMode; readonly profileId: string | null; readonly importedBundle: VerifiedRunBundle | null }
 type GenerationPatch = Partial<Pick<GenerationSpec, 'env' | 'weather' | 'factorOverrides' | 'spottingEnabled'>> & { readonly tuning?: Partial<GenerationSpec['tuning']> };
-interface Generation { readonly id: number; readonly retainedGenerationId: number | null; readonly publication: GenerationPublication; engine: SimulationEngine; readonly spec: GenerationSpec; providers: ProviderSet; fuel: FuelDataStatus; elevation: ElevationDataStatus; moisture: MoistureDataStatus; spotting: EvtDataStatus; status: EngineStatus; manifest: RunManifest | null; artifactBytes: Readonly<Record<string, ArrayBuffer>> | null; providerResults: CompleteProfile['providerResults'] | null; profileInputs: CompleteProfileManifest['inputs'] | null; profileCapturedAtMs: number | null }
+interface Generation { readonly id: number; readonly retainedGenerationId: number | null; readonly publication: GenerationPublication; engine: SimulationEngine; readonly spec: GenerationSpec; providers: ProviderSet; fuel: FuelDataStatus; elevation: ElevationDataStatus; moisture: MoistureDataStatus; spotting: EvtDataStatus; crown: CbhDataStatus; status: EngineStatus; manifest: RunManifest | null; artifactBytes: Readonly<Record<string, ArrayBuffer>> | null; providerResults: CompleteProfile['providerResults'] | null; profileInputs: CompleteProfileManifest['inputs'] | null; profileCapturedAtMs: number | null }
 
 let timer: number | null = null;
 let tickOff: (() => void) | null = null;
@@ -119,7 +124,7 @@ function makeSpec(grid: GridConfig, base?: Generation, patch?: GenerationPatch):
 function updatePending(generation: Generation): void {
   if (!storeCreated || preparing !== generation) return;
   const detail = generation.spec.profile === 'live' ? 'Preparing complete live replacement inputs…' : generation.spec.profile === 'offline-fallback' ? 'Validating explicit offline fallback profile…' : 'Validating network-isolated portable replay…';
-  useSimStore.setState({ fuelData: generation.fuel, elevationData: generation.elevation, moistureData: generation.moisture, spottingData: generation.spotting, engineDetail: detail });
+  useSimStore.setState({ fuelData: generation.fuel, elevationData: generation.elevation, moistureData: generation.moisture, spottingData: generation.spotting, crownData: generation.crown, engineDetail: detail });
 }
 function buildGeneration(spec: GenerationSpec, retainedGenerationId: number | null = null): Generation {
   const publication: GenerationPublication = { state: 'private' };
@@ -135,6 +140,9 @@ function buildGeneration(spec: GenerationSpec, retainedGenerationId: number | nu
     elevation: replay ? { mode: 'loading' as const, detail: 'Validating captured elevation artifact…' } : INITIAL_ELEVATION,
     moisture: { ...INITIAL_MOISTURE, replay, snapshotId: spec.profileId },
     spotting: replay ? { ...INITIAL_SPOTTING, detail: 'Validating captured EVT artifact…' } : INITIAL_SPOTTING,
+    crown: replay
+      ? { mode: 'unavailable', detail: `Captured profile has no LF2022 CBH · ${CROWN_MIXED_VINTAGE_PROVENANCE}`, coveredBurnableCells: 0 }
+      : INITIAL_CROWN,
     status: 'loading' as EngineStatus,
     manifest: null,
     artifactBytes: null,
@@ -147,6 +155,7 @@ function buildGeneration(spec: GenerationSpec, retainedGenerationId: number | nu
   const onElevation = (status: ElevationDataStatus) => { if (generation.id !== id) return; generation.elevation = status; updatePending(generation); };
   const onMoisture = (status: MoistureDataStatus) => { if (generation.id !== id) return; generation.moisture = status; updatePending(generation); };
   const onSpotting = (status: EvtDataStatus) => { if (generation.id !== id) return; generation.spotting = status; updatePending(generation); };
+  const onCrown = (status: CbhDataStatus) => { if (generation.id !== id) return; generation.crown = status; updatePending(generation); };
   let providers: ProviderSet;
   if (replay) {
     let load: Promise<CompleteProfile> | null = null;
@@ -175,6 +184,7 @@ function buildGeneration(spec: GenerationSpec, retainedGenerationId: number | nu
       fuel: landfireFuel(onFuel),
       deadFuelMoisture: liveDeadFuelMoisture({ livePolicy: moistureLivePolicy, storage: moistureStorage, onStatus: onMoisture }),
       spottingEligibility: landfireEvt(onSpotting),
+      crown: landfireCbh(onCrown),
     };
   }
   generation.providers = providers;
@@ -278,6 +288,9 @@ async function manifestFor(generation: Generation): Promise<RunManifest> {
     evt: collect('evt', providersByRole.evt),
     weather: weatherProviderResult(generation, timestamp),
   };
+  /** Crown CBH is diagnostic-only: a successful capture registers under the dynamic `crown` role (raw audit bytes, no normalized artifact); accepted-unavailable crown state is omitted, never fabricated. */
+  const crownCapture = generation.providers.crown ? generation.providers.crown.takePrepared?.() ?? generation.providers.crown.prepared?.() ?? null : null;
+  if (crownCapture) prepared.crown = ownPreparedProviderResult(crownCapture);
   generation.providerResults = Object.freeze(Object.fromEntries(Object.entries(prepared))) as CompleteProfile['providerResults'];
   const rawPathsByRole: Record<string, string[]> = Object.fromEntries(Object.keys(prepared).map((role) => [role, []]));
   const artifacts: RunArtifactIdentity[] = [];
@@ -448,6 +461,7 @@ function releaseGenerationCaptures(generation: Generation): void {
   generation.providers.elevation.releasePrepared?.();
   generation.providers.fuel.releasePrepared?.();
   generation.providers.deadFuelMoisture.releasePrepared?.();
+  generation.providers.crown?.releasePrepared?.();
   generation.providers.spottingEligibility?.releasePrepared?.();
   generation.artifactBytes = null;
   generation.providerResults = null;
@@ -455,7 +469,7 @@ function releaseGenerationCaptures(generation: Generation): void {
 }
 
 function watch(generation: Generation): void {
-  const completion = Promise.all([generation.engine.ready, generation.engine.spottingReady]).then(
+  const completion = Promise.all([generation.engine.ready, generation.engine.spottingReady, generation.engine.crownReady.catch(() => undefined)]).then(
     async () => {
       if (preparing !== generation) return;
       if (generation.spec.profile !== 'live') {
@@ -463,6 +477,7 @@ function watch(generation: Generation): void {
         generation.elevation = { mode: 'ready', detail: 'Captured verified elevation artifact' };
         generation.moisture = { ...generation.moisture, mode: 'ready', replay: true, detail: 'Captured verified dead-fuel moisture artifacts' };
         generation.spotting = { ...generation.spotting, mode: 'ready', detail: 'Captured verified EVT eligibility artifact' };
+        generation.crown = { mode: 'unavailable', detail: `Captured profile has no LF2022 CBH · ${CROWN_MIXED_VINTAGE_PROVENANCE}`, coveredBurnableCells: 0 };
       }
       const manifest = await manifestFor(generation);
       if (preparing !== generation) return;
@@ -494,7 +509,21 @@ function watch(generation: Generation): void {
   });
   generationCompletion = completion.then(() => undefined, () => undefined);
 }
-function onTick(stats: TickStats): void { if (!interactive() || !published) return; const engine = published.engine; const env = { ...engine.env }; useSimStore.setState({ stats, env, risk: computeRisk(env), weatherSampleLabel: engine.representativeSample === 'active-front' ? 'ACTIVE-FRONT MAX' : 'GRID CENTER', emberEvents: engine.emberEvents.entries() }); simEvents.emit('paint'); if (useSimStore.getState().running && stats.burningCount === 0 && stats.tick > 0) useSimStore.getState().pause(); }
+function onTick(stats: TickStats): void {
+  if (!interactive() || !published) return;
+  const engine = published.engine;
+  const env = { ...engine.env };
+  useSimStore.setState({
+    stats,
+    env,
+    risk: computeRisk(env),
+    weatherSampleLabel: engine.representativeSample === 'active-front' ? 'ACTIVE-FRONT MAX' : 'GRID CENTER',
+    emberEvents: engine.emberEvents.entries(),
+    crownEvents: engine.crownEvents.entries(),
+  });
+  simEvents.emit('paint');
+  if (useSimStore.getState().running && stats.burningCount === 0 && stats.tick > 0) useSimStore.getState().pause();
+}
 
 const initial = buildGeneration(makeSpec(DEFAULT_CONFIG));
 preparing = initial;
@@ -518,7 +547,7 @@ export const useSimStore = create<SimStore>()((set, get) => {
     }
     const generation = buildGeneration(spec, retained?.id ?? null);
     preparing = generation;
-    set({ running: false, engineStatus: retained ? 'superseded' : 'loading', engineDetail: statusDetail(retained ? 'superseded' : 'loading'), inputProfile: spec.profile, fuelData: generation.fuel, elevationData: generation.elevation, moistureData: generation.moisture, spottingData: generation.spotting, elevationScale: retained ? buildElevationColorScale(retained.engine.grid.elevation) : null });
+    set({ running: false, engineStatus: retained ? 'superseded' : 'loading', engineDetail: statusDetail(retained ? 'superseded' : 'loading'), inputProfile: spec.profile, fuelData: generation.fuel, elevationData: generation.elevation, moistureData: generation.moisture, spottingData: generation.spotting, crownData: generation.crown, elevationScale: retained ? buildElevationColorScale(retained.engine.grid.elevation) : null });
     watch(generation);
   };
   const rebuild = (grid: GridConfig, patch?: GenerationPatch) => begin(makeSpec(grid, published ?? failed ?? preparing ?? undefined, patch));

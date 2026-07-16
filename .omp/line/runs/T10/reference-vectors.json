@@ -1,0 +1,25 @@
+{
+  "model": "Van Wagner (1977) primary crown-initiation threshold",
+  "scope": "INITIATION DIAGNOSTIC ONLY · NO CROWN SPREAD MODEL",
+  "equation": "Icrit_kW_per_m = (0.010 * CBH_m)^1.5",
+  "sourceIntensityUnit": "Rothermel Byram MW/m",
+  "conversion": "I_kW_per_m = I_MW_per_m * 1000",
+  "canopyInput": {
+    "dataset": "LF2022_CBH_CONUS",
+    "officialService": "https://lfps.usgs.gov/arcgis/rest/services/Landfire_LF2022/LF2022_CBH_CONUS/ImageServer",
+    "officialUnitsSource": "https://www.landfire.gov/fuel/cbh",
+    "rawUnits": "meters * 10 (integer decimeters)",
+    "conversion": "CBH_m = raw / 10",
+    "nodata": -9999,
+    "pixelType": "S16",
+    "nativeResolutionM": 30
+  },
+  "provenance": "MIXED-VINTAGE · LF2022 CBH / LF2024 FUEL-VEGETATION",
+  "citation": "Van Wagner, C.E. (1977), Conditions for the start and spread of crown fire, Canadian Journal of Forest Research 7:23–34.",
+  "vectors": [
+    { "canopyBaseHeightM": 1, "criticalIntensityKWPerM": 0.001, "criticalIntensityMWPerM": 0.000001 },
+    { "canopyBaseHeightM": 5, "criticalIntensityKWPerM": 0.011180339887498949, "criticalIntensityMWPerM": 0.00001118033988749895 },
+    { "canopyBaseHeightM": 10, "criticalIntensityKWPerM": 0.0316227766016838, "criticalIntensityMWPerM": 0.0000316227766016838 }
+  ],
+  "boundaryPolicy": "Byram intensity equal to Icrit is crown-initiated; immediately below is surface-only; invalid or unavailable CBH/intensity is rejected."
+}

@@ -1,6 +1,7 @@
 import maplibregl from 'maplibre-gl';
 import { CellState, FUEL_GROUPS, FUEL_MODELS } from '../engine/types';
 import type { SimulationEngine } from '../engine/engine';
+import { CrownClassification } from '../engine/crown';
 import type { SimGrid } from '../engine/grid';
 import type { DisplayMode } from '../state/store';
 import type { ElevationColorScale } from './elevationLayer';
@@ -78,9 +79,16 @@ export function writeRasterCell(
     const attribution = grid.ignitionAttribution[index];
     // Fire state remains the first branch (and always has opaque precedence);
     // a cool channel marker makes the persisted ember/both raster inspectable.
-    output[offset] = Math.min(255, color[0] + jitter * 4);
-    output[offset + 1] = attribution === 2 ? 210 : Math.max(0, color[1] + jitter * 3);
-    output[offset + 2] = attribution === 2 ? 255 : attribution === 3 ? 180 : color[2];
+    const crown = grid.crownClassification[index];
+    output[offset] = crown === CrownClassification.CrownInitiated ? 255 : Math.min(255, color[0] + jitter * 4);
+    output[offset + 1] = attribution === 2 ? 210
+      : crown === CrownClassification.CrownInitiated ? 64
+        : Math.max(0, color[1] + jitter * 3);
+    output[offset + 2] = attribution === 2 ? 255
+      : attribution === 3 ? 180
+        : crown === CrownClassification.CrownInitiated ? 210
+          : crown === CrownClassification.Rejected ? 104
+            : color[2];
     output[offset + 3] = 255;
   } else if (state === CellState.Burned) {
     output[offset] = 24;

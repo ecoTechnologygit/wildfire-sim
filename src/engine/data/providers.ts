@@ -93,7 +93,6 @@ export function ownPreparedProviderResult(value: PreparedProviderResult): Prepar
     rawArtifacts: Object.freeze(value.rawArtifacts.map((artifact) => Object.freeze({ ...artifact }))),
   });
 }
-
 /**
  * A LayerProvider populates one (or more) grid layers for the simulation
  * area. Providers are the second extension point of the framework: replacing
@@ -128,4 +127,9 @@ export interface ProviderSet {
    * unavailable.
    */
   spottingEligibility?: LayerProvider;
+  /**
+   * Mandatory for crown-initiation diagnostics. Its failure is fail-closed
+   * for classification and never disables established surface simulation.
+   */
+  crown?: LayerProvider;
 }

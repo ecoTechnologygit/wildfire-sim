@@ -2,7 +2,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 
 interface Deferred { promise: Promise<void>; resolve(): void; reject(error: Error): void }
 function deferred(): Deferred { const { promise, resolve, reject } = Promise.withResolvers<void>(); return { promise, resolve, reject }; }
-const controls = vi.hoisted(() => ({ elevation: [] as Deferred[], fuel: [] as Deferred[], evt: [] as Deferred[] }));
+const controls = vi.hoisted(() => ({ elevation: [] as Deferred[], fuel: [] as Deferred[], evt: [] as Deferred[], crown: [] as Deferred[] }));
 const TEST_VIEW_BBOX = { west: -121.61, south: 39.75, east: -121.60, north: 39.7501 };
 
 vi.mock('../data/usgs3dep', () => ({ usgs3depElevation: (onStatus?: (status: { mode: 'loading' | 'ready' | 'error'; detail: string }) => void) => ({ id: 'elevation-test', source: { name: 'USGS test', mode: 'live' as const }, fill(grid: { elevation: Float32Array }) { const control = controls.elevation.shift(); onStatus?.({ mode: 'loading', detail: 'loading elevation' }); if (!control) { grid.elevation.fill(500); onStatus?.({ mode: 'ready', detail: '100% coverage' }); return; } return control.promise.then(() => { grid.elevation.fill(600); onStatus?.({ mode: 'ready', detail: '100% coverage' }); }, (error) => { onStatus?.({ mode: 'error', detail: error.message }); throw error; }); } }) }));
@@ -10,11 +10,13 @@ vi.mock('../data/landfire', () => ({ landfireFuel: (onStatus?: (status: { mode: 
 vi.mock('../data/liveDeadFuelMoisture', () => ({ liveDeadFuelMoisture: (options?: { onStatus?: (status: unknown) => void }) => ({ id: 'moisture-test', source: { name: 'moisture test', mode: 'live' as const }, fill(grid: { deadFuelMoisture1hPct: Float32Array; deadFuelMoisture10hPct: Float32Array; deadFuelMoisture100hPct: Float32Array }) { grid.deadFuelMoisture1hPct.fill(6); grid.deadFuelMoisture10hPct.fill(7); grid.deadFuelMoisture100hPct.fill(8); options?.onStatus?.({ mode: 'ready', detail: '100% coverage', replay: false, snapshotId: 'test', coveragePct: 100 }); } }) }));
 vi.mock('../data/landfireEvt', () => ({ landfireEvt: (onStatus?: (status: { mode: 'loading' | 'ready' | 'unavailable'; detail: string; eligibleCells: number; uncalibratedCells: number }) => void) => ({ id: 'evt-test', source: { name: 'EVT test', mode: 'live' as const }, fill(grid: { evt: Int16Array }) { const control = controls.evt.shift(); onStatus?.({ mode: 'loading', detail: 'loading EVT', eligibleCells: 0, uncalibratedCells: 0 }); const complete = () => { grid.evt.fill(7035); onStatus?.({ mode: 'ready', detail: 'EVT complete', eligibleCells: grid.evt.length, uncalibratedCells: 0 }); }; if (!control) { complete(); return; } return control.promise.then(complete, (error) => { onStatus?.({ mode: 'unavailable', detail: error.message, eligibleCells: 0, uncalibratedCells: 0 }); throw error; }); } }) }));
 
+vi.mock('../data/landfireCbh', () => ({ landfireCbh: (onStatus?: (status: { mode: 'loading' | 'ready' | 'unavailable'; detail: string; coveredBurnableCells: number }) => void) => ({ id: 'cbh-test', source: { name: 'LF2022 CBH test', mode: 'live' as const }, fill(grid: { canopyBaseHeightM: Float32Array }) { const control = controls.crown.shift(); onStatus?.({ mode: 'loading', detail: 'loading CBH · MIXED-VINTAGE', coveredBurnableCells: 0 }); const complete = () => { grid.canopyBaseHeightM.fill(5); onStatus?.({ mode: 'ready', detail: 'LF2022 CBH complete · MIXED-VINTAGE', coveredBurnableCells: grid.canopyBaseHeightM.length }); }; if (!control) { complete(); return; } return control.promise.then(complete, (error) => { onStatus?.({ mode: 'unavailable', detail: `${error.message} · MIXED-VINTAGE`, coveredBurnableCells: 0 }); throw error; }); } }) }));
+
 import { getEngine, useSimStore, waitForGeneration } from '../../state/store';
 import { ConstantEnvironmentField } from '../types';
 
 beforeAll(async () => { await getEngine().ready; await waitForGeneration(); });
-beforeEach(() => { controls.elevation.length = 0; controls.fuel.length = 0; controls.evt.length = 0; useSimStore.getState().cancelReplacement(); useSimStore.getState().setViewBbox(TEST_VIEW_BBOX); });
+beforeEach(() => { controls.elevation.length = 0; controls.fuel.length = 0; controls.evt.length = 0; controls.crown.length = 0; useSimStore.getState().cancelReplacement(); useSimStore.getState().setViewBbox(TEST_VIEW_BBOX); });
 afterEach(() => { useSimStore.getState().pause(); });
 
 describe('atomic private-to-published input generations', () => {
@@ -170,6 +172,41 @@ describe('atomic private-to-published input generations', () => {
     expect(second?.artifacts).toEqual(first?.artifacts);
     expect(second?.inputs).toEqual(first?.inputs);
     expect(getEngine().grid.evt).toEqual(firstInputs);
+  });
+
+  it('waits for the configured CBH provider to settle before atomically publishing crown status', async () => {
+    const prior = getEngine();
+    const crown = deferred();
+    controls.crown.push(crown);
+    useSimStore.getState().captureViewArea();
+    await Promise.resolve();
+    expect(useSimStore.getState().engineStatus).toBe('superseded');
+    expect(getEngine()).toBe(prior);
+    crown.resolve();
+    await waitForGeneration();
+    expect(useSimStore.getState()).toMatchObject({
+      engineStatus: 'ready',
+      crownData: { mode: 'ready', coveredBurnableCells: expect.any(Number) },
+    });
+    expect(getEngine().crownStatus).toBe('ready');
+  });
+
+  it('publishes ordinary surface simulation with an explicit unavailable crown diagnostic after CBH failure', async () => {
+    const prior = getEngine();
+    const crown = deferred();
+    controls.crown.push(crown);
+    useSimStore.getState().captureViewArea();
+    crown.reject(new Error('LF2022 CBH coverage failure'));
+    await waitForGeneration();
+    expect(getEngine()).not.toBe(prior);
+    expect(useSimStore.getState()).toMatchObject({
+      engineStatus: 'ready',
+      crownData: { mode: 'unavailable', coveredBurnableCells: 0 },
+    });
+    expect(useSimStore.getState().crownData?.detail).toContain('LF2022 CBH coverage failure');
+    expect(getEngine().crownStatus).toBe('unavailable');
+    expect(getEngine().ignite(0, 0)).toBe(true);
+    getEngine().resetFires();
   });
 
   it('reports a durable capture storage failure without changing the published generation', async () => {

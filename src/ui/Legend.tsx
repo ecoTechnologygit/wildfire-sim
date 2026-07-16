@@ -3,6 +3,7 @@ import { FUEL_GROUPS } from '../engine/types';
 import { elevationLegendTicks } from './elevationLayer';
 import { MOISTURE_SCALES, type MoistureClass } from './moistureLayer';
 import { FBFM40_ALBINI_APPROXIMATION_DISCLOSURE } from '../engine/spotting';
+import { CROWN_INITIATION_DISCLOSURE, CROWN_MIXED_VINTAGE_PROVENANCE } from '../engine/crown';
 
 const GROUP_ORDER = [
   'grass', 'grass_shrub', 'shrub', 'timber_understory', 'timber_litter', 'slash', 'water', 'developed', 'barren',
@@ -61,6 +62,11 @@ export function Legend() {
       <div className="legend-row" aria-label="Fire state legend">
         <span className="lg-chip"><span className="lg-swatch lg-active" /> ACTIVE FIRE</span>
         <span className="lg-chip"><span className="lg-swatch" style={{ background: 'rgb(24,19,15)' }} /> BURNED</span>
+      </div>
+      <div className="legend-row" aria-label="Crown initiation diagnostic legend">
+        <span className="lg-chip"><span className="lg-swatch" style={{ background: 'rgb(255,64,210)' }} /> CROWN-INITIATED SOURCE</span>
+        <span className="lg-chip">{CROWN_INITIATION_DISCLOSURE}</span>
+        <span className="lg-chip">{CROWN_MIXED_VINTAGE_PROVENANCE}</span>
       </div>
       {displayMode === 'fuel' && (
         <div className="legend-row" aria-label="LANDFIRE fuel groups">

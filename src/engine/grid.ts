@@ -48,6 +48,14 @@ export class SimGrid {
   readonly elevation: Float32Array;
   /** LF2024 EVT thematic code; -9999 means unavailable/nodata. */
   readonly evt: Int16Array;
+  /** LF2022 canopy base height in metres; NaN means unavailable/nodata. */
+  readonly canopyBaseHeightM: Float32Array;
+  /** Last source-threshold classification and rejection reason per evaluated source. */
+  readonly crownClassification: Uint8Array;
+  readonly crownDiagnosticReason: Uint8Array;
+  /** Frozen-frontier source and tick that produced the retained classification. */
+  readonly crownSourceCell: Int32Array;
+  readonly crownEvaluationTick: Int32Array;
   /** Last ignition mechanism: 0 none, 1 local, 2 ember, 3 both. */
   readonly ignitionAttribution: Uint8Array;
   /** Source cell for the last ember ignition; -1 when none. */
@@ -83,6 +91,11 @@ export class SimGrid {
     this.burnTimer = new Uint16Array(this.size);
     this.ignitionTick = new Int32Array(this.size).fill(-1);
     this.evt = new Int16Array(this.size).fill(-9999);
+    this.canopyBaseHeightM = new Float32Array(this.size).fill(Number.NaN);
+    this.crownClassification = new Uint8Array(this.size);
+    this.crownDiagnosticReason = new Uint8Array(this.size);
+    this.crownSourceCell = new Int32Array(this.size).fill(-1);
+    this.crownEvaluationTick = new Int32Array(this.size).fill(-1);
     this.ignitionAttribution = new Uint8Array(this.size);
     this.emberSourceCell = new Int32Array(this.size).fill(-1);
     this.localSourceCell = new Int32Array(this.size).fill(-1);

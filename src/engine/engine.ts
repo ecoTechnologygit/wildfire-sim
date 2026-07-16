@@ -16,6 +16,13 @@ import {
   FBFM40_ALBINI_APPROXIMATION_DISCLOSURE,
   SPHERICAL_PROXY_DISCLOSURE,
 } from './spotting';
+import {
+  CROWN_INITIATION_DISCLOSURE,
+  CROWN_MIXED_VINTAGE_PROVENANCE,
+  CrownEventRing,
+  classifyCrownInitiationInto,
+  type CrownThresholdResult,
+} from './crown';
 import type { ProviderSet } from './data/providers';
 import { computeRiskScore } from './risk';
 import {
@@ -31,7 +38,7 @@ import {
   type SimTuning,
   type TickStats,
 } from './types';
-import { hasRothermelFuelModel, midflameWindSpeedMps, rothermelResult, rothermelSpreadRateMPerMin, type DeadFuelMoisturePct } from './rothermel';
+import { byramFirelineIntensityMWPerM, hasRothermelFuelModel, midflameWindSpeedMps, rothermelSpreadRateMPerMin, type DeadFuelMoisturePct } from './rothermel';
 
 export type EnginePublicationStatus = 'private' | 'published' | 'superseded' | 'disposed';
 
@@ -79,6 +86,8 @@ export class SimulationEngine {
   readonly ready: Promise<void>;
   /** EVT remains background for local engine consumers; manifest owners may await it explicitly. */
   readonly spottingReady: Promise<void>;
+  /** CBH remains background for surface-only consumers; manifest owners require it explicitly. */
+  readonly crownReady: Promise<void>;
   readiness: 'loading' | 'ready' | 'error' = 'loading';
   readinessError: Error | null = null;
 
@@ -96,6 +105,11 @@ export class SimulationEngine {
   readonly spottingDisclosure = SPHERICAL_PROXY_DISCLOSURE;
   /** Policy disclosure retained with UI and every inspected ember event. */
   readonly spottingAlbiniApproximationDisclosure = FBFM40_ALBINI_APPROXIMATION_DISCLOSURE;
+  crownStatus: 'unavailable' | 'loading' | 'ready' = 'unavailable';
+  crownError: string | null = null;
+  readonly crownEvents = new CrownEventRing();
+  readonly crownDisclosure = CROWN_INITIATION_DISCLOSURE;
+  readonly crownMixedVintageProvenance = CROWN_MIXED_VINTAGE_PROVENANCE;
   /** Provider ownership is generation-scoped; dispose aborts replaced async work. */
   private readonly providers: ProviderSet;
   private readonly publicationLifecycle: EnginePublicationLifecycle;
@@ -116,6 +130,14 @@ export class SimulationEngine {
   private readonly sourceAirTemp: Float64Array;
   private readonly sourceWindTowardE: Float64Array;
   private readonly sourceWindTowardN: Float64Array;
+  /** Once-per-source Byram result, reused by crown and ember diagnostics. */
+  private readonly sourceByramIntensityMWPerM: Float64Array;
+  private readonly crownThresholdResult: CrownThresholdResult = {
+    classification: 0,
+    reason: 0,
+    intensityKWPerM: Number.NaN,
+    criticalIntensityKWPerM: Number.NaN,
+  };
   /** Terrain gradient prepared once after elevation loads; indexed per source cell. */
   private readonly slopeGrade: Float32Array;
   private readonly slopeTowardE: Float32Array;
@@ -170,6 +192,7 @@ export class SimulationEngine {
     this.sourceAirTemp = new Float64Array(this.grid.size);
     this.sourceWindTowardE = new Float64Array(this.grid.size);
     this.sourceWindTowardN = new Float64Array(this.grid.size);
+    this.sourceByramIntensityMWPerM = new Float64Array(this.grid.size);
     this.slopeTowardE = new Float32Array(this.grid.size);
     this.slopeTowardN = new Float32Array(this.grid.size);
     this.localProposal = new Uint8Array(this.grid.size);
@@ -232,6 +255,33 @@ export class SimulationEngine {
     // Keep background/provider disposal rejections observed for local-engine
     // consumers; manifest owners still await `spottingReady` fail-closed.
     void this.spottingReady.catch(() => undefined);
+    if (opts.providers.crown) {
+      this.crownStatus = 'loading';
+      const complete = () => { this.crownStatus = 'ready'; };
+      const fail = (error: unknown) => {
+        this.crownStatus = 'unavailable';
+        this.crownError = error instanceof Error ? error.message : String(error);
+        throw error;
+      };
+      if (rasterPrerequisites.length === 0) {
+        try {
+          const work = opts.providers.crown.fill(this.grid);
+          this.crownReady = work && typeof work.then === 'function'
+            ? work.then(complete, fail)
+            : (complete(), Promise.resolve());
+        } catch (error) {
+          this.crownReady = Promise.reject(error).then(complete, fail);
+        }
+      } else {
+        this.crownReady = Promise.all(rasterPrerequisites)
+          .then(() => opts.providers.crown!.fill(this.grid))
+          .then(complete, fail);
+      }
+    } else {
+      this.crownReady = Promise.resolve();
+    }
+    // Crown-provider failure is fail-closed for classification, not surface simulation.
+    void this.crownReady.catch(() => undefined);
     if (pending.length === 0) {
       try {
         this.finishPreparation();
@@ -277,6 +327,7 @@ export class SimulationEngine {
     this.providers.fuel.dispose?.();
     this.providers.deadFuelMoisture.dispose?.();
     this.providers.spottingEligibility?.dispose?.();
+    this.providers.crown?.dispose?.();
   }
 
 
@@ -409,9 +460,58 @@ export class SimulationEngine {
       }
     }
 
-    // Phase 2: research-only nonlocal candidates. A sorted, frozen source
+    // Phase 2: observational crown-initiation classification. Every source is
+    // visited in sorted frozen-frontier order, and the typed source/ring
+    // diagnostics never participate in local or nonlocal proposal commits.
+    for (const from of this.emberFrontier) {
+      this.localEnv.windSpeedMps = this.sourceWindSpeed[from]!;
+      this.localEnv.windFromDeg = this.sourceWindFrom[from]!;
+      this.localEnv.relHumidityPct = this.sourceHumidity[from]!;
+      this.localEnv.airTempC = this.sourceAirTemp[from]!;
+      ctx.windTowardE = this.sourceWindTowardE[from]!;
+      ctx.windTowardN = this.sourceWindTowardN[from]!;
+      const sourceRosMPerMin = rothermelSpreadRateMPerMin(
+        fuel[from],
+        grid.deadFuelMoisture1hPct[from] as DeadFuelMoisturePct,
+        grid.deadFuelMoisture10hPct[from] as DeadFuelMoisturePct,
+        grid.deadFuelMoisture100hPct[from] as DeadFuelMoisturePct,
+        midflameWindSpeedMps(fuel[from], this.localEnv.windSpeedMps),
+        ctx.windTowardE, ctx.windTowardN,
+        this.slopeGrade[from], this.slopeTowardE[from], this.slopeTowardN[from],
+        ctx.windTowardE, ctx.windTowardN,
+      );
+      const intensityMWPerM = byramFirelineIntensityMWPerM(
+        fuel[from],
+        grid.deadFuelMoisture1hPct[from] as DeadFuelMoisturePct,
+        grid.deadFuelMoisture10hPct[from] as DeadFuelMoisturePct,
+        grid.deadFuelMoisture100hPct[from] as DeadFuelMoisturePct,
+        sourceRosMPerMin,
+      );
+      this.sourceByramIntensityMWPerM[from] = intensityMWPerM;
+      classifyCrownInitiationInto(
+        this.crownThresholdResult,
+        grid.canopyBaseHeightM[from],
+        intensityMWPerM,
+        this.crownStatus === 'ready',
+      );
+      grid.crownClassification[from] = this.crownThresholdResult.classification;
+      grid.crownDiagnosticReason[from] = this.crownThresholdResult.reason;
+      grid.crownSourceCell[from] = from;
+      grid.crownEvaluationTick[from] = this.tick;
+      this.crownEvents.push(
+        this.tick,
+        from,
+        grid.canopyBaseHeightM[from],
+        intensityMWPerM,
+        this.crownThresholdResult.criticalIntensityKWPerM,
+        this.crownThresholdResult.classification,
+        this.crownThresholdResult.reason,
+      );
+    }
+
+    // Phase 3: research-only nonlocal candidates. A sorted, frozen source
     // order and source-addressed ember stream make this independent of local
-    // traversal while using the exact local sample captured above.
+    // traversal while using the exact local sample and source intensity above.
     if (spottingActive) for (const from of this.emberFrontier) {
       const row = grid.rowOf(from);
       const col = grid.colOf(from);
@@ -430,15 +530,7 @@ export class SimulationEngine {
         this.emberEvents.push(this.tick, from, -1, 0, 0, windMps, grid.evt[from]!, EmberCalibrationProvenanceCode.GroupLevelEligibility, EmberEventOutcome.Rejected, EmberDiagnosticReasonCode.NoUsableWind);
         continue;
       }
-      const sourceResult = rothermelResult(
-        fuel[from],
-        grid.deadFuelMoisture1hPct[from] as DeadFuelMoisturePct,
-        grid.deadFuelMoisture10hPct[from] as DeadFuelMoisturePct,
-        grid.deadFuelMoisture100hPct[from] as DeadFuelMoisturePct,
-        midflameWindSpeedMps(fuel[from], windMps),
-        ctx.windTowardE, ctx.windTowardN, this.slopeGrade[from], this.slopeTowardE[from], this.slopeTowardN[from], ctx.windTowardE, ctx.windTowardN,
-      );
-      const intensity = sourceResult.byramFirelineIntensityMWPerM;
+      const intensity = this.sourceByramIntensityMWPerM[from]!;
       if (!(intensity > 0) || !Number.isFinite(intensity)) {
         this.emberEvents.push(this.tick, from, -1, 0, intensity, windMps, grid.evt[from]!, EmberCalibrationProvenanceCode.GroupLevelEligibility, EmberEventOutcome.Rejected, EmberDiagnosticReasonCode.InvalidIntensity);
         continue;
@@ -527,6 +619,11 @@ export class SimulationEngine {
     this.grid.emberSourceCell.fill(-1);
     this.grid.localSourceCell.fill(-1);
     this.emberEvents.clear();
+    this.grid.crownClassification.fill(0);
+    this.grid.crownDiagnosticReason.fill(0);
+    this.grid.crownSourceCell.fill(-1);
+    this.grid.crownEvaluationTick.fill(-1);
+    this.crownEvents.clear();
     this.burning = [];
     this.burnedCount = 0;
     this.lastIgnited = 0;

@@ -6,6 +6,7 @@ import { Legend } from './ui/Legend';
 import { SimulationPanel } from './ui/panels/SimulationPanel';
 import { EnvironmentPanel } from './ui/panels/EnvironmentPanel';
 import { FactorsPanel } from './ui/panels/FactorsPanel';
+import { CrownDiagnosticsPanel } from './ui/panels/CrownDiagnosticsPanel';
 import { useSimStore } from './state/store';
 
 export function App() {
@@ -49,6 +50,7 @@ export function App() {
         </div>
         <aside className="rail">
           <SimulationPanel />
+          <CrownDiagnosticsPanel />
           <EnvironmentPanel />
           <FactorsPanel />
         </aside>
