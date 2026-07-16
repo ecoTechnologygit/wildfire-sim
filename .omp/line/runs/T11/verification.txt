@@ -30,3 +30,33 @@ Per-fix evidence (each fails on the pre-rework implementation):
    confirms the landed T8 superseded-until-recovery contract is untouched for non-wind failures.
 
 Worktree: clean, all work committed on line/T11.
+
+---
+
+T11 final mechanical repair verification (2026-07-16)
+
+Authorized scope (human answer, task.md): restore stats/gridInfo in publishState() with a
+regression test, plus three cosmetic corrections. No other change.
+
+1. store.ts publishState(): restored `stats: engine.stats()` and `gridInfo: gridInfoOf(engine)`
+   in the returned partial. New storeReadiness test 'publishes the fresh generation gridInfo and
+   stats after captureViewArea replaces the engine' asserts post-captureViewArea
+   useSimStore gridInfo deep-equals the replacement engine grid (rows/cols/cellSizeM/seed/bbox)
+   and stats equal the fresh engine's stats (tick 0), not the superseded run's ticked stats.
+   Prior-head proof: with src/state/store.ts reverted to HEAD (6359d91a) the test fails —
+   "expected { rows: 400, ... } to deeply equal { rows: 48, ... }" (stale default gridInfo).
+2. setTerrainWindField transient status now reads 'WFIELD-1.1' (was 'WFIELD-1.0').
+3. NONFOREST_ROUGHNESS_VERSION = 'Floors2021-nonforest-v1'; nonforestRoughness reference now
+   cites 'Floors et al. 2021 (WES 6:1379) nonforest roughness table' (was 'Floors 1994').
+4. CHARN0CK_* (zero) renamed CHARNOCK_* everywhere (windField.ts declarations + solveCharnock);
+   `grep -rn "CHARN0CK" src/` is empty.
+
+Focused matrix:
+`npx vitest run src/engine/__tests__/storeReadiness.test.ts src/engine/__tests__/storeWindRetention.test.ts src/engine/__tests__/storeWeather.test.ts src/engine/__tests__/storeInitialRecovery.test.ts src/engine/__tests__/storeOfflineFallback.test.ts src/engine/__tests__/storePortableImport.test.ts src/engine/__tests__/windField.test.ts src/engine/__tests__/windFieldRework.test.ts src/engine/__tests__/windProductionPreparation.test.ts src/engine/__tests__/windSeriesRoundTrip.test.ts src/engine/__tests__/windInputValidation.test.ts src/engine/__tests__/windIntegration.test.ts`
+Result: 12 files passed, 51 tests passed.
+
+Build:
+`npm run build`
+Result: tsc --noEmit and Vite production build passed.
+
+Worktree: clean, all work committed on line/T11.

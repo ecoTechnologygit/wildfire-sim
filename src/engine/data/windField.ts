@@ -3,9 +3,9 @@ import type { BBox, EnvironmentField, EnvironmentState } from '../types';
 export const WIND_FIELD_DISCLOSURE = 'NBM ~2.5 KM SYNOPTIC BOUNDARY · DIAGNOSTIC SOLVED 10 M FIELD · NOT A 30 M OBSERVATION/FORECAST · MASS-CONSISTENT, NOT CFD/EDDY ACCURATE' as const;
 export const WIND_FIELD_METHOD_VERSION = 'WFIELD-1.1-SHERMAN-FORTHOFER-3D';
 export const WIND_FIELD_KAPPA = 0.4;
-export const CHARN0CK_ALPHA = 0.018;
-export const CHARN0CK_GRAVITY = 9.80665;
-export const CHARN0CK_KINEMATIC_VISCOSITY = 1.5e-5;
+export const CHARNOCK_ALPHA = 0.018;
+export const CHARNOCK_GRAVITY = 9.80665;
+export const CHARNOCK_KINEMATIC_VISCOSITY = 1.5e-5;
 
 export interface WindBoundaryFrame {
   readonly validTimeMs: number;
@@ -110,14 +110,14 @@ export function forestRaupachRoughness(canopyHeightM: number, lai: number, const
 }
 export type NonforestClass = 'shrub' | 'grass' | 'crop' | 'urban' | 'snow' | 'bare';
 const NONFOREST_Z0_M: Readonly<Record<NonforestClass, number>> = Object.freeze({ shrub: 0.05, grass: 0.03, crop: 0.1, urban: 1, snow: 0.001, bare: 0.01 });
-export const NONFOREST_ROUGHNESS_VERSION = 'Floors1994-nonforest-v1';
-export function nonforestRoughness(kind: NonforestClass): { readonly z0M: number; readonly displacementM: 0; readonly version: string; readonly reference: string } { const z0M = NONFOREST_Z0_M[kind]; if (!(z0M > 0)) throw new Error(`unmapped nonforest class ${String(kind)}`); return { z0M, displacementM: 0, version: NONFOREST_ROUGHNESS_VERSION, reference: 'Floors 1994 nonforest roughness table' }; }
+export const NONFOREST_ROUGHNESS_VERSION = 'Floors2021-nonforest-v1';
+export function nonforestRoughness(kind: NonforestClass): { readonly z0M: number; readonly displacementM: 0; readonly version: string; readonly reference: string } { const z0M = NONFOREST_Z0_M[kind]; if (!(z0M > 0)) throw new Error(`unmapped nonforest class ${String(kind)}`); return { z0M, displacementM: 0, version: NONFOREST_ROUGHNESS_VERSION, reference: 'Floors et al. 2021 (WES 6:1379) nonforest roughness table' }; }
 export interface CharnockResult { readonly frictionVelocityMps: number; readonly z0M: number; readonly iterations: number; readonly converged: boolean; readonly method: string; }
 /** Neutral ocean/inland-water Charnock relation; inland use is explicitly an approximation. */
 export function solveCharnock(speed10Mps: number, options: { readonly tolerance?: number; readonly maxIterations?: number } = {}): CharnockResult {
   assertFinite(speed10Mps, 'water wind'); if (speed10Mps < 0) throw new Error('water wind cannot be negative'); if (speed10Mps === 0) return { frictionVelocityMps: 0, z0M: 0, iterations: 0, converged: true, method: 'Charnock-1955-inland-water-approximation' };
   const tolerance = options.tolerance ?? 1e-10; const maxIterations = options.maxIterations ?? 64; let uStar = Math.max(1e-6, speed10Mps * 0.04);
-  for (let iteration = 1; iteration <= maxIterations; iteration++) { const z0 = CHARN0CK_ALPHA * uStar * uStar / CHARN0CK_GRAVITY + 0.11 * CHARN0CK_KINEMATIC_VISCOSITY / uStar; if (!(z0 > 0 && z0 < 10) || !Number.isFinite(z0)) throw new Error('Charnock roughness is non-finite'); const next = speed10Mps * WIND_FIELD_KAPPA / Math.log(10 / z0); if (!(next > 0) || !Number.isFinite(next)) throw new Error('Charnock iteration diverged'); if (Math.abs(next - uStar) <= tolerance * Math.max(1, uStar)) return { frictionVelocityMps: next, z0M: CHARN0CK_ALPHA * next * next / CHARN0CK_GRAVITY + 0.11 * CHARN0CK_KINEMATIC_VISCOSITY / next, iterations: iteration, converged: true, method: 'Charnock-1955-inland-water-approximation' }; uStar = 0.5 * (uStar + next); }
+  for (let iteration = 1; iteration <= maxIterations; iteration++) { const z0 = CHARNOCK_ALPHA * uStar * uStar / CHARNOCK_GRAVITY + 0.11 * CHARNOCK_KINEMATIC_VISCOSITY / uStar; if (!(z0 > 0 && z0 < 10) || !Number.isFinite(z0)) throw new Error('Charnock roughness is non-finite'); const next = speed10Mps * WIND_FIELD_KAPPA / Math.log(10 / z0); if (!(next > 0) || !Number.isFinite(next)) throw new Error('Charnock iteration diverged'); if (Math.abs(next - uStar) <= tolerance * Math.max(1, uStar)) return { frictionVelocityMps: next, z0M: CHARNOCK_ALPHA * next * next / CHARNOCK_GRAVITY + 0.11 * CHARNOCK_KINEMATIC_VISCOSITY / next, iterations: iteration, converged: true, method: 'Charnock-1955-inland-water-approximation' }; uStar = 0.5 * (uStar + next); }
   throw new Error(`Charnock iteration failed to converge in ${maxIterations} iterations`);
 }
 function bilinearBoundary(frame: WindBoundaryFrame, row: number, col: number, rows: number, cols: number): [number, number] {

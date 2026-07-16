@@ -216,4 +216,25 @@ describe('atomic private-to-published input generations', () => {
     expect(useSimStore.getState().captureDetail).not.toBe('');
     expect(getEngine()).toBe(prior);
   });
+
+  it('publishes the fresh generation gridInfo and stats after captureViewArea replaces the engine', async () => {
+    const prior = getEngine();
+    prior.resetFires();
+    expect(prior.ignite(0, 0)).toBe(true);
+    prior.step();
+    expect(useSimStore.getState().stats.tick).toBeGreaterThan(0);
+    const staleStats = useSimStore.getState().stats;
+
+    useSimStore.getState().captureViewArea();
+    await waitForGeneration();
+
+    const replacement = getEngine();
+    expect(useSimStore.getState().engineStatus, useSimStore.getState().engineDetail).toBe('ready');
+    expect(replacement).not.toBe(prior);
+    const grid = replacement.grid;
+    expect(useSimStore.getState().gridInfo).toEqual({ rows: grid.rows, cols: grid.cols, cellSizeM: grid.cellSizeM, seed: grid.seed, bbox: grid.bbox });
+    expect(useSimStore.getState().stats).toEqual(replacement.stats());
+    expect(useSimStore.getState().stats.tick).toBe(0);
+    expect(useSimStore.getState().stats).not.toEqual(staleStats);
+  });
 });

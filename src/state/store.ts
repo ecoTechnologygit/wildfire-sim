@@ -504,6 +504,8 @@ function publishState(generation: Generation): Partial<SimStore> {
     env,
     risk: computeRisk(env),
     factors: factorViews(engine, environmentMode),
+    stats: engine.stats(),
+    gridInfo: gridInfoOf(engine),
     environmentMode,
     weatherStatus: environmentMode === 'live' ? 'live' : 'idle',
     weatherError: null,
@@ -668,7 +670,7 @@ export const useSimStore = create<SimStore>()((set, get) => {
         if (selection.series.frames.length !== 25) throw new Error('Terrain wind selection requires all 25 frames.');
         if (!selection.capture || !selection.mesh) throw new Error('Terrain wind selection requires raw NBM/MODIS/LF2022 capture inputs and a terrain mesh for fail-closed validation.');
         const env = { ...base.spec.env };
-        set({ windFieldStatus: 'terrain-solved', windFieldDetail: 'Preparing immutable WFIELD-1.0 terrain wind replacement…' });
+        set({ windFieldStatus: 'terrain-solved', windFieldDetail: 'Preparing immutable WFIELD-1.1 terrain wind replacement…' });
         rebuild({ ...base.spec.grid, bbox: { ...base.spec.grid.bbox } }, { terrainWind: selection, env, weather: manualWeather(env) });
       } catch (error) {
         set({ windFieldStatus: 'error', windFieldDetail: error instanceof Error ? error.message : String(error) });
