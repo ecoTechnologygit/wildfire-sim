@@ -1,5 +1,6 @@
 import type { CompleteProfile, CompleteProfileInputId, CompleteProfilePayloads } from './completeProfile';
-import type { WindFieldSeries } from './windField';
+import type { WindFieldFrame, WindFieldSeries } from './windField';
+import { WIND_FIELD_PROVIDER_ID } from './windFieldProvider';
 import { canonicalRunManifest, GRID_NORMALIZED_ARTIFACT_NAMES, parseRunManifest, type NormalizedArtifactName, type RunManifest, type RunManifestDraft, finalizeRunManifest } from './runManifest';
 import { sha256 } from './moistureStorage';
 import { ownPreparedProviderResult, type PreparedProviderResult } from './providers';
@@ -248,12 +249,37 @@ interface EncodedWindSeries {
   readonly cols: number;
   readonly cellCount: number;
   readonly validTimesMs: readonly number[];
-  readonly horizonStartMs?: number;
-  readonly horizonEndMs?: number;
-  readonly frameHashes?: readonly string[];
+  readonly horizonStartMs: number;
+  readonly horizonEndMs: number;
+  readonly frameHashes: readonly string[];
   readonly frames: readonly { readonly validTimeMs: number; readonly eastMps: readonly number[]; readonly northMps: readonly number[]; readonly verticalMps: readonly number[]; readonly levels: number }[];
   readonly diagnostics: WindFieldSeries['diagnostics'];
   readonly provenance: Readonly<Record<string, unknown>>;
+}
+/** Canonical solved-frame identity: SHA-256 over east|north|vertical Float32 bytes, identical for manifest, encode, and decode. */
+export async function windFrameHash(frame: WindFieldFrame): Promise<string> {
+  const merged = new Uint8Array(frame.eastMps.byteLength + frame.northMps.byteLength + frame.verticalMps.byteLength);
+  merged.set(new Uint8Array(frame.eastMps.buffer, frame.eastMps.byteOffset, frame.eastMps.byteLength), 0);
+  merged.set(new Uint8Array(frame.northMps.buffer, frame.northMps.byteOffset, frame.northMps.byteLength), frame.eastMps.byteLength);
+  merged.set(new Uint8Array(frame.verticalMps.buffer, frame.verticalMps.byteOffset, frame.verticalMps.byteLength), frame.eastMps.byteLength + frame.northMps.byteLength);
+  return sha256(merged.buffer as ArrayBuffer);
+}
+/** Canonical export encoding: serializes horizon bounds and all 25 canonical frame hashes so decode succeeds and replay is exact. */
+export async function encodeWindSeries(series: WindFieldSeries): Promise<ArrayBuffer> {
+  const frameHashes = await Promise.all(series.frames.map((frame) => windFrameHash(frame)));
+  const payload: EncodedWindSeries = {
+    rows: series.rows,
+    cols: series.cols,
+    cellCount: series.cellCount,
+    validTimesMs: [...series.validTimesMs],
+    horizonStartMs: series.validTimesMs[0],
+    horizonEndMs: series.validTimesMs[series.validTimesMs.length - 1],
+    frameHashes,
+    frames: series.frames.map((frame) => ({ validTimeMs: frame.validTimeMs, eastMps: [...frame.eastMps], northMps: [...frame.northMps], verticalMps: [...frame.verticalMps], levels: frame.levels })),
+    diagnostics: series.diagnostics,
+    provenance: series.provenance,
+  };
+  return textEncoder.encode(JSON.stringify(payload)).buffer as ArrayBuffer;
 }
 export async function decodeWindSeries(bytes: ArrayBuffer, expected?: NonNullable<RunManifest['windField']>, expectedSha256?: string): Promise<WindFieldSeries> {
   let parsedValue: unknown;
@@ -262,7 +288,9 @@ export async function decodeWindSeries(bytes: ArrayBuffer, expected?: NonNullabl
   const parsed = parsedValue as EncodedWindSeries;
   if (!Number.isSafeInteger(parsed.rows) || !Number.isSafeInteger(parsed.cols) || !Number.isSafeInteger(parsed.cellCount) || parsed.rows < 1 || parsed.cols < 1 || parsed.cellCount !== parsed.rows * parsed.cols || parsed.cellCount > 2_000_000 || !Array.isArray(parsed.validTimesMs) || parsed.validTimesMs.length !== 25 || !Array.isArray(parsed.frames) || parsed.frames.length !== 25 || !Array.isArray(parsed.diagnostics) || parsed.diagnostics.length !== 25) throw new RunBundleError('solved wind series requires exactly 25 frames and diagnostics');
   if (expectedSha256 && await sha256(bytes) !== expectedSha256) throw new RunBundleError('solved wind artifact hash binding is invalid');
-  if (expected && (parsed.validTimesMs[0] !== expected.horizonStartMs || parsed.validTimesMs.at(-1) !== expected.horizonEndMs || expected.frameHashes.length !== 25)) throw new RunBundleError('solved wind horizon/frame-count binding is invalid');
+  if (!Number.isSafeInteger(parsed.horizonStartMs) || !Number.isSafeInteger(parsed.horizonEndMs) || parsed.horizonStartMs !== parsed.validTimesMs[0] || parsed.horizonEndMs !== parsed.validTimesMs.at(-1)) throw new RunBundleError('solved wind serialized horizon does not bind its valid times');
+  if (!Array.isArray(parsed.frameHashes) || parsed.frameHashes.length !== 25 || parsed.frameHashes.some((hash) => typeof hash !== 'string' || !/^[a-f0-9]{64}$/.test(hash))) throw new RunBundleError('solved wind frame hash binding is invalid');
+  if (expected && (parsed.horizonStartMs !== expected.horizonStartMs || parsed.horizonEndMs !== expected.horizonEndMs || expected.frameHashes.length !== 25)) throw new RunBundleError('solved wind horizon/frame-count binding is invalid');
   const times = parsed.validTimesMs.map((time, index) => { if (!Number.isSafeInteger(time) || (index > 0 && time <= parsed.validTimesMs[index - 1])) throw new RunBundleError('solved wind valid times are not strictly increasing'); return time; });
   const frames = parsed.frames.map((frame, index) => {
     if (!Number.isSafeInteger(frame.validTimeMs) || frame.validTimeMs !== times[index] || !Number.isSafeInteger(frame.levels) || frame.levels < 2 || !Array.isArray(frame.eastMps) || !Array.isArray(frame.northMps) || !Array.isArray(frame.verticalMps) || frame.eastMps.length !== parsed.cellCount || frame.northMps.length !== parsed.cellCount || frame.verticalMps.length !== parsed.cellCount * frame.levels) throw new RunBundleError(`solved wind frame ${index} geometry is malformed`);
@@ -274,13 +302,10 @@ export async function decodeWindSeries(bytes: ArrayBuffer, expected?: NonNullabl
     if (!diagnostic || diagnostic.converged !== true || !Number.isFinite(diagnostic.residualLInf) || diagnostic.residualLInf < 0 || diagnostic.mesh.rows !== parsed.rows || diagnostic.mesh.cols !== parsed.cols || diagnostic.mesh.levels !== frames[index].levels || diagnostic.mesh.levelFractions.length !== frames[index].levels || diagnostic.mesh.levelFractions[0] !== 0 || diagnostic.mesh.levelFractions.at(-1) !== 1 || !Number.isFinite(diagnostic.mesh.topHeightM) || diagnostic.mesh.topHeightM <= 0 || !Number.isFinite(diagnostic.memoryBytes) || diagnostic.memoryBytes <= 0) throw new RunBundleError(`solved wind diagnostic ${index} is invalid`);
   }
   if (typeof parsed.provenance?.methodVersion !== 'string' || parsed.provenance.methodVersion.length === 0 || parsed.provenance.heightM !== 10 || typeof parsed.provenance.equation !== 'string' || typeof parsed.provenance.boundary !== 'string') throw new RunBundleError('solved wind provenance is incomplete');
-  if (expected) {
-    if (!parsed.frameHashes || parsed.frameHashes.length !== 25) throw new RunBundleError('solved wind frame hash binding is invalid');
-    for (let index = 0; index < 25; index++) {
-      const hash = expected.frameHashes[index];
-      const actual = await sha256(new Uint8Array([...new Uint8Array(frames[index].eastMps.buffer), ...new Uint8Array(frames[index].northMps.buffer), ...new Uint8Array(frames[index].verticalMps.buffer)]).buffer as ArrayBuffer);
-      if (typeof hash !== 'string' || !/^[a-f0-9]{64}$/.test(hash) || parsed.frameHashes[index] !== hash || actual !== hash) throw new RunBundleError('solved wind frame hash binding is invalid');
-    }
+  for (let index = 0; index < 25; index++) {
+    const actual = await windFrameHash(frames[index]);
+    if (parsed.frameHashes[index] !== actual) throw new RunBundleError('solved wind frame hash binding is invalid');
+    if (expected && expected.frameHashes[index] !== actual) throw new RunBundleError('solved wind frame hash binding is invalid');
   }
   return Object.freeze({ rows: parsed.rows, cols: parsed.cols, cellCount: parsed.cellCount, validTimesMs: Object.freeze(times), frames: Object.freeze(frames), diagnostics: Object.freeze([...parsed.diagnostics]), provenance: Object.freeze({ ...parsed.provenance }) });
 }
@@ -360,6 +385,7 @@ async function normalizedProfile(manifest: RunManifest, bytesByPath: Readonly<Re
   const solvedWindIdentity = manifest.bundleArtifacts.find((artifact) => artifact.role === 'raw' && artifact.sourceRelationship.sourceRole === 'windField' && artifact.name === 'solved-series');
   if ((manifest.windField !== undefined) !== (solvedWindArtifact !== undefined) || (manifest.windField !== undefined) !== (solvedWindIdentity !== undefined)) throw new RunBundleError('wind manifest/provider/raw solved artifact declarations are not in parity');
   const windField = solvedWindArtifact && manifest.windField ? await decodeWindSeries(solvedWindArtifact.bytes, manifest.windField, solvedWindIdentity!.sha256) : undefined;
+  if (windField && manifest.providers.windField.providerId !== WIND_FIELD_PROVIDER_ID) throw new RunBundleError('wind provider identity does not bind the solved-field provider');
   return {
     manifest: {
       schemaVersion: 1,
@@ -372,7 +398,7 @@ async function normalizedProfile(manifest: RunManifest, bytesByPath: Readonly<Re
         moisture: { id: inputId('moisture'), mode: 'captured', validTimesMs: [...manifest.providers.moisture.validTimesMs] },
         evt: { id: inputId('evt'), mode: 'captured', validTimesMs: [...manifest.providers.evt.validTimesMs] },
         weather: { id: inputId('weather'), mode: 'captured', validTimesMs: [...manifest.providers.weather.validTimesMs] },
-        ...(windField ? { windField: { id: 'captured-environment' as const, mode: 'captured' as const, validTimesMs: [...windField.validTimesMs] } } : {}),
+        ...(windField ? { windField: { id: WIND_FIELD_PROVIDER_ID, mode: 'captured' as const, validTimesMs: [...windField.validTimesMs] } } : {}),
       },
       configuration: manifest.configuration,
       artifacts: {

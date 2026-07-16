@@ -5,6 +5,8 @@ export const LF2022_CH_NATIVE_RESOLUTION_M = 30;
 export const LF2022_CH_PIXEL_TYPE = 'S16' as const;
 export const LF2022_CH_NODATA = -9999;
 export const LF2022_CH_RAW_UNITS = 'metres × 10' as const;
+/** Exact official GeoTIFF delivery types; generic binary/application/octet-stream is rejected. */
+export const LF2022_CH_OFFICIAL_CONTENT_TYPES: readonly string[] = Object.freeze(['image/tiff', 'application/geotiff']);
 export interface CanopyHeightMetadata { readonly dataset: 'LF2022_CH_CONUS'; readonly pixelType: 'S16'; readonly nodata: -9999; readonly resolutionM: 30; readonly units: 'metres × 10'; readonly crs: string; readonly width: number; readonly height: number; readonly west: number; readonly south: number; readonly east: number; readonly north: number; readonly sourceUrl: string; readonly earthdataProduct: string; readonly geotransform: readonly [number, number, number, number, number, number]; readonly sourceCellIds: readonly string[]; readonly sourceCoverage: string; }
 export interface CanopyHeightImport { readonly metadata: CanopyHeightMetadata; readonly rawBytes: ArrayBuffer; readonly rawSha256: string; readonly rawValues: Int16Array; readonly heightM: Float32Array; }
 function reject(detail: string): never { throw new Error(`LF2022 canopy height rejected: ${detail}`); }
@@ -22,7 +24,7 @@ export async function validateLf2022CanopyHeight(input: { readonly metadata: Can
   if (input.targetBbox && (m.west > input.targetBbox.west || m.east < input.targetBbox.east || m.south > input.targetBbox.south || m.north < input.targetBbox.north)) reject('canopy raster does not cover bbox');
   if (!(input.rawBytes instanceof ArrayBuffer) || input.rawBytes.byteLength < 16) reject('raw canopy bytes missing');
   if (input.declaredByteLength === undefined || input.declaredByteLength !== input.rawBytes.byteLength) reject('declared raw byte length is required and incorrect');
-  if (input.contentType === undefined || !/(tiff|geotiff|binary)/i.test(input.contentType)) reject('raw content type is not canopy raster');
+  if (input.contentType === undefined || !LF2022_CH_OFFICIAL_CONTENT_TYPES.includes(input.contentType.toLowerCase())) reject(`raw content type ${String(input.contentType)} is not an official GeoTIFF type`);
   if (input.expectedSha256 === undefined || !/^[a-f0-9]{64}$/.test(input.expectedSha256)) reject('expected raw canopy hash is required');
   const digest = await sha256(input.rawBytes);
   if (input.expectedSha256 !== digest) reject('raw canopy hash mismatch');
@@ -36,4 +38,4 @@ export async function validateLf2022CanopyHeight(input: { readonly metadata: Can
   }
   return Object.freeze({ metadata: Object.freeze({ ...m }), rawBytes: input.rawBytes.slice(0), rawSha256: digest, rawValues: raw, heightM: height });
 }
-export function containingCanopyHeight(imported: CanopyHeightImport, lat: number, lng: number): number { const m = imported.metadata; if (lng < m.west || lng > m.east || lat < m.south || lat > m.north) reject('canopy coordinate outside subset'); const col = Math.min(m.width - 1, Math.floor((lng - m.west) / (m.east - m.west) * m.width)); const row = Math.min(m.height - 1, Math.floor((m.north - lat) / (m.north - m.south) * m.height)); const value = imported.heightM[row * m.width + col]; if (!Number.isFinite(value)) reject('canopy nodata at requested cell'); return value; }
+export function containingCanopyCell(imported: CanopyHeightImport, lat: number, lng: number): { readonly index: number; readonly id: string; readonly heightM: number } { const m = imported.metadata; if (lng < m.west || lng > m.east || lat < m.south || lat > m.north) reject('canopy coordinate outside subset'); const col = Math.min(m.width - 1, Math.floor((lng - m.west) / (m.east - m.west) * m.width)); const row = Math.min(m.height - 1, Math.floor((m.north - lat) / (m.north - m.south) * m.height)); const index = row * m.width + col; const value = imported.heightM[index]; if (!Number.isFinite(value)) reject('canopy nodata at requested cell'); return { index, id: m.sourceCellIds[index], heightM: value }; }

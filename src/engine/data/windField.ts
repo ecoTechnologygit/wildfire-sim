@@ -23,11 +23,13 @@ export interface WindFieldFrame {
   readonly levels: number;
   readonly frameHash?: string;
 }
+export type WindSurfaceSource = 'forest-raupach' | 'nonforest-class' | 'water-charnock';
 export interface WindSurfaceProperties {
   readonly z0M: Float32Array;
   readonly displacementM: Float32Array;
   readonly frictionVelocityMps: Float32Array;
-  readonly source: 'forest-raupach' | 'nonforest-floors' | 'water-charnock';
+  /** Per-cell derivation label; z0M may be exactly 0 only for zero-wind water-charnock cells. */
+  readonly sources: readonly WindSurfaceSource[];
 }
 export interface WindOutputLevel {
   readonly lower: number;
@@ -80,19 +82,31 @@ function assertBoundary(frame: WindBoundaryFrame): void {
   for (let i = 0; i < frame.eastMps.length; i++) { assertFinite(frame.eastMps[i], 'east wind'); assertFinite(frame.northMps[i], 'north wind'); }
 }
 
-/** Floors/Raupach 1994 source-consistent parenthesized canopy relations. */
-export interface RaupachRoughnessResult { readonly z0M: number; readonly displacementM: number; readonly lambda: number; readonly method: string; readonly constants: { readonly cd: number; readonly lambdaFactor: number; readonly kappa: number }; readonly reference: { readonly primary: string; readonly derived: string }; }
-export function forestRaupachRoughness(canopyHeightM: number, lai: number, constants: { readonly cd?: number; readonly lambdaFactor?: number } = {}): RaupachRoughnessResult {
+/**
+ * Raupach (1994) canopy displacement/roughness as implemented by Floors et al.
+ * (WES, Eq. 5–8): a = √(2·c_d1·λ), b = (1 − exp(−a))/a, d/h = 1 − b,
+ * γ = u_star/U_h = min(√(C_S + C_R·λ), γ_max), z0/h = b·exp(−κ/γ − Ψ_h).
+ * λ is the frontal area index, taken as LAI/2 (lambdaFactor = 0.5).
+ */
+export const RAUPACH_CD1 = 7.5;
+export const RAUPACH_CS = 0.003;
+export const RAUPACH_CR = 0.3;
+export const RAUPACH_GAMMA_MAX = 0.3;
+export const RAUPACH_PSI_H = 0.193;
+export interface RaupachRoughnessResult { readonly z0M: number; readonly displacementM: number; readonly lambda: number; readonly gamma: number; readonly method: string; readonly constants: { readonly cd1: number; readonly cs: number; readonly cr: number; readonly gammaMax: number; readonly psiH: number; readonly lambdaFactor: number; readonly kappa: number }; readonly reference: { readonly primary: string; readonly derived: string }; }
+export function forestRaupachRoughness(canopyHeightM: number, lai: number, constants: { readonly lambdaFactor?: number } = {}): RaupachRoughnessResult {
   assertFinite(canopyHeightM, 'canopy height'); assertFinite(lai, 'LAI');
   if (!(canopyHeightM > 0 && canopyHeightM <= 100) || !(lai > 0 && lai <= 12)) throw new Error('forest height/LAI outside Raupach validity bounds');
-  const cd = constants.cd ?? 0.2; const lambdaFactor = constants.lambdaFactor ?? 0.5;
-  if (!(cd > 0 && cd <= 2) || !(lambdaFactor > 0 && lambdaFactor <= 2)) throw new Error('Raupach constants outside validity bounds');
+  const lambdaFactor = constants.lambdaFactor ?? 0.5;
+  if (!(lambdaFactor > 0 && lambdaFactor <= 2)) throw new Error('Raupach frontal-area factor outside validity bounds');
   const lambda = lambdaFactor * lai;
-  const attenuation = Math.exp(-Math.sqrt(cd * lambda));
-  const displacementM = canopyHeightM * (1 - attenuation);
-  const z0M = canopyHeightM * attenuation * Math.exp(-WIND_FIELD_KAPPA / Math.sqrt(cd * lambda));
+  const a = Math.sqrt(2 * RAUPACH_CD1 * lambda);
+  const b = (1 - Math.exp(-a)) / a;
+  const displacementM = canopyHeightM * (1 - b);
+  const gamma = Math.min(Math.sqrt(RAUPACH_CS + RAUPACH_CR * lambda), RAUPACH_GAMMA_MAX);
+  const z0M = canopyHeightM * b * Math.exp(-WIND_FIELD_KAPPA / gamma - RAUPACH_PSI_H);
   if (!(z0M > 0) || !Number.isFinite(z0M) || displacementM < 0 || displacementM >= canopyHeightM) throw new Error('Raupach roughness is non-finite');
-  return { z0M, displacementM, lambda, method: 'Floors1994-Raupach1994-parenthesized', constants: { cd, lambdaFactor, kappa: WIND_FIELD_KAPPA }, reference: { primary: 'Raupach 1994 canopy drag/displacement', derived: 'Floors et al. roughness implementation' } };
+  return { z0M, displacementM, lambda, gamma, method: 'Raupach1994-Floors-WES-Eq5-8', constants: { cd1: RAUPACH_CD1, cs: RAUPACH_CS, cr: RAUPACH_CR, gammaMax: RAUPACH_GAMMA_MAX, psiH: RAUPACH_PSI_H, lambdaFactor, kappa: WIND_FIELD_KAPPA }, reference: { primary: 'Raupach 1994 (BLM 71) drag-partition displacement/roughness', derived: 'Floors et al. WES Eq. 5–8 implementation' } };
 }
 export type NonforestClass = 'shrub' | 'grass' | 'crop' | 'urban' | 'snow' | 'bare';
 const NONFOREST_Z0_M: Readonly<Record<NonforestClass, number>> = Object.freeze({ shrub: 0.05, grass: 0.03, crop: 0.1, urban: 1, snow: 0.001, bare: 0.01 });
@@ -138,12 +152,16 @@ export function solveWindFrame(frame: WindBoundaryFrame, mesh: WindFieldMesh, op
   const memoryCeiling = Math.min(options.maxMemoryBytes ?? 128 * 1024 * 1024, 128 * 1024 * 1024);
   if (estimatedBytes > memoryCeiling) throw new Error(`wind solver allocation exceeds 128 MiB (${estimatedBytes} bytes)`);
   const surface = mesh.surface;
-  if (surface && (surface.z0M.length !== cells || surface.displacementM.length !== cells || surface.frictionVelocityMps.length !== cells)) throw new Error('wind surface arrays do not match mesh');
+  if (surface && (surface.z0M.length !== cells || surface.displacementM.length !== cells || surface.frictionVelocityMps.length !== cells || surface.sources.length !== cells)) throw new Error('wind surface arrays do not match mesh');
   if (surface) for (let cell = 0; cell < cells; cell++) {
     assertFinite(surface.z0M[cell], 'surface roughness');
     assertFinite(surface.displacementM[cell], 'surface displacement');
     assertFinite(surface.frictionVelocityMps[cell], 'surface friction velocity');
-    if (!(surface.z0M[cell] > 0) || surface.displacementM[cell] < 0 || surface.displacementM[cell] >= topHeightM || surface.frictionVelocityMps[cell] < 0) throw new Error('wind surface properties are invalid');
+    const label = surface.sources[cell];
+    if (label !== 'forest-raupach' && label !== 'nonforest-class' && label !== 'water-charnock') throw new Error(`wind surface source label ${String(label)} is invalid`);
+    /** Zero-wind water is the only legitimate z0=0 state (Charnock has no wave roughness without stress); it is explicit, never a 1e-6 clamp. */
+    const zeroWindWater = label === 'water-charnock' && surface.z0M[cell] === 0 && surface.frictionVelocityMps[cell] === 0;
+    if ((!(surface.z0M[cell] > 0) && !zeroWindWater) || surface.displacementM[cell] < 0 || surface.displacementM[cell] >= topHeightM || surface.frictionVelocityMps[cell] < 0) throw new Error('wind surface properties are invalid');
   }
   const east3 = new Float32Array(n), north3 = new Float32Array(n), vertical3 = new Float32Array(n);
   const divergence = new Float64Array(n), pressure = new Float64Array(n), residual = new Float64Array(n), precondition = new Float64Array(n);
@@ -176,7 +194,7 @@ export function solveWindFrame(frame: WindBoundaryFrame, mesh: WindFieldMesh, op
       const displacement = surface.displacementM[cell];
       const uStar = surface.frictionVelocityMps[cell];
       const z = sigma * topHeightM;
-      if (z <= displacement + z0) { east = 0; north = 0; }
+      if (z0 === 0 || z <= displacement + z0) { east = 0; north = 0; }
       else {
         const referenceLog = Math.log(Math.max(z0 + 1e-9, 10 - displacement) / z0);
         const levelLog = Math.log((z - displacement) / z0);
@@ -279,8 +297,21 @@ export function solveWindFrame(frame: WindBoundaryFrame, mesh: WindFieldMesh, op
   });
   return { frame: Object.freeze({ validTimeMs: frame.validTimeMs, eastMps: east, northMps: north, verticalMps: vertical3, levels: mesh.levels }), diagnostics };
 }
-export function buildWindFieldSeries(frames: readonly WindBoundaryFrame[], mesh: WindFieldMesh, options: WindSolveOptions = {}): WindFieldSeries {
-  if (frames.length < 1) throw new Error('wind field requires at least one valid frame'); const solved = frames.map((frame, index) => { if (index > 0 && frame.validTimeMs <= frames[index - 1].validTimeMs) throw new Error('wind valid times must be strictly increasing'); return solveWindFrame(frame, mesh, options); }); const validTimesMs = Object.freeze(solved.map(({ frame: solvedFrame }) => solvedFrame.validTimeMs)); return Object.freeze({ rows: mesh.rows, cols: mesh.cols, cellCount: mesh.rows * mesh.cols, validTimesMs, frames: Object.freeze(solved.map(({ frame: solvedFrame }) => solvedFrame)), diagnostics: Object.freeze(solved.map(({ diagnostics }) => diagnostics)), provenance: Object.freeze({ methodVersion: WIND_FIELD_METHOD_VERSION, source: 'NOAA NBM direct 10 m east/north boundary', comparisonOnlyRawNbm: true, heightM: 10, mesh: { levels: mesh.levels, levelFractions: [...mesh.levelFractions] }, equation: 'weighted minimum-norm continuity projection', boundary: 'terrain-following lower / prescribed sides / zero-normal top' }) });
+export interface WindSeriesBuildExtras {
+  /** Per-frame surface properties (friction velocity/Charnock derive from each frame, never frame 0 alone). */
+  readonly surfaces?: readonly WindSurfaceProperties[];
+  /** Structured validated-capture metadata merged into series provenance for manifest binding. */
+  readonly sourceProvenance?: Readonly<Record<string, unknown>>;
+}
+export function buildWindFieldSeries(frames: readonly WindBoundaryFrame[], mesh: WindFieldMesh, options: WindSolveOptions = {}, extras: WindSeriesBuildExtras = {}): WindFieldSeries {
+  if (frames.length < 1) throw new Error('wind field requires at least one valid frame');
+  if (extras.surfaces && extras.surfaces.length !== frames.length) throw new Error('per-frame wind surfaces must match frame count');
+  const solved = frames.map((frame, index) => {
+    if (index > 0 && frame.validTimeMs <= frames[index - 1].validTimeMs) throw new Error('wind valid times must be strictly increasing');
+    return solveWindFrame(frame, extras.surfaces ? { ...mesh, surface: extras.surfaces[index] } : mesh, options);
+  });
+  const validTimesMs = Object.freeze(solved.map(({ frame: solvedFrame }) => solvedFrame.validTimeMs));
+  return Object.freeze({ rows: mesh.rows, cols: mesh.cols, cellCount: mesh.rows * mesh.cols, validTimesMs, frames: Object.freeze(solved.map(({ frame: solvedFrame }) => solvedFrame)), diagnostics: Object.freeze(solved.map(({ diagnostics }) => diagnostics)), provenance: Object.freeze({ ...(extras.sourceProvenance ?? {}), methodVersion: WIND_FIELD_METHOD_VERSION, source: 'NOAA NBM direct 10 m east/north boundary', comparisonOnlyRawNbm: true, heightM: 10, mesh: { levels: mesh.levels, levelFractions: [...mesh.levelFractions] }, equation: 'weighted minimum-norm continuity projection', boundary: 'terrain-following lower / prescribed sides / zero-normal top' }) });
 }
 export function sampleWindInto(series: WindFieldSeries, cell: number, timeMs: number, out: { eastMps: number; northMps: number }): void { if (!Number.isInteger(cell) || cell < 0 || cell >= series.cellCount) throw new Error('wind sample cell is outside field'); if (timeMs < series.validTimesMs[0] || timeMs > series.validTimesMs[series.validTimesMs.length - 1]) throw new Error('wind sample is outside captured horizon'); let hi = 0; while (hi < series.validTimesMs.length - 1 && series.validTimesMs[hi + 1] < timeMs) hi++; const lo = hi; const next = Math.min(hi + 1, series.validTimesMs.length - 1); const span = series.validTimesMs[next] - series.validTimesMs[lo]; const f = span > 0 ? (timeMs - series.validTimesMs[lo]) / span : 0; const a = series.frames[lo], b = series.frames[next]; out.eastMps = a.eastMps[cell] + f * (b.eastMps[cell] - a.eastMps[cell]); out.northMps = a.northMps[cell] + f * (b.northMps[cell] - a.northMps[cell]); }
 export interface TerrainWindFieldOptions { readonly bbox: BBox; readonly series: WindFieldSeries; readonly startTimeMs?: number; readonly relativeHumidityPct?: number; readonly airTempC?: number; }

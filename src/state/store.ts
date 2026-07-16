@@ -12,12 +12,12 @@ import { IndexedDbCompleteProfileStore, type CompleteProfile, type CompleteProfi
 import { fetchOpenMeteoField, OpenMeteoEnvironmentField } from '../engine/data/openMeteo';
 import { copyPreparedProviderResult, ownPreparedProviderResult, type LayerProvider, type PreparedProviderResult, type PreparedRawArtifact, type ProviderSet, type SourceMode } from '../engine/data/providers';
 import { canonicalJson, ENGINE_IDENTITY, finalizeRunManifest, type NormalizedArtifactName, type RunArtifactIdentity, type RunManifest, type RunManifestDraft, type RunProviderProvenance } from '../engine/data/runManifest';
-import { exportRunBundle as encodeRunBundle, importRunBundle as decodeRunBundle, type VerifiedRunBundle } from '../engine/data/runBundle';
+import { encodeWindSeries, exportRunBundle as encodeRunBundle, importRunBundle as decodeRunBundle, windFrameHash, type VerifiedRunBundle } from '../engine/data/runBundle';
 import { decodeNormalizedWeather, encodeNormalizedWeather } from '../engine/data/weatherProfile';
 import { FBFM40_ALBINI_APPROXIMATION_DISCLOSURE, type EmberEvent } from '../engine/spotting';
 import { CROWN_INITIATION_DISCLOSURE, CROWN_MIXED_VINTAGE_PROVENANCE, type CrownThresholdEvent } from '../engine/crown';
-import { TerrainWindEnvironmentField, type WindBoundaryFrame, type WindFieldMesh, type WindFieldSeries, type WindSolveOptions } from '../engine/data/windField';
-import { preparedWindFieldProvider } from '../engine/data/windFieldProvider';
+import { TerrainWindEnvironmentField, type WindFieldMesh, type WindFieldSeries } from '../engine/data/windField';
+import { preparedWindFieldProvider, WIND_FIELD_PROVIDER_ID, type TerrainWindCaptureInputs, type WindFieldProviderInput } from '../engine/data/windFieldProvider';
 import { ConstantEnvironmentField, DEFAULT_ENV, REFERENCE_CELL_M } from '../engine/types';
 import type { BBox, EnvironmentField, EnvironmentState, GridConfig, TickStats } from '../engine/types';
 import { buildElevationColorScale, type ElevationColorScale } from '../ui/elevationLayer';
@@ -43,15 +43,13 @@ export interface WeatherInput {
 }
 export interface TerrainWindSelection {
   readonly series: WindFieldSeries;
-  readonly rawArtifacts: readonly PreparedRawArtifact[];
-  readonly sourceUrl?: string;
-  readonly boundaryFrames?: readonly WindBoundaryFrame[];
+  /** Production selections carry raw trusted-decoder captures; the provider re-validates every source fail-closed before solving. */
+  readonly capture?: TerrainWindCaptureInputs;
   readonly mesh?: WindFieldMesh;
-  readonly solveOptions?: WindSolveOptions;
-  readonly canopyHeightM?: readonly number[];
-  readonly lai?: readonly number[];
-  readonly lifeformClass?: readonly ('shrub' | 'grass' | 'crop' | 'urban' | 'snow' | 'bare' | 'forest' | 'water')[];
-  readonly waterState?: readonly boolean[];
+  readonly solveOptions?: WindFieldProviderInput['solveOptions'];
+  /** Replay-only stored provenance; production raw artifacts derive from the validated captures. */
+  readonly rawArtifacts?: readonly PreparedRawArtifact[];
+  readonly sourceUrl?: string;
 }
 
 export interface SimStore {
@@ -117,7 +115,6 @@ function activeEngine(): SimulationEngine { const value = published ?? preparing
 function interactive(): boolean { return published !== null && published.status === 'ready' && useSimStore.getState().engineStatus === 'ready'; }
 function typedBytes(view: ArrayBufferView): ArrayBuffer { return view.buffer.slice(view.byteOffset, view.byteOffset + view.byteLength) as ArrayBuffer; }
 function profilePayloads(engine: SimulationEngine, weather: ArrayBuffer): CompleteProfilePayloads { const { grid } = engine; return { elevation: typedBytes(grid.elevation), fuel: typedBytes(grid.fuel), moisture1h: typedBytes(grid.deadFuelMoisture1hPct), moisture10h: typedBytes(grid.deadFuelMoisture10hPct), moisture100h: typedBytes(grid.deadFuelMoisture100hPct), evt: typedBytes(grid.evt), weather }; }
-function encodeWindSeries(series: WindFieldSeries): ArrayBuffer { const payload = { rows: series.rows, cols: series.cols, cellCount: series.cellCount, validTimesMs: [...series.validTimesMs], frames: series.frames.map((frame) => ({ validTimeMs: frame.validTimeMs, eastMps: [...frame.eastMps], northMps: [...frame.northMps], verticalMps: [...frame.verticalMps], levels: frame.levels })), diagnostics: series.diagnostics, provenance: series.provenance }; return new TextEncoder().encode(JSON.stringify(payload)).buffer as ArrayBuffer; }
 function weatherSample(field: EnvironmentField, bbox: BBox): EnvironmentState {
   const value: EnvironmentState = { ...DEFAULT_ENV };
   field.resolveTick(0);
@@ -317,7 +314,9 @@ async function manifestFor(generation: Generation): Promise<RunManifest> {
   const windCapture = generation.providers.windField ? generation.providers.windField.takePrepared?.() ?? generation.providers.windField.prepared?.() : null;
   if (generation.resolvedTerrainWind && !windCapture) throw new Error('Solved terrain wind provider provenance is unavailable; retaining prior publication.');
   if (windCapture) {
-    const rawArtifacts = generation.resolvedTerrainWind ? [...windCapture.rawArtifacts, { role: 'solved-series', contentType: 'application/vnd.emberline.wind-series+json', sourceUrl: null, bytes: await encodeWindSeries(generation.resolvedTerrainWind.series) }] : windCapture.rawArtifacts;
+    /** Canonical layout requires the solved-series artifact first (raw/windField/01-solved-series.bin); replayed captures already carry it. */
+    const hasSolved = windCapture.rawArtifacts.some((artifact) => artifact.role === 'solved-series');
+    const rawArtifacts = generation.resolvedTerrainWind && !hasSolved ? [{ role: 'solved-series', contentType: 'application/vnd.emberline.wind-series+json', sourceUrl: null, bytes: await encodeWindSeries(generation.resolvedTerrainWind.series) }, ...windCapture.rawArtifacts] : windCapture.rawArtifacts;
     prepared.windField = ownPreparedProviderResult({ ...windCapture, rawArtifacts });
   }
   /** Crown CBH is diagnostic-only: a successful capture registers under the dynamic `crown` role (raw audit bytes, no normalized artifact); accepted-unavailable crown state is omitted, never fabricated. */
@@ -438,18 +437,22 @@ async function manifestFor(generation: Generation): Promise<RunManifest> {
   }));
   const solvedWindArtifact = artifacts.find((artifact) => artifact.role === 'raw' && artifact.sourceRelationship.sourceRole === 'windField' && artifact.name === 'solved-series');
   const windSeries = generation.resolvedTerrainWind?.series;
+  const windProvenance = windSeries?.provenance as undefined | { readonly sourceMetadata?: Readonly<Record<string, unknown>>; readonly sourceCellIdentities?: readonly string[]; readonly mapping?: Readonly<Record<string, unknown>> };
+  if (windSeries && solvedWindArtifact && (!windProvenance?.sourceMetadata || !Array.isArray(windProvenance.sourceCellIdentities) || windProvenance.sourceCellIdentities.length === 0 || windProvenance.sourceCellIdentities.some((id) => typeof id !== 'string' || id.length === 0) || !windProvenance.mapping)) throw new Error('Solved terrain wind series lacks bound source metadata/cell identities; refusing unverifiable manifest.');
   const windField = windSeries && solvedWindArtifact ? {
     methodVersion: windSeries.provenance.methodVersion as string,
     selectedWindMode: 'terrain-solved-10m' as const,
     horizonStartMs: windSeries.validTimesMs[0],
     horizonEndMs: windSeries.validTimesMs.at(-1)!,
     frameCount: 25 as const,
-    frameHashes: await Promise.all(windSeries.frames.map(async (frame) => crypto.subtle.digest('SHA-256', new Uint8Array([...new Uint8Array(frame.eastMps.buffer), ...new Uint8Array(frame.northMps.buffer), ...new Uint8Array(frame.verticalMps.buffer)]).buffer).then((digest) => Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')))),
+    frameHashes: await Promise.all(windSeries.frames.map((frame) => windFrameHash(frame))),
     solvedSeriesHash: solvedWindArtifact.sha256,
     rawHashes: prepared.windField?.rawArtifacts ? await Promise.all(prepared.windField.rawArtifacts.map(async (artifact) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', artifact.bytes)), (byte) => byte.toString(16).padStart(2, '0')).join(''))) : [],
     normalizedHashes: await Promise.all(windSeries.frames.map(async (frame) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new Uint8Array(frame.eastMps))), (byte) => byte.toString(16).padStart(2, '0')).join(''))),
-    sourceMetadata: { source: prepared.windField?.source.name ?? 'NOAA NBM trusted decoded capture', qa: 'bitmap=1; finite east/north components', sourceCellIdentities: 'validated NBM source lattice rows/cols' },
-    mapping: 'component-wise source lattice to terrain mesh boundary bilinear mapping with bitmap/nodata checks',
+    /** Actual validated source metadata, cell identities, and mapping data bound by the provider at solve time — never prose placeholders. */
+    sourceMetadata: windProvenance!.sourceMetadata!,
+    sourceCellIdentities: [...windProvenance!.sourceCellIdentities!],
+    mapping: canonicalJson(windProvenance!.mapping),
     equations: [windSeries.diagnostics[0]?.equation ?? 'weighted continuity projection'],
     constants: { kappa: 0.4, charnockAlpha: 0.018 },
     mesh: windSeries.diagnostics[0]?.mesh,
@@ -563,10 +566,10 @@ function watch(generation: Generation): void {
     releaseGenerationCaptures(generation);
     stopTimer();
     const prior = published;
-    if (prior && prior.publication.state === 'superseded' && generation.spec.terrainWind) {
+    if (prior && prior.publication.state === 'superseded') {
       prior.publication.state = 'published';
       prior.status = 'ready';
-      useSimStore.setState({ ...publishState(prior), running: false, engineStatus: 'error', engineDetail: `Replacement failed; prior runnable generation retained for recovery. ${error instanceof Error ? error.message : String(error)}`, windFieldStatus: 'error', windFieldDetail: `Replacement rejected; prior terrain/weather generation retained. ${error instanceof Error ? error.message : String(error)}` });
+      useSimStore.setState({ ...publishState(prior), running: false, engineStatus: 'error', engineDetail: `Replacement failed; prior runnable generation retained for recovery. ${error instanceof Error ? error.message : String(error)}`, windFieldStatus: 'error', windFieldDetail: generation.spec.terrainWind ? `Replacement rejected; prior terrain/weather generation retained. ${error instanceof Error ? error.message : String(error)}` : `Replacement without terrain wind failed; prior generation retained. ${error instanceof Error ? error.message : String(error)}` });
     } else {
       useSimStore.setState({ running: false, engineStatus: 'error', engineDetail: error instanceof Error ? error.message : String(error), inputProfile: generation.spec.profile, elevationScale: published ? buildElevationColorScale(published.engine.grid.elevation) : null });
     }
@@ -653,7 +656,8 @@ export const useSimStore = create<SimStore>()((set, get) => {
         return;
       }
       try {
-        if (selection.series.frames.length !== 25 || selection.rawArtifacts.length === 0) throw new Error('Terrain wind selection requires all 25 frames and retained raw NBM artifacts.');
+        if (selection.series.frames.length !== 25) throw new Error('Terrain wind selection requires all 25 frames.');
+        if (!selection.capture || !selection.mesh) throw new Error('Terrain wind selection requires raw NBM/MODIS/LF2022 capture inputs and a terrain mesh for fail-closed validation.');
         const env = { ...base.spec.env };
         set({ windFieldStatus: 'terrain-solved', windFieldDetail: 'Preparing immutable WFIELD-1.0 terrain wind replacement…' });
         rebuild({ ...base.spec.grid, bbox: { ...base.spec.grid.bbox } }, { terrainWind: selection, env, weather: manualWeather(env) });
@@ -717,7 +721,7 @@ export const useSimStore = create<SimStore>()((set, get) => {
           moisture: { id: 'gridmet-nbm-nelson', mode: inputs.moisture.mode, validTimesMs: [...inputs.moisture.validTimesMs] },
           evt: { id: 'landfire-lf2024-evt', mode: inputs.evt.mode, validTimesMs: [...inputs.evt.validTimesMs] },
           weather: { id: weatherId, mode: inputs.weather.mode, validTimesMs: [...inputs.weather.validTimesMs] },
-          ...(generation.resolvedTerrainWind ? { windField: { id: 'captured-environment' as const, mode: 'captured' as const, validTimesMs: [...generation.resolvedTerrainWind.series.validTimesMs] } } : {}),
+          ...(generation.resolvedTerrainWind ? { windField: { id: WIND_FIELD_PROVIDER_ID, mode: 'captured' as const, validTimesMs: [...generation.resolvedTerrainWind.series.validTimesMs] } } : {}),
         };
         const solvedWind = generation.resolvedTerrainWind ? generation.providerResults?.windField?.rawArtifacts.find((artifact) => artifact.role === 'solved-series') : undefined;
         if (generation.resolvedTerrainWind && !solvedWind) throw new Error('Solved terrain wind artifact is unavailable for complete profile persistence.');

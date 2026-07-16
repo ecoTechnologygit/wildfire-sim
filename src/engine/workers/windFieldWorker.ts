@@ -1,11 +1,11 @@
-import { buildWindFieldSeries, type WindBoundaryFrame, type WindFieldMesh, type WindFieldSeries, type WindSolveOptions } from '../data/windField';
+import { buildWindFieldSeries, type WindBoundaryFrame, type WindFieldMesh, type WindFieldSeries, type WindSeriesBuildExtras, type WindSolveOptions, type WindSurfaceProperties } from '../data/windField';
 
-export interface WindWorkerSolveMessage { readonly type: 'solve'; readonly requestId: number; readonly frames: readonly WindBoundaryFrame[]; readonly mesh: WindFieldMesh; readonly options?: WindSolveOptions; }
+export interface WindWorkerSolveMessage { readonly type: 'solve'; readonly requestId: number; readonly frames: readonly WindBoundaryFrame[]; readonly mesh: WindFieldMesh; readonly options?: WindSolveOptions; readonly extras?: WindSeriesBuildExtras; }
 export interface WindWorkerSolvedMessage { readonly type: 'solved'; readonly requestId: number; readonly series: WindFieldSeries; readonly elapsedMs?: number; readonly peakMemoryBytes?: number; }
 export interface WindWorkerErrorMessage { readonly type: 'error'; readonly requestId: number; readonly error: string; }
 export type WindWorkerMessage = WindWorkerSolveMessage;
 export interface WindWorkerResourceBudget { readonly maxCells: number; readonly maxLevels: number; readonly maxMemoryBytes: number; }
-export interface WindWorkerPreparationOptions extends WindSolveOptions { readonly budget?: Partial<WindWorkerResourceBudget>; readonly forceInline?: boolean; }
+export interface WindWorkerPreparationOptions extends WindSolveOptions { readonly budget?: Partial<WindWorkerResourceBudget>; readonly forceInline?: boolean; readonly surfaces?: readonly WindSurfaceProperties[]; readonly sourceProvenance?: Readonly<Record<string, unknown>>; }
 export interface WindWorkerPreparationResult { readonly series: WindFieldSeries; readonly elapsedMs: number; readonly peakMemoryBytes: number; readonly usedDedicatedWorker: boolean; readonly traversal: 'frame-major-row-major-level-major'; }
 
 const MAX_MEMORY_BYTES = 128 * 1024 * 1024;
@@ -25,7 +25,7 @@ export function handleWindWorkerMessage(message: WindWorkerMessage): WindWorkerS
   if (message.type !== 'solve' || !Number.isSafeInteger(message.requestId) || message.requestId < 0) return { type: 'error', requestId: message.requestId ?? -1, error: 'invalid worker request' };
   const started = performance.now();
   try {
-    const series = buildWindFieldSeries(message.frames, message.mesh, message.options);
+    const series = buildWindFieldSeries(message.frames, message.mesh, message.options, message.extras ?? {});
     const diagnosticPeak = series.diagnostics.reduce((max, diagnostic) => Math.max(max, diagnostic.memoryBytes), 0);
     const actual = diagnosticPeak + retainedSeriesBytes(series);
     if (actual > MAX_MEMORY_BYTES) throw new Error(`wind worker actual allocation exceeds 128 MiB (${actual} bytes)`);
@@ -43,7 +43,9 @@ if (typeof workerScope.postMessage === 'function') workerScope.onmessage = (even
  * both paths use the identical handler and resource checks.
  */
 export async function prepareWindFieldInWorker(frames: readonly WindBoundaryFrame[], mesh: WindFieldMesh, options: WindWorkerPreparationOptions = {}): Promise<WindWorkerPreparationResult> {
-  const budget = validateBudget(mesh, frames, options); const started = performance.now(); const requestId = 1; const message: WindWorkerSolveMessage = { type: 'solve', requestId, frames, mesh, options: { ...options, maxMemoryBytes: Math.min(options.maxMemoryBytes ?? budget.maxMemoryBytes, budget.maxMemoryBytes) } };
+  const budget = validateBudget(mesh, frames, options); const started = performance.now(); const requestId = 1;
+  const { budget: _budget, forceInline: _forceInline, surfaces, sourceProvenance, ...solveOptions } = options;
+  const message: WindWorkerSolveMessage = { type: 'solve', requestId, frames, mesh, options: { ...solveOptions, maxMemoryBytes: Math.min(options.maxMemoryBytes ?? budget.maxMemoryBytes, budget.maxMemoryBytes) }, extras: { ...(surfaces ? { surfaces } : {}), ...(sourceProvenance ? { sourceProvenance } : {}) } };
   if (options.forceInline || typeof Worker === 'undefined') { const response = handleWindWorkerMessage(message); if (response.type === 'error') throw new Error(response.error); if ((response.peakMemoryBytes ?? 0) > budget.maxMemoryBytes) throw new Error('wind worker peak-memory budget exceeded'); return { series: response.series, elapsedMs: response.elapsedMs ?? performance.now() - started, peakMemoryBytes: response.peakMemoryBytes ?? 0, usedDedicatedWorker: false, traversal: 'frame-major-row-major-level-major' }; }
   const { promise, resolve, reject } = Promise.withResolvers<WindWorkerPreparationResult>(); const worker = new Worker(new URL('./windFieldWorker.ts', import.meta.url), { type: 'module' });
   worker.onmessage = (event: MessageEvent<WindWorkerSolvedMessage | WindWorkerErrorMessage>) => { const response = event.data; if (response.type === 'error') reject(new Error(response.error)); else if (response.requestId === requestId) { const peak = response.peakMemoryBytes ?? 0; if (peak > budget.maxMemoryBytes) reject(new Error('wind worker peak-memory budget exceeded')); else resolve({ series: response.series, elapsedMs: response.elapsedMs ?? performance.now() - started, peakMemoryBytes: peak, usedDedicatedWorker: true, traversal: 'frame-major-row-major-level-major' }); } worker.terminate(); };

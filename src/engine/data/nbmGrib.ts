@@ -53,5 +53,34 @@ export async function validateNbmCapture(input: { readonly bbox: BBox; readonly 
   }
   return Object.freeze({ bbox: target, haloCells: input.haloCells, cycleTimeMs: input.cycleTimeMs, frames: Object.freeze(frames), sourceGrid: Object.freeze({ ...grid }) });
 }
-/** Component-wise bilinear source-lattice to target mesh-boundary mapping. Bitmap/nodata is checked at all contributors. */
-export function mapNbmFrameToBoundary(frame: NbmCaptureFrame, rows: number, cols: number): WindBoundaryFrame { if (!Number.isSafeInteger(rows) || !Number.isSafeInteger(cols) || rows < 1 || cols < 1) fail('mesh dimensions are invalid'); const east = new Float32Array(rows * cols), north = new Float32Array(rows * cols); for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) { const y = rows === 1 ? 0 : r * (frame.rows - 1) / (rows - 1), x = cols === 1 ? 0 : c * (frame.cols - 1) / (cols - 1); const r0 = Math.floor(y), c0 = Math.floor(x), r1 = Math.min(frame.rows - 1, r0 + 1), c1 = Math.min(frame.cols - 1, c0 + 1), fy = y - r0, fx = x - c0; const a = r0 * frame.cols + c0, b = r0 * frame.cols + c1, d = r1 * frame.cols + c0, e = r1 * frame.cols + c1; for (const source of [a, b, d, e]) if (frame.bitmap[source] !== 1 || !Number.isFinite(frame.eastMps[source]) || !Number.isFinite(frame.northMps[source])) fail(`frame source cell ${source} is nodata during mesh mapping`); east[r * cols + c] = (1 - fy) * ((1 - fx) * frame.eastMps[a] + fx * frame.eastMps[b]) + fy * ((1 - fx) * frame.eastMps[d] + fx * frame.eastMps[e]); north[r * cols + c] = (1 - fy) * ((1 - fx) * frame.northMps[a] + fx * frame.northMps[b]) + fy * ((1 - fx) * frame.northMps[d] + fx * frame.northMps[e]); } return { validTimeMs: frame.identity.validTimeMs, rows, cols, eastMps: east, northMps: north }; }
+export interface NbmBoundaryMappingTarget { readonly bbox: BBox; readonly haloCells: number; }
+/**
+ * Geographic component-wise bilinear mapping: each target mesh cell centre inside the
+ * simulation bbox is located by latitude/longitude within the halo-padded source
+ * lattice (cell-centre registration, west-to-east / north-to-south scan). Full-array
+ * index scaling is never used; bitmap/nodata is checked at all four contributors.
+ */
+export function mapNbmFrameToBoundary(frame: NbmCaptureFrame, rows: number, cols: number, target: NbmBoundaryMappingTarget): WindBoundaryFrame {
+  if (!Number.isSafeInteger(rows) || !Number.isSafeInteger(cols) || rows < 1 || cols < 1) fail('mesh dimensions are invalid');
+  const box = bbox(target.bbox, 'mapping target bbox');
+  if (!Number.isSafeInteger(target.haloCells) || target.haloCells < 1) fail('mapping halo must be a positive integer');
+  const frameBox = bbox({ west: frame.west, east: frame.east, south: frame.south, north: frame.north }, 'frame coverage');
+  const lonCell = (frameBox.east - frameBox.west) / frame.cols;
+  const latCell = (frameBox.north - frameBox.south) / frame.rows;
+  if (frameBox.west > box.west - target.haloCells * lonCell || frameBox.east < box.east + target.haloCells * lonCell || frameBox.south > box.south - target.haloCells * latCell || frameBox.north < box.north + target.haloCells * latCell) fail('source lattice does not cover simulation bbox plus required haloCells');
+  const east = new Float32Array(rows * cols), north = new Float32Array(rows * cols);
+  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+    const lat = box.north - (r + 0.5) * (box.north - box.south) / rows;
+    const lng = box.west + (c + 0.5) * (box.east - box.west) / cols;
+    const x = (lng - frameBox.west) / lonCell - 0.5;
+    const y = (frameBox.north - lat) / latCell - 0.5;
+    const c0 = Math.floor(x), r0 = Math.floor(y), c1 = c0 + 1, r1 = r0 + 1;
+    if (c0 < 0 || r0 < 0 || c1 > frame.cols - 1 || r1 > frame.rows - 1) fail(`target cell ${r}/${c} maps outside the halo-padded source lattice`);
+    const fx = x - c0, fy = y - r0;
+    const a = r0 * frame.cols + c0, b = r0 * frame.cols + c1, d = r1 * frame.cols + c0, e = r1 * frame.cols + c1;
+    for (const source of [a, b, d, e]) if (frame.bitmap[source] !== 1 || !Number.isFinite(frame.eastMps[source]) || !Number.isFinite(frame.northMps[source])) fail(`frame source cell ${source} is nodata during mesh mapping`);
+    east[r * cols + c] = (1 - fy) * ((1 - fx) * frame.eastMps[a] + fx * frame.eastMps[b]) + fy * ((1 - fx) * frame.eastMps[d] + fx * frame.eastMps[e]);
+    north[r * cols + c] = (1 - fy) * ((1 - fx) * frame.northMps[a] + fx * frame.northMps[b]) + fy * ((1 - fx) * frame.northMps[d] + fx * frame.northMps[e]);
+  }
+  return { validTimeMs: frame.identity.validTimeMs, rows, cols, eastMps: east, northMps: north };
+}

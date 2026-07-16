@@ -5,6 +5,8 @@ export const MODIS_LAI_VERSION = '061';
 export const MODIS_LAI_NATIVE_RESOLUTION_M = 500;
 export const MODIS_LAI_SCALE = 0.1;
 export const MODIS_LAI_QA_GOOD = 0;
+/** Exact official Earthdata delivery types; generic binary/application/octet-stream is rejected. */
+export const MODIS_LAI_OFFICIAL_CONTENT_TYPES: readonly string[] = Object.freeze(['application/x-hdf', 'application/x-hdf5', 'image/tiff', 'application/geotiff']);
 export interface ModisLaiMetadata { readonly collection: 'MCD15A2H'; readonly version: '061'; readonly granuleIds: readonly string[]; readonly compositeStartMs: number; readonly compositeEndMs: number; readonly units: 'scaled integer'; readonly scale: 0.1; readonly crs: string; readonly width: number; readonly height: number; readonly west: number; readonly south: number; readonly east: number; readonly north: number; readonly nativeResolutionM: 500; readonly earthdataProvider: 'NASA LP DAAC'; readonly appEearsTaskId: string; readonly geotransform: readonly [number, number, number, number, number, number]; readonly sourceCoverage: string; }
 export interface ModisLaiImport { readonly metadata: ModisLaiMetadata; readonly rawBytes: ArrayBuffer; readonly rawSha256: string; readonly values: Float32Array; readonly qa: Uint8Array; readonly sourceCellIds: readonly string[]; }
 function reject(detail: string): never { throw new Error(`MODIS LAI import rejected: ${detail}`); }
@@ -26,7 +28,7 @@ export async function validateModisLaiImport(input: { readonly metadata: ModisLa
   if (input.scaledValues.length !== expected || input.qa.length !== expected || input.sourceCellIds.length !== expected) reject('values/QA/source-cell arrays do not match raster dimensions');
   if (!(input.rawBytes instanceof ArrayBuffer) || input.rawBytes.byteLength < 16) reject('raw bytes missing');
   if (input.declaredByteLength === undefined || input.declaredByteLength !== input.rawBytes.byteLength) reject('declared raw byte length is required and incorrect');
-  if (input.contentType === undefined || !/(tiff|hdf|binary)/i.test(input.contentType)) reject('raw content type is not an Earthdata raster');
+  if (input.contentType === undefined || !MODIS_LAI_OFFICIAL_CONTENT_TYPES.includes(input.contentType.toLowerCase())) reject(`raw content type ${String(input.contentType)} is not an official Earthdata HDF/GeoTIFF type`);
   if (input.expectedSha256 === undefined || !/^[a-f0-9]{64}$/.test(input.expectedSha256)) reject('expected raw hash is required');
   const digest = await sha256(input.rawBytes);
   if (input.expectedSha256 !== digest) reject('raw hash mismatch');

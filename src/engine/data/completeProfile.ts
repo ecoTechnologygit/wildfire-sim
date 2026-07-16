@@ -1,5 +1,6 @@
 import type { BBox, EnvironmentState, SimTuning } from '../types';
 import type { WindFieldSeries } from './windField';
+import { WIND_FIELD_PROVIDER_ID } from './windFieldProvider';
 import { sha256 } from './moistureStorage';
 import { copyPreparedProviderResult, type DataSourceRef, type PreparedProviderResult, type ProviderSet } from './providers';
 
@@ -40,13 +41,19 @@ export interface CompleteProfileInputIdentity {
   readonly mode: 'live' | 'manual' | 'captured';
   readonly validTimesMs: readonly number[];
 }
+/** Wind input identity binds to the solved-field provider identity, never a placeholder environment id. */
+export interface CompleteProfileWindInputIdentity {
+  readonly id: typeof WIND_FIELD_PROVIDER_ID;
+  readonly mode: 'live' | 'captured';
+  readonly validTimesMs: readonly number[];
+}
 export interface CompleteProfileManifest {
   readonly schemaVersion: 1;
   readonly id: string;
   readonly capturedAtMs: number;
   readonly sourceProfile: 'live-capture';
   /** Stable provider identities and every source-valid instant, never UI detail text. */
-  readonly inputs: Readonly<Record<'elevation' | 'fuel' | 'moisture' | 'evt' | 'weather', CompleteProfileInputIdentity>> & { readonly windField?: CompleteProfileInputIdentity };
+  readonly inputs: Readonly<Record<'elevation' | 'fuel' | 'moisture' | 'evt' | 'weather', CompleteProfileInputIdentity>> & { readonly windField?: CompleteProfileWindInputIdentity };
   readonly configuration: CompleteProfileConfiguration;
   readonly artifacts: Readonly<Record<ArtifactName, CompleteProfileArtifact>> & { readonly windField?: CompleteProfileArtifact };
 }
@@ -203,7 +210,7 @@ export function parseCompleteProfileManifest(value: unknown): CompleteProfileMan
   if (source.sourceProfile !== 'live-capture') throw new CompleteProfileUnavailableError('profile did not originate from a live capture');
   const inputsSource = record(source.inputs, 'inputs');
   exactKeys(inputsSource, ['elevation', 'fuel', 'moisture', 'evt', 'weather', ...(inputsSource.windField === undefined ? [] : ['windField'])], 'inputs');
-  const inputs = {} as Record<'elevation' | 'fuel' | 'moisture' | 'evt' | 'weather', CompleteProfileInputIdentity> & { windField?: CompleteProfileInputIdentity };
+  const inputs = {} as Record<'elevation' | 'fuel' | 'moisture' | 'evt' | 'weather', CompleteProfileInputIdentity> & { windField?: CompleteProfileWindInputIdentity };
   for (const name of ['elevation', 'fuel', 'moisture', 'evt', 'weather'] as const) {
     const input = record(inputsSource[name], `inputs.${name}`);
     if (typeof input.id !== 'string' || !INPUT_IDS[name].includes(input.id as CompleteProfileInputId) || (input.mode !== 'live' && input.mode !== 'manual' && input.mode !== 'captured') || !Array.isArray(input.validTimesMs)) throw new CompleteProfileUnavailableError(`inputs.${name} is malformed`);
@@ -216,8 +223,8 @@ export function parseCompleteProfileManifest(value: unknown): CompleteProfileMan
   }
   if (inputsSource.windField !== undefined) {
     const input = record(inputsSource.windField, 'inputs.windField');
-    if (input.id !== 'captured-environment' || (input.mode !== 'live' && input.mode !== 'captured') || !Array.isArray(input.validTimesMs)) throw new CompleteProfileUnavailableError('inputs.windField is malformed');
-    inputs.windField = { id: 'captured-environment', mode: input.mode, validTimesMs: input.validTimesMs.map((time, index) => { const parsed = validNumber(time, `inputs.windField.validTimesMs[${index}]`); if (!Number.isSafeInteger(parsed)) throw new CompleteProfileUnavailableError(`inputs.windField.validTimesMs[${index}] is malformed`); return parsed; }) };
+    if (input.id !== WIND_FIELD_PROVIDER_ID || (input.mode !== 'live' && input.mode !== 'captured') || !Array.isArray(input.validTimesMs)) throw new CompleteProfileUnavailableError('inputs.windField identity does not bind the wind provider');
+    inputs.windField = { id: WIND_FIELD_PROVIDER_ID, mode: input.mode, validTimesMs: input.validTimesMs.map((time, index) => { const parsed = validNumber(time, `inputs.windField.validTimesMs[${index}]`); if (!Number.isSafeInteger(parsed)) throw new CompleteProfileUnavailableError(`inputs.windField.validTimesMs[${index}] is malformed`); return parsed; }) };
   }
   const configuration = parseCompleteProfileConfiguration(source.configuration);
   const parsedArtifacts = artifacts(source.artifacts);
@@ -275,6 +282,7 @@ export async function verifyCompleteProfile(profile: CompleteProfile): Promise<C
     const windProvider = providerResults?.windField;
     const solved = windProvider?.rawArtifacts.find((artifact) => artifact.role === 'solved-series');
     if (!windProvider || !solved || solved.bytes.byteLength !== profile.windFieldArtifact!.byteLength || await sha256(solved.bytes) !== manifest.artifacts.windField!.sha256) throw new CompleteProfileUnavailableError('wind provider provenance does not bind solved-series artifact');
+    if (windProvider.providerId !== manifest.inputs.windField!.id) throw new CompleteProfileUnavailableError('wind manifest input identity does not bind the wind provider identity');
   } else if (providerResults?.windField) throw new CompleteProfileUnavailableError('orphan wind provider provenance');
   return { manifest, elevation: copy(profile.elevation), fuel: copy(profile.fuel), moisture1h: copy(profile.moisture1h), moisture10h: copy(profile.moisture10h), moisture100h: copy(profile.moisture100h), evt: copy(profile.evt), weather: copy(profile.weather), ...(profile.windField ? { windField: cloneWindSeries(profile.windField) } : {}), ...(profile.windFieldArtifact ? { windFieldArtifact: copy(profile.windFieldArtifact) } : {}), ...(providerResults ? { providerResults } : {}) };
 }
