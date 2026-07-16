@@ -10,6 +10,64 @@ export interface DataSourceRef {
   note?: string;
 }
 
+export interface PreparedRawArtifact {
+  /** Stable provider-local role, used to derive the canonical bundle path. */
+  readonly role: string;
+  readonly contentType: string;
+  readonly sourceUrl: string | null;
+  /** A defensive copy is returned so provider-owned capture bytes cannot be mutated. */
+  readonly bytes: ArrayBuffer;
+}
+
+export interface ProviderCoverage {
+  readonly coveredCells: number;
+  readonly totalCells: number;
+  readonly percent: number;
+}
+
+export interface ProviderResolution {
+  readonly x: number;
+  readonly y: number;
+  readonly unit: 'm' | 'degree' | 'simulation-cell';
+}
+
+export interface ProviderNodata {
+  readonly count: number;
+  readonly value: number | null;
+}
+
+/**
+ * Immutable acquisition identity produced only after a provider has validated
+ * and atomically installed its prepared layer. Publication treats a missing
+ * result as an incomplete input, never as presentation metadata.
+ */
+export interface PreparedProviderResult {
+  readonly providerId: string;
+  readonly providerVersion: string;
+  readonly source: DataSourceRef;
+  readonly requestedAtMs: number;
+  readonly retrievedAtMs: number;
+  readonly validTimesMs: readonly number[];
+  readonly coverage: ProviderCoverage;
+  readonly resolution: ProviderResolution;
+  readonly nodata: ProviderNodata;
+  readonly configurationIdentity: string;
+  readonly rawArtifacts: readonly PreparedRawArtifact[];
+}
+
+/** Defensive snapshot boundary between mutable provider internals and publication. */
+export function copyPreparedProviderResult(value: PreparedProviderResult): PreparedProviderResult {
+  return Object.freeze({
+    ...value,
+    source: Object.freeze({ ...value.source }),
+    validTimesMs: Object.freeze([...value.validTimesMs]),
+    coverage: Object.freeze({ ...value.coverage }),
+    resolution: Object.freeze({ ...value.resolution }),
+    nodata: Object.freeze({ ...value.nodata }),
+    rawArtifacts: Object.freeze(value.rawArtifacts.map((artifact) => Object.freeze({ ...artifact, bytes: artifact.bytes.slice(0) }))),
+  });
+}
+
 /**
  * A LayerProvider populates one (or more) grid layers for the simulation
  * area. Providers are the second extension point of the framework: replacing
@@ -26,6 +84,8 @@ export interface LayerProvider {
   source: DataSourceRef;
   fill(grid: SimGrid): void | Promise<void>;
   dispose?(): void;
+  /** Available only after `fill` has completed successfully. */
+  prepared?(): PreparedProviderResult | null;
 }
 
 export interface ProviderSet {
