@@ -192,4 +192,36 @@ describe('weather store transitions', () => {
     expect(state.weatherStatus).toBe('live');
     expect(getEngine().environmentField).toBe(field);
   });
+
+  it('retains the exact Open-Meteo response bytes across control rebuilds that reuse the LIVE field', async () => {
+    const exactBytes = new TextEncoder().encode('{"exact":"open-meteo-response-bytes"}').buffer as ArrayBuffer;
+    const expectedSha = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', exactBytes)), (byte) => byte.toString(16).padStart(2, '0')).join('');
+    /** fetchOpenMeteoField attaches the exact response acquisition in production; TrackingField never carries one. */
+    const acquired = new OpenMeteoEnvironmentField(new TrackingField().forecast, {
+      requestUrl: 'https://api.open-meteo.com/v1/forecast?exact',
+      requestedAtMs: WEATHER_TIME,
+      retrievedAtMs: WEATHER_TIME,
+      contentType: 'application/json',
+      rawBytes: exactBytes,
+    });
+    mocks.fetchWeather.mockResolvedValueOnce(acquired);
+    await useSimStore.getState().fetchLiveWeather();
+    await waitForGeneration();
+    const weatherRaw = (manifest: { bundleArtifacts: readonly { path: string; sha256: string }[] } | null) => manifest?.bundleArtifacts.find((artifact) => artifact.path === 'raw/weather/01-forecast-json.bin');
+    const first = weatherRaw(useSimStore.getState().runManifest);
+    expect(first?.sha256).toBe(expectedSha);
+
+    useSimStore.getState().rerollSeed();
+    await waitForGeneration();
+    const state = useSimStore.getState();
+    expect(state.engineStatus, state.engineDetail).toBe('ready');
+    expect(state.environmentMode).toBe('live');
+    const second = weatherRaw(state.runManifest);
+    expect(second?.sha256).toBe(expectedSha);
+
+    useSimStore.getState().setSpottingEnabled(false);
+    await waitForGeneration();
+    const third = weatherRaw(useSimStore.getState().runManifest);
+    expect(third?.sha256).toBe(expectedSha);
+  });
 });

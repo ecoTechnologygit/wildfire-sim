@@ -89,7 +89,7 @@ const ARTIFACT_NAMES = ['elevation', 'fuel', 'moisture1h', 'moisture10h', 'moist
 
 type ArtifactName = typeof ARTIFACT_NAMES[number];
 interface GenerationPublication extends EnginePublicationLifecycle { state: 'private' | 'published' | 'superseded' }
-interface Generation { readonly id: number; readonly retainedGenerationId: number | null; readonly publication: GenerationPublication; engine: SimulationEngine; readonly spec: GenerationSpec; providers: ProviderSet; fuel: FuelDataStatus; elevation: ElevationDataStatus; moisture: MoistureDataStatus; spotting: EvtDataStatus; crown: CbhDataStatus; status: EngineStatus; manifest: RunManifest | null; artifactBytes: Readonly<Record<string, ArrayBuffer>> | null; providerResults: CompleteProfile['providerResults'] | null; profileInputs: CompleteProfileManifest['inputs'] | null; profileCapturedAtMs: number | null; resolvedTerrainWind: TerrainWindSelection | null }
+interface Generation { readonly id: number; readonly retainedGenerationId: number | null; readonly publication: GenerationPublication; engine: SimulationEngine; readonly spec: GenerationSpec; providers: ProviderSet; fuel: FuelDataStatus; elevation: ElevationDataStatus; moisture: MoistureDataStatus; spotting: EvtDataStatus; crown: CbhDataStatus; status: EngineStatus; manifest: RunManifest | null; artifactBytes: Readonly<Record<string, ArrayBuffer>> | null; providerResults: CompleteProfile['providerResults'] | null; profileInputs: CompleteProfileManifest['inputs'] | null; profileCapturedAtMs: number | null; resolvedTerrainWind: TerrainWindSelection | null; retainedWeather: PreparedProviderResult | null }
 
 let timer: number | null = null;
 let tickOff: (() => void) | null = null;
@@ -165,6 +165,7 @@ function buildGeneration(spec: GenerationSpec, retainedGenerationId: number | nu
     profileInputs: null,
     profileCapturedAtMs: null,
     resolvedTerrainWind: spec.terrainWind,
+    retainedWeather: null,
   };
   const id = generation.id;
   const onFuel = (status: FuelDataStatus) => { if (generation.id !== id) return; generation.fuel = status; updatePending(generation); };
@@ -242,7 +243,7 @@ function testPreparedProvider(role: 'elevation' | 'fuel' | 'moisture' | 'evt', p
 }
 
 function weatherProviderResult(generation: Generation, timestamp: number): PreparedProviderResult {
-  const retained = generation.providerResults?.weather;
+  const retained = generation.providerResults?.weather ?? generation.retainedWeather;
   if (retained) return ownPreparedProviderResult(retained);
   const field = generation.spec.weather.field;
   if (field instanceof OpenMeteoEnvironmentField) {
@@ -537,6 +538,7 @@ function releaseGenerationCaptures(generation: Generation): void {
   generation.artifactBytes = null;
   generation.providerResults = null;
   generation.profileInputs = null;
+  generation.retainedWeather = null;
 }
 
 function watch(generation: Generation): void {
@@ -613,6 +615,11 @@ export function waitForGeneration(): Promise<void> { return generationCompletion
 export const useSimStore = create<SimStore>()((set, get) => {
   const begin = (spec: GenerationSpec) => {
     stopTimer();
+    /** A rebuild that reuses the identical weather field aliases a prior generation's retained exact-response provenance; `takeAcquisition` is transfer-once, so the bytes live on the retained result after first publication. */
+    const inheritedWeather = [preparing, failed, published]
+      .filter((candidate): candidate is Generation => candidate != null && candidate.spec.weather.field === spec.weather.field)
+      .map((candidate) => candidate.providerResults?.weather ?? candidate.retainedWeather)
+      .find((result): result is PreparedProviderResult => result != null) ?? null;
     if (preparing) {
       preparing.engine.dispose();
       releaseGenerationCaptures(preparing);
@@ -625,6 +632,7 @@ export const useSimStore = create<SimStore>()((set, get) => {
       retained.publication.state = 'superseded';
     }
     const generation = buildGeneration(spec, retained?.id ?? null);
+    generation.retainedWeather = inheritedWeather;
     preparing = generation;
     set({ running: false, engineStatus: retained ? 'superseded' : 'loading', engineDetail: statusDetail(retained ? 'superseded' : 'loading'), inputProfile: spec.profile, fuelData: generation.fuel, elevationData: generation.elevation, moistureData: generation.moisture, spottingData: generation.spotting, crownData: generation.crown, elevationScale: retained ? buildElevationColorScale(retained.engine.grid.elevation) : null });
     watch(generation);
