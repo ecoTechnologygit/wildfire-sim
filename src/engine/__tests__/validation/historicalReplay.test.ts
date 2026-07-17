@@ -26,21 +26,24 @@ function manifest(role: 'training' | 'held-out', incidentId: string): Historical
   return {
     version: 1,
     role,
-    egpIncidentId: incidentId,
+    incidentId,
     incidentName: 'Schema validation test only',
     vegetation: 'Douglas-fir forest',
     region: 'Northern California',
     ignitionTime: '2021-08-01T00:00:00.000Z',
+    ignitionCell: { row: 0, col: 0 },
     replayHorizon: '2021-08-01T02:00:00.000Z',
     tickMinutes: 10,
-    grid: { crs: 'EPSG:32610', originX: 0, originY: 0, rows: 2, cols: 2, cellSizeM: 5 },
+    seed: 7,
+    grid: { crs: 'local-equirectangular', originX: 0, originY: 0, rows: 2, cols: 2, cellSizeM: 5, bbox: { west: -122, south: 40, east: -121.99, north: 40.01 } },
     inputs: { terrain: artifact('terrain.bin'), fuel: artifact('fuel.bin'), moisture: artifact('moisture.json'), weather: artifact('weather.json') },
     observed: [
-      { timestamp: '2021-08-01T00:00:00.000Z', geometry, sourceUrl: 'https://example.gov/observed/0', sha256: HASH },
-      { timestamp: '2021-08-01T01:00:00.000Z', geometry, sourceUrl: 'https://example.gov/observed/1', sha256: HASH },
+      { timestamp: '2021-08-01T00:00:00.000Z', geometry, sourceUrl: 'https://example.gov/observed/0', archiveUrl: 'https://archive.example.gov/observed/0', sourceFilenameTimestamp: '2021-08-01T00:00:00.000Z', sourceAttributeTimestamp: '2021-08-01T00:00:00.000Z', sha256: HASH },
+      { timestamp: '2021-08-01T01:00:00.000Z', geometry, sourceUrl: 'https://example.gov/observed/1', archiveUrl: 'https://archive.example.gov/observed/1', sourceFilenameTimestamp: '2021-08-01T01:00:00.000Z', sourceAttributeTimestamp: '2021-08-01T01:00:00.000Z', sha256: HASH },
     ],
     provenance: {
-      portalUrl: 'https://egp.wildfire.gov/egp/data/',
+      source: 'Schema validation test source',
+      sourceUrl: 'https://example.gov/archive/',
       datasetUrl: 'https://example.gov/dataset',
       license: 'U.S. Government work; public domain',
       licenseUrl: 'https://www.usa.gov/government-copyright',
@@ -69,7 +72,7 @@ const RATCHET: HeldOutRatchet = {
 
 describe('historical replay validation primitives', () => {
   it('rasterizes a polygon onto one deterministic common grid', () => {
-    const grid = { crs: 'EPSG:32610', originX: 0, originY: 0, rows: 2, cols: 2, cellSizeM: 10 };
+    const grid = { crs: 'local-equirectangular', originX: 0, originY: 0, rows: 2, cols: 2, cellSizeM: 10, bbox: { west: -122, south: 40, east: -121.99, north: 40.01 } };
     const geometry = { type: 'Polygon' as const, coordinates: [[0, 10], [10, 10], [10, 20], [0, 20], [0, 10]] as const };
     expect([...rasterizeBurnedExtent(grid, geometry).cells]).toEqual([1, 0, 0, 0]);
   });
@@ -98,7 +101,7 @@ describe('historical replay validation primitives', () => {
     const heldOut = manifest('held-out', 'egp-held-out-stable-id');
     expect(() => validateHistoricalReplayManifest(training)).not.toThrow();
     expect(() => validateFixtureSeparation([training, heldOut])).not.toThrow();
-    expect(() => validateFixtureSeparation([training, { ...heldOut, egpIncidentId: training.egpIncidentId }])).toThrow('distinct EGP incident IDs');
+    expect(() => validateFixtureSeparation([training, { ...heldOut, incidentId: training.incidentId }])).toThrow('distinct incident IDs');
     expect(() => validateHistoricalReplayManifest({ ...training, inputs: { ...training.inputs, fuel: { ...training.inputs.fuel, sha256: 'not-a-hash' } } })).toThrow('SHA-256');
     expect(() => validateHistoricalReplayManifest({ ...training, provenance: { ...training.provenance, license: '' } })).toThrow('license is required');
     expect(() => validateHistoricalReplayManifest({ ...training, observed: [training.observed[1], training.observed[0]] })).toThrow('strictly increasing');

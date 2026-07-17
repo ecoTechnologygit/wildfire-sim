@@ -2,7 +2,6 @@ import type { HistoricalReplayManifest, ReplayInputArtifact } from './types';
 
 const SHA256 = /^[a-f0-9]{64}$/;
 const HTTPS_URL = /^https:\/\//;
-const EGP_PORTAL = /^https:\/\/egp\.wildfire\.gov\//;
 
 export class ManifestValidationError extends Error {
   constructor(message: string) {
@@ -33,6 +32,7 @@ function validateArtifact(artifact: ReplayInputArtifact, label: string): void {
   requireText(artifact.path, `${label}.path`);
   requireHash(artifact.sha256, `${label}.sha256`);
   requireHttps(artifact.sourceUrl, `${label}.sourceUrl`);
+  if (artifact.archiveUrl !== undefined) requireHttps(artifact.archiveUrl, `${label}.archiveUrl`);
   requireText(artifact.sourceLicense, `${label}.sourceLicense`);
   requireTimestamp(artifact.acquiredAt, `${label}.acquiredAt`);
   requireText(artifact.transformation, `${label}.transformation`);
@@ -46,7 +46,7 @@ function validateArtifact(artifact: ReplayInputArtifact, label: string): void {
 export function validateHistoricalReplayManifest(manifest: HistoricalReplayManifest): void {
   if (manifest.version !== 1) throw new ManifestValidationError('manifest.version must be 1');
   if (manifest.role !== 'training' && manifest.role !== 'held-out') throw new ManifestValidationError('manifest.role is invalid');
-  requireText(manifest.egpIncidentId, 'manifest.egpIncidentId');
+  requireText(manifest.incidentId, 'manifest.incidentId');
   requireText(manifest.incidentName, 'manifest.incidentName');
   if (manifest.vegetation !== 'Douglas-fir forest') throw new ManifestValidationError('manifest.vegetation must be Douglas-fir forest');
   if (manifest.region !== 'Northern California') throw new ManifestValidationError('manifest.region must be Northern California');
@@ -55,6 +55,7 @@ export function validateHistoricalReplayManifest(manifest: HistoricalReplayManif
   const horizonMs = requireTimestamp(manifest.replayHorizon, 'manifest.replayHorizon');
   if (horizonMs <= ignitionMs) throw new ManifestValidationError('manifest.replayHorizon must follow ignitionTime');
   if (!Number.isFinite(manifest.tickMinutes) || manifest.tickMinutes <= 0) throw new ManifestValidationError('manifest.tickMinutes must be positive');
+  if (!Number.isInteger(manifest.seed)) throw new ManifestValidationError('manifest.seed must be an integer');
 
   const { grid } = manifest;
   requireText(grid.crs, 'manifest.grid.crs');
@@ -62,14 +63,22 @@ export function validateHistoricalReplayManifest(manifest: HistoricalReplayManif
     throw new ManifestValidationError('manifest.grid must have positive integer dimensions and cellSizeM');
   }
   if (!Number.isFinite(grid.originX) || !Number.isFinite(grid.originY)) throw new ManifestValidationError('manifest.grid origin must be finite');
+  const { bbox } = grid;
+  if (!Number.isFinite(bbox.west) || !Number.isFinite(bbox.east) || !Number.isFinite(bbox.south) || !Number.isFinite(bbox.north) || bbox.east <= bbox.west || bbox.north <= bbox.south) {
+    throw new ManifestValidationError('manifest.grid.bbox must be a finite WGS84 extent');
+  }
+  const { ignitionCell } = manifest;
+  if (!Number.isInteger(ignitionCell.row) || !Number.isInteger(ignitionCell.col) || ignitionCell.row < 0 || ignitionCell.row >= grid.rows || ignitionCell.col < 0 || ignitionCell.col >= grid.cols) {
+    throw new ManifestValidationError('manifest.ignitionCell must lie inside the grid');
+  }
 
   validateArtifact(manifest.inputs.terrain, 'manifest.inputs.terrain');
   validateArtifact(manifest.inputs.fuel, 'manifest.inputs.fuel');
   validateArtifact(manifest.inputs.moisture, 'manifest.inputs.moisture');
   validateArtifact(manifest.inputs.weather, 'manifest.inputs.weather');
 
-  requireHttps(manifest.provenance.portalUrl, 'manifest.provenance.portalUrl');
-  if (!EGP_PORTAL.test(manifest.provenance.portalUrl)) throw new ManifestValidationError('manifest.provenance.portalUrl must be an EGP URL');
+  requireText(manifest.provenance.source, 'manifest.provenance.source');
+  requireHttps(manifest.provenance.sourceUrl, 'manifest.provenance.sourceUrl');
   requireHttps(manifest.provenance.datasetUrl, 'manifest.provenance.datasetUrl');
   requireText(manifest.provenance.license, 'manifest.provenance.license');
   requireHttps(manifest.provenance.licenseUrl, 'manifest.provenance.licenseUrl');
@@ -83,6 +92,9 @@ export function validateHistoricalReplayManifest(manifest: HistoricalReplayManif
     if (timestamp < ignitionMs || timestamp > horizonMs) throw new ManifestValidationError('manifest.observed timestamp lies outside replay window');
     previous = timestamp;
     requireHttps(observation.sourceUrl, `manifest.observed[${index}].sourceUrl`);
+    requireHttps(observation.archiveUrl, `manifest.observed[${index}].archiveUrl`);
+    requireTimestamp(observation.sourceFilenameTimestamp, `manifest.observed[${index}].sourceFilenameTimestamp`);
+    requireTimestamp(observation.sourceAttributeTimestamp, `manifest.observed[${index}].sourceAttributeTimestamp`);
     requireHash(observation.sha256, `manifest.observed[${index}].sha256`);
     if (observation.geometry.type !== 'Polygon' || observation.geometry.coordinates.length < 4) {
       throw new ManifestValidationError(`manifest.observed[${index}].geometry must be a closed polygon`);
@@ -98,6 +110,6 @@ export function validateFixtureSeparation(manifests: readonly HistoricalReplayMa
   const training = manifests.filter((manifest) => manifest.role === 'training');
   const heldOut = manifests.filter((manifest) => manifest.role === 'held-out');
   if (training.length !== 1 || heldOut.length !== 1) throw new ManifestValidationError('catalog must contain exactly one training and one held-out manifest');
-  if (training[0].egpIncidentId === heldOut[0].egpIncidentId) throw new ManifestValidationError('training and held-out fixtures must use distinct EGP incident IDs');
+  if (training[0].incidentId === heldOut[0].incidentId) throw new ManifestValidationError('training and held-out fixtures must use distinct incident IDs');
   for (const manifest of manifests) validateHistoricalReplayManifest(manifest);
 }

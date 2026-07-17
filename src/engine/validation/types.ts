@@ -10,12 +10,16 @@ export interface ReplayGrid {
   rows: number;
   cols: number;
   cellSizeM: number;
+  /** WGS84 extent this projected grid covers; drives the ordinary engine grid config. */
+  bbox: BBox;
 }
 
 export interface ReplayInputArtifact {
   path: string;
   sha256: string;
   sourceUrl: string;
+  /** Exact immutable capture URL of the committed bytes, when the source is archival. */
+  archiveUrl?: string;
   sourceLicense: string;
   acquiredAt: string;
   transformation: string;
@@ -28,23 +32,35 @@ export interface PolygonGeometry {
 }
 
 export interface ObservedProgression {
+  /** Scoring truth, UTC; equals the source perimeter datetime. */
   timestamp: string;
   geometry: PolygonGeometry;
+  /** Original source artifact URL (may be decommissioned). */
   sourceUrl: string;
+  /** Exact immutable capture URL of the committed raw bytes. */
+  archiveUrl: string;
+  /** Datetime encoded in the source artifact filename. */
+  sourceFilenameTimestamp: string;
+  /** Perimeter datetime carried in the source attribute table (UTC). */
+  sourceAttributeTimestamp: string;
   sha256: string;
 }
 
 export interface HistoricalReplayManifest {
   version: 1;
   role: FixtureRole;
-  /** Immutable source identifier, not a display name or search query. */
-  egpIncidentId: string;
+  /** Stable incident identifier from the selected lawful source, not a display name. */
+  incidentId: string;
   incidentName: string;
   vegetation: 'Douglas-fir forest';
   region: 'Northern California';
   ignitionTime: string;
+  /** Grid cell first ignited by the replay; derived from recorded ignition evidence. */
+  ignitionCell: { row: number; col: number };
   replayHorizon: string;
   tickMinutes: number;
+  /** Simulation RNG seed; fixed so replays are bit-reproducible. */
+  seed: number;
   grid: ReplayGrid;
   /** Every local input is redistributable and content-addressed. */
   inputs: {
@@ -55,7 +71,10 @@ export interface HistoricalReplayManifest {
   };
   observed: readonly ObservedProgression[];
   provenance: {
-    portalUrl: string;
+    /** Human name of the lawful source of progression truth. */
+    source: string;
+    /** Collection-level URL of the source archive. */
+    sourceUrl: string;
     datasetUrl: string;
     license: string;
     licenseUrl: string;

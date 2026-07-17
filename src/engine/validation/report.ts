@@ -18,14 +18,14 @@ export function buildHistoricalValidationReport(
 ): HistoricalValidationReport {
   if (trainingManifest.role !== 'training') throw new Error('training manifest must have role training');
   if (heldOutManifest.role !== 'held-out') throw new Error('held-out manifest must have role held-out');
-  if (trainingManifest.egpIncidentId === heldOutManifest.egpIncidentId) throw new Error('training and held-out incidents must differ');
+  if (trainingManifest.incidentId === heldOutManifest.incidentId) throw new Error('training and held-out incidents must differ');
   const ratchet = evaluateHeldOutRatchet(heldOutScores, heldOutRatchet);
   return {
     schemaVersion: 1,
     scope: 'Northern California Douglas-fir forest historical replay benchmark only; not a general-CONUS accuracy claim.',
-    training: { incidentId: trainingManifest.egpIncidentId, scores: trainingScores },
+    training: { incidentId: trainingManifest.incidentId, scores: trainingScores },
     heldOut: {
-      incidentId: heldOutManifest.egpIncidentId,
+      incidentId: heldOutManifest.incidentId,
       scores: heldOutScores,
       ratchetPassed: ratchet.passed,
       ratchetFailures: ratchet.failures,
