@@ -1,0 +1,73 @@
+{
+  "source": "USGS GeoMAC per-incident timestamped fire perimeter archive",
+  "originalCollectionUrl": "https://rmgsc.cr.usgs.gov/outgoing/GeoMAC/2018_fire_data/California/",
+  "archiveIdentification": "USGS ScienceBase item 5d810421e4b0c4f70d053c32 (\"GeoMAC Downloadable Fire Perimeters\")",
+  "license": "U.S. Government work (USGS product); public domain. Official GeoMAC FGDC metadata declares Access_Constraints: None / Use_Constraints: None.",
+  "licenseEvidence": {
+    "path": "evidence/perimeters_dd83_METADATA.htm",
+    "originalUrl": "https://rmgsc.cr.usgs.gov/outgoing/GeoMAC/historic_fire_data/perimeters_dd83_METADATA.htm",
+    "archiveUrl": "https://web.archive.org/web/20161214205227id_/https://rmgsc.cr.usgs.gov/outgoing/GeoMAC/historic_fire_data/perimeters_dd83_METADATA.htm",
+    "sha256": "26854845c4ed80993ac4afeee42e6d758bdf94e0002fbc8485608961778d6a0f",
+    "contact": "geomac@usgs.gov"
+  },
+  "timestampConvention": "GeoMAC filename times equal the perimeterdatetime attribute, declared Etc/UTC (verified against NIFC Historic GeoMAC services).",
+  "acquisition": "Byte-exact Wayback Machine id_ captures of the decommissioned rmgsc.cr.usgs.gov archive; committed SHA-256-pinned bytes are the replay source of truth.",
+  "artifacts": {
+    "evidence/perimeters_dd83_METADATA.htm": {
+      "originalUrl": "https://rmgsc.cr.usgs.gov/outgoing/GeoMAC/historic_fire_data/perimeters_dd83_METADATA.htm",
+      "archiveUrl": "https://web.archive.org/web/20161214205227id_/https://rmgsc.cr.usgs.gov/outgoing/GeoMAC/historic_fire_data/perimeters_dd83_METADATA.htm",
+      "waybackTimestamp": "20161214205227",
+      "bytes": 21026,
+      "sha256": "26854845c4ed80993ac4afeee42e6d758bdf94e0002fbc8485608961778d6a0f",
+      "acquiredAt": "2026-07-17T05:50:06.388360+00:00"
+    },
+    "hirz-2018/raw/ca_hirz_20180809_1330_dd83.zip": {
+      "originalUrl": "https://rmgsc.cr.usgs.gov/outgoing/GeoMAC/2018_fire_data/California/Hirz/ca_hirz_20180809_1330_dd83.zip",
+      "archiveUrl": "https://web.archive.org/web/20210505030819id_/https://rmgsc.cr.usgs.gov/outgoing/GeoMAC/2018_fire_data/California/Hirz/ca_hirz_20180809_1330_dd83.zip",
+      "waybackTimestamp": "20210505030819",
+      "bytes": 4549,
+      "sha256": "cf6d3851d022fd26aa494f159a277ea3103f1d7429f501878b20d1d042a6bef9",
+      "acquiredAt": "2026-07-17T05:50:06.388360+00:00"
+    },
+    "hirz-2018/raw/ca_hirz_20180810_2357_dd83.zip": {
+      "originalUrl": "https://rmgsc.cr.usgs.gov/outgoing/GeoMAC/2018_fire_data/California/Hirz/ca_hirz_20180810_2357_dd83.zip",
+      "archiveUrl": "https://web.archive.org/web/20210509155448id_/https://rmgsc.cr.usgs.gov/outgoing/GeoMAC/2018_fire_data/California/Hirz/ca_hirz_20180810_2357_dd83.zip",
+      "waybackTimestamp": "20210509155448",
+      "bytes": 18892,
+      "sha256": "23840b6c0a7a0fe8b04c0d033e114140c5beae12f5ccd3a636729a392b92a608",
+      "acquiredAt": "2026-07-17T05:50:06.388360+00:00"
+    },
+    "hirz-2018/raw/ca_hirz_20180811_2340_dd83.zip": {
+      "originalUrl": "https://rmgsc.cr.usgs.gov/outgoing/GeoMAC/2018_fire_data/California/Hirz/ca_hirz_20180811_2340_dd83.zip",
+      "archiveUrl": "https://web.archive.org/web/20210503075321id_/https://rmgsc.cr.usgs.gov/outgoing/GeoMAC/2018_fire_data/California/Hirz/ca_hirz_20180811_2340_dd83.zip",
+      "waybackTimestamp": "20210503075321",
+      "bytes": 16498,
+      "sha256": "b4a6867ca85ff99aba99a54361ea951500659aaf59ea440854f96a517a036d40",
+      "acquiredAt": "2026-07-17T05:50:06.388360+00:00"
+    },
+    "delta-2018/raw/ca_delta_20180905_2201_dd83.zip": {
+      "originalUrl": "https://rmgsc.cr.usgs.gov/outgoing/GeoMAC/2018_fire_data/California/Delta/ca_delta_20180905_2201_dd83.zip",
+      "archiveUrl": "https://web.archive.org/web/20210430094221id_/https://rmgsc.cr.usgs.gov/outgoing/GeoMAC/2018_fire_data/California/Delta/ca_delta_20180905_2201_dd83.zip",
+      "waybackTimestamp": "20210430094221",
+      "bytes": 33873,
+      "sha256": "942592fd881b1cf266ef6b9afa65a2d583b4fd8372d037fa72774833c2176756",
+      "acquiredAt": "2026-07-17T05:50:06.388360+00:00"
+    },
+    "delta-2018/raw/ca_delta_20180906_0300_dd83.zip": {
+      "originalUrl": "https://rmgsc.cr.usgs.gov/outgoing/GeoMAC/2018_fire_data/California/Delta/ca_delta_20180906_0300_dd83.zip",
+      "archiveUrl": "https://web.archive.org/web/20210429172220id_/https://rmgsc.cr.usgs.gov/outgoing/GeoMAC/2018_fire_data/California/Delta/ca_delta_20180906_0300_dd83.zip",
+      "waybackTimestamp": "20210429172220",
+      "bytes": 7233,
+      "sha256": "fe4a804ad61054cd53c4d9d1d76ac87d78843885a84cced130c5e54a1b0cfc83",
+      "acquiredAt": "2026-07-17T05:50:06.388360+00:00"
+    },
+    "delta-2018/raw/ca_delta_20180907_0535_dd83.zip": {
+      "originalUrl": "https://rmgsc.cr.usgs.gov/outgoing/GeoMAC/2018_fire_data/California/Delta/ca_delta_20180907_0535_dd83.zip",
+      "archiveUrl": "https://web.archive.org/web/20210429172223id_/https://rmgsc.cr.usgs.gov/outgoing/GeoMAC/2018_fire_data/California/Delta/ca_delta_20180907_0535_dd83.zip",
+      "waybackTimestamp": "20210429172223",
+      "bytes": 9768,
+      "sha256": "5314d7e63080c329405fd76e3c6f969a0069744ad6d66abc1aeea4bb7f4b247e",
+      "acquiredAt": "2026-07-17T05:50:06.388360+00:00"
+    }
+  }
+}
