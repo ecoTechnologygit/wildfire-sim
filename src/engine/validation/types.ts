@@ -26,9 +26,9 @@ export interface ReplayInputArtifact {
 }
 
 export interface PolygonGeometry {
-  /** Closed exterior rings in the manifest grid's CRS. */
+  /** GeoJSON-style closed rings in the manifest grid's CRS; even-odd interior rule. */
   type: 'Polygon';
-  coordinates: readonly (readonly [number, number])[];
+  coordinates: readonly (readonly (readonly [number, number])[])[];
 }
 
 export interface ObservedProgression {

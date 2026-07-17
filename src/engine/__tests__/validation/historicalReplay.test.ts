@@ -22,7 +22,7 @@ function manifest(role: 'training' | 'held-out', incidentId: string): Historical
     acquiredAt: '2026-07-15T00:00:00.000Z',
     transformation: 'Lossless compact extraction from recorded source.',
   });
-  const geometry = { type: 'Polygon' as const, coordinates: [[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]] as const };
+  const geometry = { type: 'Polygon' as const, coordinates: [[[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]]] as const };
   return {
     version: 1,
     role,
@@ -73,8 +73,17 @@ const RATCHET: HeldOutRatchet = {
 describe('historical replay validation primitives', () => {
   it('rasterizes a polygon onto one deterministic common grid', () => {
     const grid = { crs: 'local-equirectangular', originX: 0, originY: 0, rows: 2, cols: 2, cellSizeM: 10, bbox: { west: -122, south: 40, east: -121.99, north: 40.01 } };
-    const geometry = { type: 'Polygon' as const, coordinates: [[0, 10], [10, 10], [10, 20], [0, 20], [0, 10]] as const };
+    const geometry = { type: 'Polygon' as const, coordinates: [[[0, 10], [10, 10], [10, 20], [0, 20], [0, 10]]] as const };
     expect([...rasterizeBurnedExtent(grid, geometry).cells]).toEqual([1, 0, 0, 0]);
+    const withHoleAndIsland = {
+      type: 'Polygon' as const,
+      coordinates: [
+        [[0, 0], [12, 0], [12, 20], [0, 20], [0, 0]],
+        [[2, 2], [8, 2], [8, 8], [2, 8], [2, 2]],
+        [[14, 14], [20, 14], [20, 20], [14, 20], [14, 14]],
+      ] as const,
+    };
+    expect([...rasterizeBurnedExtent(grid, withHoleAndIsland).cells]).toEqual([1, 1, 0, 0]);
   });
 
   it('scores IoU and symmetric boundary distance in metres', () => {

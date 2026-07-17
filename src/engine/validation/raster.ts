@@ -7,16 +7,21 @@ function pointOnSegment(x: number, y: number, a: readonly [number, number], b: r
   return dot <= 1e-9;
 }
 
-/** Point-in-polygon with an explicit boundary inclusion rule for stable cells. */
+/**
+ * Even-odd point-in-polygon across every ring, so holes are excluded and
+ * disjoint burned patches are included. Points on any ring boundary count as
+ * inside for stable cells.
+ */
 export function pointInPolygon(x: number, y: number, geometry: PolygonGeometry): boolean {
-  const ring = geometry.coordinates;
   let inside = false;
-  for (let current = 0, previous = ring.length - 1; current < ring.length; previous = current++) {
-    const a = ring[previous];
-    const b = ring[current];
-    if (pointOnSegment(x, y, a, b)) return true;
-    const crosses = (a[1] > y) !== (b[1] > y);
-    if (crosses && x < ((b[0] - a[0]) * (y - a[1])) / (b[1] - a[1]) + a[0]) inside = !inside;
+  for (const ring of geometry.coordinates) {
+    for (let current = 0, previous = ring.length - 1; current < ring.length; previous = current++) {
+      const a = ring[previous];
+      const b = ring[current];
+      if (pointOnSegment(x, y, a, b)) return true;
+      const crosses = (a[1] > y) !== (b[1] > y);
+      if (crosses && x < ((b[0] - a[0]) * (y - a[1])) / (b[1] - a[1]) + a[0]) inside = !inside;
+    }
   }
   return inside;
 }

@@ -96,12 +96,15 @@ export function validateHistoricalReplayManifest(manifest: HistoricalReplayManif
     requireTimestamp(observation.sourceFilenameTimestamp, `manifest.observed[${index}].sourceFilenameTimestamp`);
     requireTimestamp(observation.sourceAttributeTimestamp, `manifest.observed[${index}].sourceAttributeTimestamp`);
     requireHash(observation.sha256, `manifest.observed[${index}].sha256`);
-    if (observation.geometry.type !== 'Polygon' || observation.geometry.coordinates.length < 4) {
-      throw new ManifestValidationError(`manifest.observed[${index}].geometry must be a closed polygon`);
+    if (observation.geometry.type !== 'Polygon' || observation.geometry.coordinates.length < 1) {
+      throw new ManifestValidationError(`manifest.observed[${index}].geometry must contain at least one ring`);
     }
-    const first = observation.geometry.coordinates[0];
-    const last = observation.geometry.coordinates[observation.geometry.coordinates.length - 1];
-    if (first[0] !== last[0] || first[1] !== last[1]) throw new ManifestValidationError(`manifest.observed[${index}].geometry ring must be closed`);
+    for (const [ringIndex, ring] of observation.geometry.coordinates.entries()) {
+      if (ring.length < 4) throw new ManifestValidationError(`manifest.observed[${index}].geometry ring ${ringIndex} must be a closed polygon`);
+      const first = ring[0];
+      const last = ring[ring.length - 1];
+      if (first[0] !== last[0] || first[1] !== last[1]) throw new ManifestValidationError(`manifest.observed[${index}].geometry ring ${ringIndex} must be closed`);
+    }
   }
 }
 
