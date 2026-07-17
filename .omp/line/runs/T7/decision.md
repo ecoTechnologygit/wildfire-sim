@@ -1,31 +1,92 @@
-# T7 fixture-source decision
+# T7 decisions — GeoMAC fixture rework
 
-## Decision
+## Source choice (human-authorized alternative)
 
-No fixture was pinned. The two strongest **public, queryable NIFC candidates** have stable incident IDs and multiple timestamped polygons, but neither has the per-dataset, redistributable EGP provenance and Northern-California Douglas-fir proof required by T7. The ordinary-engine offline harness and its fail-closed empty-catalog state remain unchanged.
+Observed progression truth is the **USGS GeoMAC per-incident timestamped
+perimeter shapefile archive** (rmgsc.cr.usgs.gov, decommissioned), fetched as
+byte-exact Wayback Machine `id_` captures and committed. Chosen over
+NIFC/EGP ArcGIS services because it is a USGS product (US Government work,
+public domain) with an explicit FGDC constraint statement, immutable committed
+bytes instead of a mutable feature service, and per-timestamp incident files.
 
-## Authoritative source findings
+- License evidence committed: `evidence/perimeters_dd83_METADATA.htm`
+  (`Access_Constraints: None` / `Use_Constraints: None`, contact geomac@usgs.gov),
+  sha256 `26854845…78a0d6a0f`-verified against the dispatch dossier, plus
+  ScienceBase item `5d810421e4b0c4f70d053c32` as archive identification.
+- All six perimeter zips matched the predecessor's recorded byte sizes and
+  SHA-256 prefixes exactly (dossier recorded prefixes, not suffixes).
+- Third Delta artifact: `ca_delta_20180907_0535_dd83.zip` (Wayback ts
+  20210429172223), the next chronological capture after the two dossier-listed
+  zips; enumerated via the CDX query in the dossier.
+- DBF attributes verified in-repo during prep: incident IDs `2018-CASHF-001223`
+  (Hirz) / `2018-CASHF-001444` (Delta), IRWIN GUIDs, and `perDatTime` equal to
+  the filename datetime for every artifact (Etc/UTC convention).
 
-- [Wildfire EGP data page](https://egp.wildfire.gov/egp/data/) says the catalog is available through NIFC ArcGIS Online and that an account/login is required to access it. Its licensing statement is only “Primarily public domain under U.S. Government licensing” and explicitly says that some datasets have access controls. That is not a dataset-specific redistribution grant.
-- The public NIFC [Historic Perimeters 2018 item `e51384680f7e47bf9a93c8b61e83bdfc`](https://www.arcgis.com/home/item.html?id=e51384680f7e47bf9a93c8b61e83bdfc) is a closest public source, not verified EGP progression catalog data. Its [REST metadata](https://www.arcgis.com/sharing/rest/content/items/e51384680f7e47bf9a93c8b61e83bdfc?f=pjson) calls it GeoMAC-derived historical perimeters. `licenseInfo` says the data are “provided for informational purposes only” and that the final official perimeter must be obtained from the host unit; it provides no redistribution/derivative-artifact license.
-- The [layer schema](https://services3.arcgis.com/T4QMspbfLg3qTGWY/arcgis/rest/services/Historic_Geomac_Perimeters_2018/FeatureServer/0?f=pjson) exposes `irwinid`, `uniquefireidentifier`, `incidentname`, and `perimeterdatetime`; it marks the date reference UTC and supports GeoJSON queries. The service remains mutable (`dataLastEditDate` is recorded in its metadata), so a later permitted capture would need to commit exact response bytes and SHA-256 hashes.
+## Grid resolution / size budget
 
-## Candidate matrix
+- Hirz (training): 101×88 @ 60 m (~5.3×6.1 km padded 500 m), tick 1 min.
+- Delta (held-out): 118×140 @ 120 m (~14.2×16.8 km padded 500 m), tick 1 min.
+- Tick is 1 minute because observed snapshot offsets from CAL FIRE ignition
+  (275/2342/3765 min and 130/429/2024 min) share no useful common divisor and
+  the replay requires integer-tick alignment.
+- Committed fixture budget: 2.3 MB total, dominated by verbatim raw GeoTIFF
+  captures (constraint prefers exact raw bytes over re-encoded derivatives).
+- CRS: per-incident local equirectangular plane (recorded anchor + metres/deg)
+  so manifest rasterization and the engine's linear lat/lon grid share exactly
+  the same cell centres; observed rings stored at centimetre precision.
 
-| Candidate / potential role | Stable incident and direct public geometry evidence | Ignition and timestamp evidence | Northern California Douglas-fir evidence | Explicit redistribution / immutable-artifact result |
-| --- | --- | --- | --- | --- |
-| **Carr Fire** — potential training | IRWIN `6315dd52-1b00-4daf-b57b-3b1e6e0453d1`; unique identifier `2018-CAWNP-001084`; [NIFC attribute query](https://services3.arcgis.com/T4QMspbfLg3qTGWY/arcgis/rest/services/Historic_Geomac_Perimeters_2018/FeatureServer/0/query?where=incidentname%3D%27CARR%27%26outFields=OBJECTID%2Cincidentname%2Cirwinid%2Cuniquefireidentifier%2Cperimeterdatetime%2Cgisacres%2Cstate%26returnGeometry=false%26orderByFields=perimeterdatetime%26f=pjson); [two post-ignition GeoJSON polygons, objects 869 and 848](https://services3.arcgis.com/T4QMspbfLg3qTGWY/arcgis/rest/services/Historic_Geomac_Perimeters_2018/FeatureServer/0/query?objectIds=869%2C848%26outFields=OBJECTID%2Cincidentname%2Cirwinid%2Cuniquefireidentifier%2Cperimeterdatetime%2Cgisacres%26returnGeometry=true%26f=geojson). | [CAL FIRE record](https://www.fire.ca.gov/incidents/2018/7/23/carr-fire) records start `2018-07-23 1:15 PM`, Shasta/Trinity Counties. Service records object 869 at `2018-07-24T10:20:00Z` and 848 at `2018-07-24T22:20:00Z` (UTC schema). Earlier objects predate CAL FIRE’s recorded start when interpreted as UTC, so they must not be used without source clarification. | Northern California is established by CAL FIRE’s Shasta/Trinity location, but no reviewed source ties the selected geometry/grid to Douglas-fir forest. | **Fails.** The NIFC item’s “informational purposes only” text is not a redistribution license; the public source is not confirmed as EGP catalog progression data. Do not capture/commit its response until NIFC supplies written terms for the exact data or a licensed EGP item. |
-| **Hirz Fire** — potential held-out | IRWIN `2e282fde-92e2-4829-8599-bcefaac96047`; unique identifier `2018-CASHF-001223`; [NIFC attribute query](https://services3.arcgis.com/T4QMspbfLg3qTGWY/arcgis/rest/services/Historic_Geomac_Perimeters_2018/FeatureServer/0/query?where=incidentname%3D%27HIRZ%27%26outFields=OBJECTID%2Cincidentname%2Cirwinid%2Cuniquefireidentifier%2Cperimeterdatetime%2Cgisacres%2Cstate%26returnGeometry=false%26orderByFields=perimeterdatetime%26f=pjson); [two GeoJSON polygons, objects 4178 and 4275](https://services3.arcgis.com/T4QMspbfLg3qTGWY/arcgis/rest/services/Historic_Geomac_Perimeters_2018/FeatureServer/0/query?objectIds=4178%2C4275%26outFields=OBJECTID%2Cincidentname%2Cirwinid%2Cuniquefireidentifier%2Cperimeterdatetime%2Cgisacres%26returnGeometry=true%26f=geojson). | [CAL FIRE record](https://www.fire.ca.gov/incidents/2018/8/9/hirz-fire) records start `2018-08-09 1:55 AM`, Shasta County, at the Shasta-Trinity National Forest. Service records objects 4178 and 4275 at `2018-08-09T13:30:00Z` and `2018-08-10T23:57:00Z`, respectively. | Northern California and the USFS Shasta-Trinity location are established, but no reviewed source demonstrates that the selected progression footprint/grid is Douglas-fir forest. | **Fails.** Same non-grant `licenseInfo`, mutable public service, and absent proof that this is an EGP progression item. It cannot legally be reduced and committed under the card as written. |
+## Engine inputs
 
-## Required human-provided evidence before pinning
+- Terrain: USGS 3DEP F32 export through the repo's own request/collar/strict
+  bilinear path (`build3depExportRequest`/`decode3depGeoTiff`/`resample3depElevation`).
+- Fuel: LANDFIRE **LF2016** FBFM40 (pre-fire vintage is mandatory; later
+  vintages encode the 2018 burn scars) through `applyFbfmRaster`; 0 unknown
+  cells in both fixtures; dominant fuel TU5 (Douglas-fir mixed conifer).
+- Moisture: gridMET fm100 NetCDF subset decoded/selected/bilinearly sampled by
+  the repo gridMET path (100 h per cell); 1 h/10 h from the repo NFDRS4 Nelson
+  port conditioned on 73 h of Open-Meteo ERA5 archive weather at the grid
+  centroid, uniform across the grid (extent ≤ 17 km; documented reduction).
+- Weather: ConstantEnvironmentField (the gate-green replay harness contract):
+  scalar-mean temp/RH/speed and speed-weighted vector-mean FROM direction over
+  [ignition, horizon], recorded with CC-BY-4.0 attribution.
+- Ignition: Delta uses the CAL FIRE-recorded point (40.9425,-122.43); Hirz has
+  no recorded point, so the first-perimeter centroid is used; both snap
+  deterministically to the nearest burnable cell inside the first observed
+  perimeter and are recorded as `ignitionCell` in the manifest.
+- Replay horizon: final observation + 360 min — the documented non-arrival
+  penalty budget (never simulated, only scored).
 
-1. An NIFC/EGP catalog item or download URL for each incident that is publicly accessible or an authorized export accompanied by permanent provenance; it must expressly identify the time-resolved progression data and its IRWIN ID.
-2. A dataset-specific license or written owner permission that authorizes repository redistribution of the raw/reduced progression geometries and required source inputs. “Primarily public domain,” public service access, and “informational purposes only” are insufficient.
-3. An authoritative vegetation source, or reviewed spatial overlay result with its own provenance/license, that shows the chosen compact common grid contains Northern California Douglas-fir forest for each incident.
-4. Once all three are supplied, capture the exact raw/reduced bytes, source/acquisition metadata, transformations, and SHA-256 hashes, then create the two role-separated manifests and baseline only from the committed artifacts.
+## Schema changes (authorized source-neutral rename)
 
-## Rejected alternatives
+- `egpIncidentId` → `incidentId`; EGP portal check removed; provenance gained
+  `source` + `sourceUrl`; observations record original URL, exact Wayback
+  capture URL, and BOTH filename and DBF attribute datetimes.
+- `PolygonGeometry` extended from a single ring to GeoJSON-style ring arrays
+  with even-odd rasterization: real GeoMAC perimeters carry up to 26 rings
+  (islands + holes); collapsing them would have discarded observation truth.
+- Manifest additions needed for replay wiring: `ignitionCell`, `seed`,
+  `grid.bbox` (WGS84 extent backing the engine grid config).
 
-- Did not treat GeoMAC/NIFC public feature-service access as a grant to redistribute its polygons.
-- Did not use final MTBS/NIFC perimeter data, web-map screenshots, or inferred vegetation as a substitute for timestamped EGP truth and explicit licensing.
-- Did not select Carr’s early polygons because the service’s UTC timestamps precede CAL FIRE’s recorded ignition time; this is an evidence-quality warning, not a datum to normalize away.
+## Ratchet baseline
+
+Seeded once via `scripts/seedHeldOutBaseline.ts` (refuses overwrite; training
+never read). Measured held-out scores recorded in `RATCHET.md` and above the
+committed `ratchet.json`, pinned to the held-out manifest hash. Tolerances are
+RELATIVE (±10%) so every bound stays violable even at small magnitudes —
+absolute margins would have produced unfailable floors of 0. Measured v1 skill
+is modest (held-out macro IoU 0.0113; Delta's first observed perimeter is
+already ~15 k acres 130 min after recorded ignition, far above the engine's
+representable front speed) — the benchmark reports this honestly; the ratchet
+prevents regression and claims nothing more.
+
+## Other deviations / notes
+
+- `validate.mjs` (fail-closed stub) replaced by `scripts/validate.ts` +
+  `scripts/run.mjs` (esbuild bundle runner; esbuild is already a vite dep).
+- Added `@types/node` devDependency and `"node"` in tsconfig `types` so the
+  committed-fixture integrity tests can hash real bytes under vitest/tsc.
+- Delta 22:01Z first perimeter is only 130 min after CAL FIRE ignition at
+  15 k acres — retained verbatim as recorded evidence (per the prior Carr
+  decision: an evidence-quality warning, not a datum to normalize away).
+- Offline reproducibility verified: second prep run performed zero fetches and
+  reproduced every derived byte identically.
