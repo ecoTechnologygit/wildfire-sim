@@ -10,6 +10,7 @@
     "test": "vitest run",
     "test:e2e": "playwright test",
     "validate": "node scripts/run.mjs scripts/validate.ts",
+    "calibrate": "node scripts/run.mjs scripts/calibrate.ts",
     "docs:tables": "node scripts/run.mjs scripts/genDocTables.ts"
   },
   "dependencies": {
