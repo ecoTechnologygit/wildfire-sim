@@ -4,6 +4,8 @@ import { describe, expect, it, vi } from 'vitest';
 const actions = vi.hoisted(() => ({ refresh: vi.fn(), replay: vi.fn(), remove: vi.fn(), setPolicy: vi.fn(), retryLive: vi.fn(), retryOffline: vi.fn(), cancel: vi.fn(), exportBundle: vi.fn(async () => null), importBundle: vi.fn(async () => undefined) }));
 const view = vi.hoisted(() => ({
   state: {
+    mode: 'live' as 'live' | 'ensemble' | 'detections',
+    detectionCandidates: [] as unknown[],
     gridInfo: { rows: 2, cols: 3, cellSizeM: 30, seed: 1 },
     spreadScale: 1,
     fuelData: { mode: 'live', detail: 'LANDFIRE ready' },
@@ -171,5 +173,18 @@ describe('moisture-input replay, degraded-live, and spotting controls', () => {
     const tree = SimulationPanel();
     visit(tree, (label, click) => { if (label === 'EXPORT ZIP') click?.(); });
     expect(actions.exportBundle).toHaveBeenCalledOnce();
+  });
+
+  it('shows a Detections-mode read-only note with a pending candidate count, distinct from Ensemble', () => {
+    view.state.mode = 'detections';
+    view.state.detectionCandidates = [{}, {}];
+    const markup = renderToStaticMarkup(createElement(SimulationPanel));
+    expect(markup).toContain('DETECTIONS MODE ACTIVE');
+    expect(markup).toContain('this panel is read-only context');
+    expect(markup).toContain('2 candidate detections pending review');
+    expect(markup).toContain('rerolling the seed or capturing a new view area invalidates the candidate set');
+    expect(markup).not.toContain('ENSEMBLE MODE ACTIVE');
+    view.state.mode = 'live';
+    view.state.detectionCandidates = [];
   });
 });

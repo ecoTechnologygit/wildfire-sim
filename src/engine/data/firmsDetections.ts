@@ -252,11 +252,16 @@ export interface DetectionBurnableGrid {
   readonly fuel: Uint8Array;
 }
 
+export interface DetectionUnburnableMarker {
+  readonly lat: number;
+  readonly lng: number;
+}
+
 export interface DetectionConfirmResult {
   /** Deduplicated, ascending — exactly the tick-0 ignition cell set. */
   readonly acceptedCells: readonly number[];
   readonly excludedUnburnableCount: number;
-  readonly excludedUnburnableMarkers: readonly { readonly lat: number; readonly lng: number }[];
+  readonly excludedUnburnableMarkers: readonly DetectionUnburnableMarker[];
   /** Every original CSV row exactly once — the exact-records audit trail. */
   readonly rowOutcomes: readonly DetectionRowOutcome[];
 }
@@ -278,7 +283,7 @@ export function confirmDetections(options: {
   readonly grid: DetectionBurnableGrid;
 }): DetectionConfirmResult {
   const acceptedCellSet = new Set<number>();
-  const unburnableMarkers: { lat: number; lng: number }[] = [];
+  const unburnableMarkers: DetectionUnburnableMarker[] = [];
   let excludedUnburnableCount = 0;
   const rowOutcomes: DetectionRowOutcome[] = [];
   for (const m of options.malformed) rowOutcomes.push({ rowIndex: m.rowIndex, outcome: 'malformed', reason: m.reason });

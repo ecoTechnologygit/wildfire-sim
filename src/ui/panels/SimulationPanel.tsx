@@ -6,6 +6,7 @@ const UNAVAILABLE_SPOTTING = { mode: 'unavailable' as const, detail: 'LF2024 EVT
 export function SimulationPanel() {
   const mode = useSimStore((s) => s.mode);
   const ensembleIgnitionCount = useSimStore((s) => s.ensembleIgnitionCells?.length ?? 0);
+  const detectionCandidateCount = useSimStore((s) => s.detectionCandidates?.length ?? 0);
   const gridInfo = useSimStore((s) => s.gridInfo);
   const spreadScale = useSimStore((s) => s.spreadScale);
   const fuelData = useSimStore((s) => s.fuelData);
@@ -70,6 +71,11 @@ export function SimulationPanel() {
       {mode === 'ensemble' && (
         <div className="panel-note" role="status">
           <strong>ENSEMBLE MODE ACTIVE</strong> · this panel is read-only context · {ensembleIgnitionCount} ignition marker{ensembleIgnitionCount === 1 ? '' : 's'} placed · pickers and Run/Cancel live in the Ensemble bar
+        </div>
+      )}
+      {mode === 'detections' && (
+        <div className="panel-note" role="status">
+          <strong>DETECTIONS MODE ACTIVE</strong> · this panel is read-only context · {detectionCandidateCount} candidate detection{detectionCandidateCount === 1 ? '' : 's'} pending review · rerolling the seed or capturing a new view area invalidates the candidate set · import, filters, and confirm live in the Detections bar
         </div>
       )}
       <div className="ctl-row" title={engineDetail}>

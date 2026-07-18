@@ -32,7 +32,7 @@ import { runEnsembleMembers } from '../engine/workers/ensembleWorker';
 import {
   assertDetectionReplayGeneration, assertDetectionSnapshotCsvIntegrity, buildDetectionSnapshot,
   canonicalDetectionSnapshot, confirmDetections as resolveDetectionConfirm, filterFirmsRows, parseDetectionSnapshot, parseFirmsCsv,
-  type DetectionCandidate, type DetectionFilters, type DetectionSnapshot, type FirmsDetectionRow, type FirmsMalformedRow,
+  type DetectionCandidate, type DetectionFilters, type DetectionSnapshot, type DetectionUnburnableMarker, type FirmsDetectionRow, type FirmsMalformedRow,
 } from '../engine/data/firmsDetections';
 
 export interface GridInfo { rows: number; cols: number; cellSizeM: number; seed: number; bbox: BBox }
@@ -105,6 +105,7 @@ export interface SimStore {
   detectionError: string | null;
   detectionSnapshot: DetectionSnapshot | null;
   detectionConfirmSummary: string | null;
+  detectionUnburnableMarkers: readonly DetectionUnburnableMarker[];
   play(): void; pause(): void; toggleRun(): void; stepOnce(): void; resetFires(): void; setSpeed(tps: number): void;
   setTerrainWindField(selection: TerrainWindSelection | null): void;
   setEnvField(patch: Partial<EnvironmentState>): void; fetchLiveWeather(): Promise<void>; setFactorEnabled(id: string, enabled: boolean): void;
@@ -796,6 +797,7 @@ export const useSimStore = create<SimStore>()((set, get) => {
     detectionError: null,
     detectionSnapshot: null,
     detectionConfirmSummary: null,
+    detectionUnburnableMarkers: [],
     toggleRun() { if (!interactive()) return; get().running ? get().pause() : get().play(); },
     stepOnce() { if (interactive() && published) advance(published.engine); },
     archiveDetail: '',
@@ -966,6 +968,7 @@ export const useSimStore = create<SimStore>()((set, get) => {
     retryElevation() { const base = failed ?? published ?? preparing; if (base) rebuild({ ...base.spec.grid, bbox: { ...base.spec.grid.bbox } }); },
     enterEnsembleMode() {
       if (!interactive() || !published) return;
+      get().exitDetectionsMode();
       get().pause();
       const coverage = weatherCoverageMinutes(published.engine.environmentField);
       const presets = horizonPresetAvailability(coverage);
@@ -1089,6 +1092,7 @@ export const useSimStore = create<SimStore>()((set, get) => {
     },
     enterDetectionsMode() {
       if (!interactive() || !published) return;
+      get().exitEnsembleMode();
       get().pause();
       detectionGenerationId = published.id;
       detectionParsedRows = [];
@@ -1099,7 +1103,7 @@ export const useSimStore = create<SimStore>()((set, get) => {
         detectionCandidates: [], detectionRejectedRows: [], detectionMalformedCount: 0,
         detectionExcludedCutoffCount: 0, detectionExcludedLowConfidenceCount: 0, detectionExcludedOobCount: 0,
         detectionRowCount: 0, detectionCsvByteLength: 0, detectionStatus: 'idle', detectionError: null,
-        detectionSnapshot: null, detectionConfirmSummary: null,
+        detectionSnapshot: null, detectionConfirmSummary: null, detectionUnburnableMarkers: [],
       });
       simEvents.emit('invalidate');
     },
@@ -1108,7 +1112,7 @@ export const useSimStore = create<SimStore>()((set, get) => {
       detectionParsedRows = [];
       detectionMalformedRows = [];
       detectionCsvText = '';
-      set({ mode: 'live', detectionCandidates: [], detectionRejectedRows: [], detectionStatus: 'idle', detectionError: null });
+      set({ mode: 'live', detectionCandidates: [], detectionRejectedRows: [], detectionStatus: 'idle', detectionError: null, detectionUnburnableMarkers: [] });
       simEvents.emit('invalidate');
     },
     async importDetectionsCsv(bytes) {
@@ -1132,7 +1136,7 @@ export const useSimStore = create<SimStore>()((set, get) => {
           detectionMalformedCount: malformed.length, detectionExcludedCutoffCount: filtered.excludedCutoff.length,
           detectionExcludedLowConfidenceCount: filtered.excludedLowConfidence.length, detectionExcludedOobCount: filtered.excludedOob.length,
           detectionCsvByteLength: new TextEncoder().encode(text).byteLength, detectionRowCount: rows.length + malformed.length,
-          detectionStatus: 'ready',
+          detectionStatus: 'ready', detectionUnburnableMarkers: [],
         });
       } catch (error) {
         if (published !== generation) return;
@@ -1201,7 +1205,7 @@ export const useSimStore = create<SimStore>()((set, get) => {
       if (filtered.excludedOob.length > 0) parts.push(`${filtered.excludedOob.length} out-of-bounds`);
       set({
         mode: 'live', detectionCandidates: [], detectionRejectedRows: [], detectionStatus: 'idle', detectionError: null,
-        detectionSnapshot: snapshot, detectionConfirmSummary: `${parts.join('; ')}.`,
+        detectionSnapshot: snapshot, detectionConfirmSummary: `${parts.join('; ')}.`, detectionUnburnableMarkers: result.excludedUnburnableMarkers,
       });
       simEvents.emit('invalidate');
     },

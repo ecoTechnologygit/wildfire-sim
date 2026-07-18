@@ -6,7 +6,7 @@ import { getEngine, useSimStore } from '../state/store';
 import { simEvents } from '../state/events';
 import { FireRasterLayer } from './fireLayer';
 import { EnsembleRasterOverlay, ensureIgnitionMarkerLayer, removeIgnitionMarkerLayer, setIgnitionMarkers } from './ensembleLayer';
-import { DETECTION_CANDIDATE_LAYER_ID, ensureDetectionLayers, removeDetectionLayers, setDetectionCandidates } from './detectionsLayer';
+import { DETECTION_CANDIDATE_LAYER_ID, ensureDetectionLayers, removeDetectionLayers, setDetectionCandidates, setDetectionUnburnableMarkers } from './detectionsLayer';
 import type { BBox } from '../engine/types';
 
 const BASEMAP_STYLE: maplibregl.StyleSpecification = {
@@ -123,9 +123,11 @@ export function MapView() {
     function syncDetections(): void {
       if (!map.isStyleLoaded()) return;
       const state = useSimStore.getState();
-      if (state.mode === 'detections') {
+      const inMode = state.mode === 'detections';
+      if (inMode || state.detectionUnburnableMarkers.length > 0) {
         ensureDetectionLayers(map);
-        setDetectionCandidates(map, state.detectionCandidates, new Set(state.detectionRejectedRows));
+        setDetectionCandidates(map, inMode ? state.detectionCandidates : [], new Set(inMode ? state.detectionRejectedRows : []));
+        setDetectionUnburnableMarkers(map, state.detectionUnburnableMarkers);
       } else {
         removeDetectionLayers(map);
       }

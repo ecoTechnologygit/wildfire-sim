@@ -30,7 +30,7 @@ beforeAll(async () => {
 }, 20_000);
 
 beforeEach(() => { useSimStore.getState().cancelReplacement(); });
-afterEach(() => { useSimStore.getState().pause(); useSimStore.getState().exitDetectionsMode(); });
+afterEach(() => { useSimStore.getState().pause(); useSimStore.getState().exitDetectionsMode(); useSimStore.getState().exitEnsembleMode(); });
 
 describe('T13 Detections mode store wiring', () => {
   it('toggles mode from a dedicated action and returns to live untouched on cancel', () => {
@@ -43,6 +43,43 @@ describe('T13 Detections mode store wiring', () => {
     expect(useSimStore.getState().mode).toBe('live');
     expect(useSimStore.getState().stats).toBe(liveStats);
     expect(useSimStore.getState().runManifest).toBe(liveManifest);
+  });
+
+  it('entering Detections mode mid-Ensemble-run cleanly aborts and exits Ensemble', async () => {
+    useSimStore.getState().enterEnsembleMode();
+    useSimStore.getState().setEnsembleMemberCount(16);
+    const engine = getEngine();
+    const bbox = engine.grid.bbox;
+    useSimStore.getState().toggleEnsembleIgnitionAtLngLat((bbox.west + bbox.east) / 2, (bbox.north + bbox.south) / 2);
+    useSimStore.getState().setEnsembleHorizonMinutes(60);
+    const run = useSimStore.getState().runEnsemble();
+    expect(useSimStore.getState().ensembleStatus).toBe('running');
+
+    useSimStore.getState().enterDetectionsMode();
+    expect(useSimStore.getState().mode).toBe('detections');
+    await run;
+    // The aborted run must never overwrite state after Detections mode took over.
+    expect(useSimStore.getState().mode).toBe('detections');
+    expect(useSimStore.getState().ensembleStatus).toBe('idle');
+    expect(useSimStore.getState().ensembleAggregate).toBeNull();
+    expect(useSimStore.getState().ensembleIgnitionCells).toHaveLength(0);
+  }, 20_000);
+
+  it('entering Ensemble mode mid-Detections cleanly exits Detections and clears its candidate set', async () => {
+    useSimStore.getState().enterDetectionsMode();
+    const engine = getEngine();
+    const center = engine.grid.cellCenterLngLat(engine.grid.idx(engine.grid.rows >> 1, engine.grid.cols >> 1));
+    await useSimStore.getState().importDetectionsCsv(encode([HEADER, csvRow(center.lat, center.lng)].join('\n')));
+    expect(useSimStore.getState().detectionCandidates).toHaveLength(1);
+
+    useSimStore.getState().enterEnsembleMode();
+    expect(useSimStore.getState().mode).toBe('ensemble');
+    expect(useSimStore.getState().detectionCandidates).toHaveLength(0);
+    expect(useSimStore.getState().detectionStatus).toBe('idle');
+
+    // Detections mode is fully exited (not just superficially navigated away from): re-importing requires re-entering it.
+    await useSimStore.getState().importDetectionsCsv(encode([HEADER, csvRow(center.lat, center.lng)].join('\n')));
+    expect(useSimStore.getState().detectionError).toContain('Enter Detections mode');
   });
 
   it('imports a CSV, filters by cutoff/confidence, and exposes candidates with exclusion counts', async () => {
@@ -111,6 +148,10 @@ describe('T13 Detections mode store wiring', () => {
     expect(useSimStore.getState().detectionConfirmSummary).toContain('excluded 1 unburnable');
     expect(useSimStore.getState().detectionSnapshot!.acceptedCells).toEqual([]);
     expect(engine.burningCells).toHaveLength(0);
+    // #3: the count is surfaced in text AND the exact marker position is surfaced to the map layer, not discarded.
+    expect(useSimStore.getState().detectionUnburnableMarkers).toEqual([{ lat: center.lat, lng: center.lng }]);
+    useSimStore.getState().enterDetectionsMode();
+    expect(useSimStore.getState().detectionUnburnableMarkers).toEqual([]);
     engine.grid.fuel[cell] = FBFM.GR2; // restore for later tests in this file
   });
 

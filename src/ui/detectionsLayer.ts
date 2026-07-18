@@ -1,5 +1,5 @@
 import maplibregl from 'maplibre-gl';
-import { footprintEllipseRing, type DetectionCandidate } from '../engine/data/firmsDetections';
+import { footprintEllipseRing, type DetectionCandidate, type DetectionUnburnableMarker } from '../engine/data/firmsDetections';
 
 const FOOTPRINT_SOURCE_ID = 'detection-footprints';
 const FOOTPRINT_LAYER_ID = 'detection-footprints';
@@ -34,7 +34,7 @@ function candidateGeoJSON(candidates: readonly DetectionCandidate[], rejectedRow
   };
 }
 
-function unburnableGeoJSON(markers: readonly { lat: number; lng: number }[]): GeoJSON.FeatureCollection {
+function unburnableGeoJSON(markers: readonly DetectionUnburnableMarker[]): GeoJSON.FeatureCollection {
   return {
     type: 'FeatureCollection',
     features: markers.map((m) => ({ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: [m.lng, m.lat] } })),
@@ -86,6 +86,6 @@ export function setDetectionCandidates(map: maplibregl.Map, candidates: readonly
   (map.getSource(FOOTPRINT_SOURCE_ID) as maplibregl.GeoJSONSource | undefined)?.setData(footprintGeoJSON(candidates, rejectedRowIndexes));
 }
 
-export function setDetectionUnburnableMarkers(map: maplibregl.Map, markers: readonly { lat: number; lng: number }[]): void {
+export function setDetectionUnburnableMarkers(map: maplibregl.Map, markers: readonly DetectionUnburnableMarker[]): void {
   (map.getSource(UNBURNABLE_SOURCE_ID) as maplibregl.GeoJSONSource | undefined)?.setData(unburnableGeoJSON(markers));
 }

@@ -1,57 +1,65 @@
 # T13 — Detections mode: decisions
 
-## Why this approach
-Mirrors T12 Ensemble mode's dedicated-app-mode pattern exactly (per
-conventions.md), so the same operator mental model, hotkey-suspension
-contract, and generation-lifecycle invalidation apply. A new sibling
-`DetectionSnapshot` document reuses `RunManifest`'s canonical-JSON + sha256
-identity conventions (`runManifest.ts`) rather than inventing a new scheme —
-same pattern T12's `EnsembleManifest` already established.
+## Rework #1 — three must-fix gaps closed
 
-## Key tradeoffs / decisions
+### 1. Mode cross-navigation left the sibling mode's in-flight state dangling
+`enterEnsembleMode()` now calls `get().exitDetectionsMode()` first (unconditionally —
+idempotent when not in Detections mode); `enterDetectionsMode()` now calls
+`get().exitEnsembleMode()` first (same idempotency). This is the same
+"sibling's exit function first" pattern `importDetectionSnapshot()` already
+used for the Ensemble/Detections conflict, now applied at both mode-entry
+points rather than only at the snapshot-replay callsite. `exitEnsembleMode()`
+already aborted `ensembleAbort` and reset all ensemble* state; that abort now
+reliably fires the instant an operator (or a StatusBar click) enters
+Detections mid-run, rather than leaving a background ensemble computation
+mutating `ensembleAggregate`/`ensembleStatus` after the UI moved on. Chose
+"call sibling's exit first" over "disable cross-navigation" because it fixes
+the defect at the actual mutation site (store actions), not just the button —
+the store methods are called directly in tests and could be invoked from
+anywhere, so gating only the StatusBar `disabled` attribute would have left
+programmatic/keyboard-driven entry unprotected.
 
-- **CSV parsing is order-independent on columns, order-dependent on the exact
-  set.** The official FIRMS schema is fixed, but tolerating column reordering
-  (verified against real per-region downloads sometimes varying) is strictly
-  friendlier without weakening validation — an extra or missing column still
-  hard-rejects the whole file.
-- **Exclusion precedence for a row matching multiple filters: cutoff →
-  confidence → bounds.** A row is assigned exactly one outcome; this fixed
-  order is a modeling choice (documented in `firmsDetections.ts`) since the
-  acceptance criteria test each filter independently, not their interaction.
-- **Default-accepted candidates, explicit reject.** Filtered-in rows start
-  accepted; the operator's action is rejecting unwanted ones. This matches
-  "every candidate individually rejectable" and is the natural UX for
-  reviewing a batch of already-relevant satellite detections.
-- **No dedicated UI for snapshot export/import.** T12 established this
-  precedent: `exportEnsembleManifest`/`importEnsembleManifest` are store-only
-  actions with no EnsembleBar wiring, tested at the store/engine level. T13's
-  `exportDetectionSnapshot`/`importDetectionSnapshot` follow the same
-  precedent — behavior is fully implemented and tested (`storeDetections.test.ts`),
-  UI wiring is a natural, low-risk follow-up but out of scope here for
-  consistency with the established pattern, not an oversight.
-- **Footprint ellipse is equirectangular, axis-aligned (scan=E-W, track=N-S).**
-  FIRMS doesn't publish a per-pixel bearing; any reasonable display-only
-  approximation is correct since it never touches ignition logic
-  (mapping policy is CENTER CELL only, enforced in `filterFirmsRows`, which
-  never reads scan/track for anything but the DetectionCandidate payload
-  handed to the display layer).
-- **Cutoff default = `Date.now()` on import**, matching FIRMS being a
-  retrospective (already-detected) feed; the operator dials it back to
-  exclude later detections rather than dialing it forward.
-- **Confirm computes outcomes fresh from cached parsed rows + current
-  filters/rejections** rather than trusting a possibly-stale candidate array
-  in state — avoids any state-tearing between filter changes and confirm.
-- **Unburnable exclusion happens only at confirm**, not at import/filter time,
-  per the card's decided section — a candidate can be inspected and even
-  accepted while unburnable; the exclusion and its count/markers only
-  materialize when the operator commits.
+### 2. SimulationPanel had no Detections-mode read-only note
+Added the mirror of the existing Ensemble note (verified only SimulationPanel
+has `rerollSeed`/`captureViewArea` controls among the rail panels — the other
+three panels, FactorsPanel/CrownDiagnosticsPanel/EnvironmentPanel, have no
+Ensemble note either and needed no change). New note surfaces a live pending-
+candidate count (`detectionCandidates.length`, mirroring
+`ensembleIgnitionCells.length`) and explicitly states the reroll/capture
+invalidation risk.
 
-## Alternatives rejected
-- **WFIGS/NIFC live ArcGIS fetch**: explicitly out of scope (decided section);
-  file-import is the only keyless path for FIRMS specifically since it has no
-  CORS header.
-- **Map-click-only accept/reject** (no list): list + map marker click are both
-  wired (`toggleDetectionCandidate` from either), but a list-only fallback
-  would have been simpler; kept both since the pitch explicitly calls out
-  map inspection and a large CSV benefits from a scannable list.
+### 3. `excludedUnburnableMarkers` computed then discarded — resolved by WIRING, not deleting
+Chose to wire (not remove) because `detectionsLayer.ts`'s
+`setDetectionUnburnableMarkers` + its dedicated MapLibre source/layer were
+purpose-built for this, and the T13 decision log already states "the
+exclusion and its count/markers only materialize when the operator commits"
+— markers were always meant to reach the map, not just a text count.
+- Added `detectionUnburnableMarkers` to `SimStore`, populated from
+  `result.excludedUnburnableMarkers` in `confirmDetections()`.
+- `MapView.syncDetections()` now renders the unburnable-marker layer whenever
+  either the operator is still in Detections mode OR
+  `detectionUnburnableMarkers.length > 0` — since `confirmDetections()`
+  switches `mode` back to `'live'` in the same action, gating purely on
+  `mode === 'detections'` would have removed the layer in the same tick it
+  was populated. This delivers the "brief post-confirm map callout" the
+  review suggested: the markers persist on the map after return-to-live until
+  the operator re-enters Detections mode or imports a new CSV, at which point
+  they're cleared (`enterDetectionsMode`/`exitDetectionsMode`/
+  `importDetectionsCsv` all reset `detectionUnburnableMarkers: []`).
+- Extracted `DetectionUnburnableMarker` as a named exported type in
+  `firmsDetections.ts` (was three separately-written identical inline
+  `{ lat, lng }` shapes across `firmsDetections.ts`, `detectionsLayer.ts`,
+  `store.ts`) — reused everywhere instead of triplicated anonymous types.
+
+## Alternatives rejected (rework)
+- **Disabling ENSEMBLE/DETECTIONS StatusBar buttons based on the sibling's
+  status** (e.g. `disabled={... || ensembleStatus === 'running'}`): rejected
+  because it only protects the button, not the store action itself, and the
+  LIVE button already established the "abort/exit sibling silently, no
+  confirmation dialog" UX precedent — matching that is more consistent than
+  inventing a new blocked/disabled interaction.
+- **Deleting `excludedUnburnableMarkers`/`setDetectionUnburnableMarkers`**:
+  rejected per the decision log's explicit "count + markers surfaced" intent
+  and because the map-layer plumbing was already fully built and tested at
+  the display-primitive level — removing it would be reverting completed,
+  correct work rather than fixing an omission.
