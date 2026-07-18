@@ -20,3 +20,7 @@
   (~871-872) — rebase carefully around those regions.
 - `npm run calibrate`'s real-fixture cost is ~0.35-1s/replay-eval; default
   config (20-sweep budget) typically converges in ~7 sweeps (~15-20s wall).
+- `scripts/calibrate.ts` reads an OPTIONAL 3rd argv as a JSON
+  `CalibrationRunConfig` override — used only by
+  `runCalibration.test.ts`'s one real CLI-subprocess test to stay fast;
+  plain `npm run calibrate` is unaffected.
