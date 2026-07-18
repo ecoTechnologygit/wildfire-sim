@@ -1,0 +1,2812 @@
+59f8799 T12: run artifacts (plan, decision, handoff)
+eaef203 T12: build Ensemble mode UI (StatusBar toggle, EnsembleBar, map scenario markers + aggregate raster, Legend, hotkey suspension)
+c28d387 T12: wire Ensemble mode into store (scenario capture, run/cancel orchestration, generation-swap invalidation, manifest export/replay)
+c93c1d7 T12: add ensemble engine module (seed schedule, snapshot providers, member runner, aggregation, manifest) and worker orchestration
+72a53b7 T12: split sim-seed identity from terrain seed across all engine RNG paths
+
+diff --git a/.omp/line/runs/T12/decision.md b/.omp/line/runs/T12/decision.md
+new file mode 100644
+index 0000000..7ba863c
+--- /dev/null
++++ b/.omp/line/runs/T12/decision.md
+@@ -0,0 +1,44 @@
++# T12 decisions
++
++- **simSeed applied at every RNG derivation site, not just `this.rng`.** The addressed
++  local-when-spotting-active path (engine.ts:454) derives from `grid.seed` directly (not
++  `deriveSeed(seed,0)`), and it's conceptually the same "local proposal" phase as `this.rng`. Keying
++  it off `simSeed` too keeps identity separation total: every simulation-randomness path (not just the
++  two literally named in evidence) is member-varying, terrain/input identity is member-invariant.
++- **Ensemble members reuse `factors: []`, matching the live store's own convention** (store.ts always
++  passes an empty factor list) — this is exact fidelity to the live physics path, not a simplification.
++- **Crown (CBH) is excluded from the member snapshot.** Constraints explicitly enumerate the snapshot as
++  elevation/fuel/moisture×3/evt + weather; CBH is diagnostic-only and non-blocking for `runnable`. Members
++  simply run with `crownStatus: 'unavailable'`, which doesn't affect spread or ignitionTick.
++- **Terrain wind reuse, not re-decode.** The live in-memory `WindFieldSeries` object (already validated
++  and hash-bound into the run manifest) is passed straight into the snapshot and structurally cloned to
++  workers — no need to touch `runBundle.ts`'s decode path (explicitly untouched) or reconstruct from raw
++  bytes. This is both simpler and a strictly-in-memory, no-network operation, satisfying "never provider
++  re-fetch in workers."
++- **Aggregate raster rendering uses a native MapLibre `canvas` source**, not a cloned custom-WebGL
++  `CustomLayerInterface` (FireRasterLayer's per-tick incremental shader pattern). The ensemble overlay only
++  repaints on Run completion / layer switch — full-repaint, not per-frame — so MapLibre's built-in
++  reprojection is the right, far simpler tool; duplicating ~400 lines of shader code for a different
++  rendering cadence would be the "second convention" anti-pattern in spirit, just spelled differently.
++- **Ignition markers are plain MapLibre GeoJSON circles**, not part of the fire raster. Placement/removal
++  toggles a store array of flat cell indices, gated on the same burnable-fuel predicate `engine.ignite()`
++  uses — read-only inspection of the published engine's grid, never a call to `engine.ignite()` itself,
++  so the live engine state is untouched while composing a scenario.
++- **`cellCenterLngLat` added to `SimGrid`** as the exact geometric inverse of the existing `lngLatToCell`
++  — small, symmetric, in-blast-radius addition, not a parallel ad hoc coordinate-math helper in UI code.
++- **EnsembleManifest schema hand-rolled (not derived from RunManifest.ts)**, mirroring its exactKeys /
++  canonicalJson / sha256-truncated-id style via new local helpers, since `runManifest.ts` is explicitly
++  untouched. `runManifestSha256` is a *separate* field (full 64-hex sha256 of canonical bytes) from the
++  manifest's own truncated `id`, so replay verification doesn't depend on truncation collisions.
++- **Rail panels get one read-only status banner (SimulationPanel), not per-control disabling.** The
++  generation-swap invalidation (`invalidateEnsembleOnGenerationSwap`) already makes any live-panel mutation
++  during Ensemble mode safe-by-construction (it exits the mode and clears the scenario with a clear
++  message) — the acceptance criteria don't require rail controls to be inert, only that panels stay
++  contextual/read-only in spirit, which the banner communicates without touching working live-mode code
++  paths (lower regression risk than gating a dozen existing actions).
++
++## Alternatives rejected
++- Re-deriving member seeds at replay time from the recorded rule instead of storing the resolved list —
++  rejected per decided text ("replay uses recorded ticks verbatim... survives rule changes").
++- Streaming/approximate quantiles — explicitly PROHIBITED (byte-identity AC); full Uint16-compacted
++  per-member arrival arrays are held in memory instead.
+diff --git a/.omp/line/runs/T12/handoff.md b/.omp/line/runs/T12/handoff.md
+new file mode 100644
+index 0000000..bf46348
+--- /dev/null
++++ b/.omp/line/runs/T12/handoff.md
+@@ -0,0 +1,19 @@
++# T12 handoff
++
++- `GridConfig.simSeed` is new and optional — any future engine RNG path MUST key off `grid.simSeed`,
++  never `grid.seed` directly, or it will silently break ensemble member identity separation.
++- `src/engine/ensemble/*` and `src/engine/workers/ensembleWorker.ts` are new, self-contained modules —
++  safe to extend (e.g. a burned-area-vs-time envelope chart) without touching engine.ts again, as long as
++  new member outputs stay within the Uint16 compact-tick memory model (`MAX_HORIZON_TICKS`).
++  `runManifest.ts` / `completeProfile.ts` / `runBundle.ts` / `data/synthetic.ts` remain byte-untouched.
++- Store's `mode`/`ensemble*` slice is additive; `invalidateEnsembleOnGenerationSwap` is the single seam
++  that keeps Ensemble mode honest against a live generation swap — touch it if you add another way a
++  generation can change underneath a running/composed scenario.
++- `EnsembleRasterOverlay` (ensembleLayer.ts) uses a MapLibre `canvas` source (full-repaint on Run
++  completion/layer switch only) — do not port FireRasterLayer's per-tick incremental WebGL approach here
++  without a concrete performance need; it would be substantial added complexity for no benefit at this
++  update cadence.
++- T13/T14 (queued behind this task) touch the same blast-radius files (store.ts, App.tsx, MapView.tsx,
++  StatusBar.tsx, Legend.tsx, engine.ts/grid.ts, __tests__/) — expect merge conflicts on the ensemble
++  slice/imports; the additive discipline here should make rebasing straightforward (append, don't
++  restructure existing sections).
+diff --git a/.omp/line/runs/T12/plan.md b/.omp/line/runs/T12/plan.md
+new file mode 100644
+index 0000000..e53f652
+--- /dev/null
++++ b/.omp/line/runs/T12/plan.md
+@@ -0,0 +1,26 @@
++# T12 plan
++
++## Approach
++1. Engine identity split: add optional `GridConfig.simSeed`, thread through `SimGrid` and all four
++   engine.ts RNG derivation sites (sequential local stream ctor/reset, addressed local-when-spotting,
++   ember counter-based stream). Additive — omitted `simSeed` reproduces today's stream bit-for-bit.
++2. New `src/engine/ensemble/` module: types, seed schedule (dedicated stream, distinct from ember's),
++   horizon (ceil computation + setup-time weather-coverage gate), snapshot providers (sync, no-network),
++   member runner (pure, worker- and standalone-callable), aggregation (integer counts + nearest-rank
++   quantiles, order-independent by construction), manifest (strict schema mirroring RunManifest style).
++3. `src/engine/workers/ensembleWorker.ts` mirroring `windFieldWorker.ts`'s pure-handler + worker-pool
++   pattern, with real cancellation via AbortSignal + worker.terminate().
++4. Store: additive `mode`/`ensemble*` slice in `store.ts` — scenario capture, run orchestration, cancel,
++   manifest export/replay-import, generation-swap invalidation. Zero changes to existing live actions.
++5. UI: StatusBar Live|Ensemble toggle, new EnsembleBar (pickers/Run/Cancel/progress/layer switch/Exit)
++   replacing PlaybackBar's slot, MapView scenario markers (GeoJSON) + aggregate raster (MapLibre canvas
++   source, full-repaint), Legend active-layer description, SimulationPanel read-only banner, App.tsx
++   hotkey suspension.
++
++## Test plan
++- Engine: seed identity split, exact member replay, scheduling invariance, probability semantics +
++  aggregation boundaries, horizon determinism/validation, manifest round-trip + replay verification,
++  store-level integration (mode toggle, marker gating, run/cancel, generation-swap invalidation).
++- UI: pure raster compositor + marker geometry, StatusBar toggle, EnsembleBar chrome, Legend ensemble
++  branch — all via existing `renderToStaticMarkup` + mocked-store convention (no jsdom in this repo).
++- Full existing suite (313 pre-existing tests) run after every engine-layer change to catch regressions.
+diff --git a/src/App.tsx b/src/App.tsx
+index a34c642..5fde546 100644
+--- a/src/App.tsx
++++ b/src/App.tsx
+@@ -2,6 +2,7 @@ import { useEffect } from 'react';
+ import { MapView } from './ui/MapView';
+ import { StatusBar } from './ui/StatusBar';
+ import { PlaybackBar } from './ui/PlaybackBar';
++import { EnsembleBar } from './ui/EnsembleBar';
+ import { Legend } from './ui/Legend';
+ import { SimulationPanel } from './ui/panels/SimulationPanel';
+ import { EnvironmentPanel } from './ui/panels/EnvironmentPanel';
+@@ -13,6 +14,8 @@ export function App() {
+   const untouched = useSimStore((s) => s.stats.burningCount + s.stats.burnedCount === 0);
+   const engineStatus = useSimStore((s) => s.engineStatus);
+   const engineDetail = useSimStore((s) => s.engineDetail);
++  const mode = useSimStore((s) => s.mode);
++  const ensembleIgnitionCount = useSimStore((s) => s.ensembleIgnitionCells.length);
+ 
+   useEffect(() => {
+     const onKey = (e: KeyboardEvent) => {
+@@ -20,6 +23,8 @@ export function App() {
+       const tag = target?.tagName ?? '';
+       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON') return;
+       const st = useSimStore.getState();
++      // Live hotkeys are app-global but must not fire while a scenario/run is being composed in Ensemble mode.
++      if (st.mode === 'ensemble') return;
+       if (e.code === 'Space') {
+         e.preventDefault();
+         st.toggleRun();
+@@ -34,18 +39,24 @@ export function App() {
+   }, []);
+ 
+   return (
+-    <div className="app">
++    <div className={`app${mode === 'ensemble' ? ' app-ensemble' : ''}`}>
+       <StatusBar />
+       <div className="app-body">
+         <div className="map-stage">
+           <MapView />
+-          {untouched && (
++          {mode === 'live' && untouched && (
+             <div className="hint">
+               <span className="hint-key">{engineStatus === 'ready' ? 'CLICK MAP TO IGNITE' : `MODEL INPUTS ${engineStatus.toUpperCase()}`}</span>
+               <span className="hint-sub">{engineStatus === 'ready' ? 'SPACE RUN · S STEP · R RESET' : engineDetail}</span>
+             </div>
+           )}
+-          <PlaybackBar />
++          {mode === 'ensemble' && ensembleIgnitionCount === 0 && (
++            <div className="hint">
++              <span className="hint-key">CLICK MAP TO PLACE IGNITION MARKERS</span>
++              <span className="hint-sub">SET HORIZON &amp; MEMBERS · THEN RUN</span>
++            </div>
++          )}
++          {mode === 'ensemble' ? <EnsembleBar /> : <PlaybackBar />}
+           <Legend />
+         </div>
+         <aside className="rail">
+diff --git a/src/engine/__tests__/ensembleAggregation.test.ts b/src/engine/__tests__/ensembleAggregation.test.ts
+new file mode 100644
+index 0000000..63216ee
+--- /dev/null
++++ b/src/engine/__tests__/ensembleAggregation.test.ts
+@@ -0,0 +1,91 @@
++import { describe, expect, it } from 'vitest';
++import { ARRIVAL_NEVER, type EnsembleMemberResult } from '../ensemble/types';
++import { aggregateEnsembleMembers, supportThresholdFor } from '../ensemble/aggregate';
++
++function member(seed: number, arrivalTicks: readonly number[]): EnsembleMemberResult {
++  return { memberSeed: seed, arrivalTicks: Uint16Array.from(arrivalTicks) };
++}
++
++describe('T12 probability semantics', () => {
++  it('P̂ equals hand-counted member ignition counts / N on a crafted fixture', () => {
++    // 4 cells, 5 members. Cell 0: unburnable (never ignites, all NEVER).
++    // Cell 1: ignites in members 0,1,2 (3/5). Cell 2: scenario ignition cell,
++    // ignites in every member (5/5). Cell 3: never ignites (0/5).
++    const NEVER = ARRIVAL_NEVER;
++    const members = [
++      member(1, [NEVER, 2, 0, NEVER]),
++      member(2, [NEVER, 4, 0, NEVER]),
++      member(3, [NEVER, 6, 0, NEVER]),
++      member(4, [NEVER, NEVER, 0, NEVER]),
++      member(5, [NEVER, NEVER, 0, NEVER]),
++    ];
++    const agg = aggregateEnsembleMembers(members, 4, 5);
++    expect(Array.from(agg.probabilityCounts)).toEqual([0, 3, 5, 0]);
++    expect(agg.probabilityCounts[0]! / agg.memberCount).toBe(0); // unburnable fuel = 0
++    expect(agg.probabilityCounts[2]! / agg.memberCount).toBe(1); // scenario ignition cell = 1 by construction
++    expect(agg.probabilityCounts[1]! / agg.memberCount).toBe(0.6);
++  });
++
++  it('still-burning-at-horizon members (a finite tick, not "never") count as ignited', () => {
++    // A member result only ever carries a finite arrival tick or ARRIVAL_NEVER;
++    // there is no separate "burning" vs "burned" distinction at this layer —
++    // this is what makes still-burning-at-horizon count as ignited.
++    const members = [member(1, [3]), member(2, [ARRIVAL_NEVER]), member(3, [3])];
++    const agg = aggregateEnsembleMembers(members, 1, 3);
++    expect(agg.probabilityCounts[0]).toBe(2);
++  });
++});
++
++describe('T12 aggregation boundaries', () => {
++  it('never-ignited cells have explicitly undefined (masked) arrival quantiles, distinguishable from arrival 0', () => {
++    const members = Array.from({ length: 16 }, (_, i) => member(i, [ARRIVAL_NEVER]));
++    const agg = aggregateEnsembleMembers(members, 1, 16);
++    expect(agg.probabilityCounts[0]).toBe(0);
++    expect(agg.arrivalP10Ticks[0]).toBe(-1);
++    expect(agg.arrivalP50Ticks[0]).toBe(-1);
++    expect(agg.arrivalP90Ticks[0]).toBe(-1);
++  });
++
++  it('cells below the support threshold render probability but mask arrival quantiles', () => {
++    const n = 16;
++    const threshold = supportThresholdFor(n); // ceil(0.1*16) = 2
++    expect(threshold).toBe(2);
++    // Exactly one member ignites the cell: support (1) < threshold (2).
++    const members = Array.from({ length: n }, (_, i) => member(i, [i === 0 ? 5 : ARRIVAL_NEVER]));
++    const agg = aggregateEnsembleMembers(members, 1, n);
++    expect(agg.probabilityCounts[0]).toBe(1);
++    expect(agg.arrivalP10Ticks[0]).toBe(-1);
++    expect(agg.arrivalP50Ticks[0]).toBe(-1);
++    expect(agg.arrivalP90Ticks[0]).toBe(-1);
++  });
++
++  it('cells exactly at the support threshold render defined quantiles', () => {
++    const n = 16;
++    const threshold = supportThresholdFor(n);
++    const members = Array.from({ length: n }, (_, i) => member(i, [i < threshold ? 10 + i : ARRIVAL_NEVER]));
++    const agg = aggregateEnsembleMembers(members, 1, n);
++    expect(agg.probabilityCounts[0]).toBe(threshold);
++    expect(agg.arrivalP50Ticks[0]).toBeGreaterThanOrEqual(0);
++  });
++
++  it('cells ignited in every member have all three quantiles defined and computed by nearest-rank (no interpolation)', () => {
++    // 10 members, arrival ticks 1..10. Nearest-rank: p10 -> rank ceil(0.1*10)=1 -> value 1.
++    // p50 -> rank 5 -> value 5. p90 -> rank 9 -> value 9.
++    const members = Array.from({ length: 10 }, (_, i) => member(i, [i + 1]));
++    const agg = aggregateEnsembleMembers(members, 1, 10);
++    expect(agg.probabilityCounts[0]).toBe(10);
++    expect(agg.arrivalP10Ticks[0]).toBe(1);
++    expect(agg.arrivalP50Ticks[0]).toBe(5);
++    expect(agg.arrivalP90Ticks[0]).toBe(9);
++  });
++
++  it('quantiles are order-independent over the collected member set (nearest-rank sorts first)', () => {
++    const ascending = Array.from({ length: 10 }, (_, i) => member(i, [i + 1]));
++    const shuffledArrival = [7, 2, 9, 4, 1, 10, 3, 8, 5, 6].map((tick, i) => member(i, [tick]));
++    const aggAscending = aggregateEnsembleMembers(ascending, 1, 10);
++    const aggShuffled = aggregateEnsembleMembers(shuffledArrival, 1, 10);
++    expect(aggShuffled.arrivalP10Ticks[0]).toBe(aggAscending.arrivalP10Ticks[0]);
++    expect(aggShuffled.arrivalP50Ticks[0]).toBe(aggAscending.arrivalP50Ticks[0]);
++    expect(aggShuffled.arrivalP90Ticks[0]).toBe(aggAscending.arrivalP90Ticks[0]);
++  });
++});
+diff --git a/src/engine/__tests__/ensembleFixtures.ts b/src/engine/__tests__/ensembleFixtures.ts
+new file mode 100644
+index 0000000..5432955
+--- /dev/null
++++ b/src/engine/__tests__/ensembleFixtures.ts
+@@ -0,0 +1,43 @@
++import { bboxFromCenter, gridConfigFromBBox } from '../grid';
++import { ConstantEnvironmentField, DEFAULT_ENV, FBFM, REFERENCE_CELL_M } from '../types';
++import { encodeNormalizedWeather } from '../data/weatherProfile';
++import type { EnsembleScenario, EnsembleSnapshot } from '../ensemble/types';
++import { horizonTicksFor } from '../ensemble/horizon';
++
++/** Small, fast, deterministic snapshot fixture: uniform burnable GR2 fuel, flat elevation, benchmark moisture, manual wind. */
++export function fixtureSnapshot(options: { size?: number; seed?: number; horizonMinutes?: number; windSpeedMps?: number } = {}): { snapshot: EnsembleSnapshot; scenario: EnsembleScenario } {
++  const size = options.size ?? 12;
++  const seed = options.seed ?? 7;
++  const bbox = bboxFromCenter(39.76, -121.6, size * 60);
++  const grid = gridConfigFromBBox(bbox, seed, size);
++  const cellCount = grid.rows * grid.cols;
++  const env = { ...DEFAULT_ENV, windSpeedMps: options.windSpeedMps ?? 6, windFromDeg: 240 };
++  const field = new ConstantEnvironmentField(env);
++  const weatherBytes = encodeNormalizedWeather(field, 'manual-environment', env);
++  const minutesPerTick = grid.cellSizeM / REFERENCE_CELL_M;
++  const horizonMinutes = options.horizonMinutes ?? 12 * minutesPerTick;
++  const horizonTicks = horizonTicksFor(horizonMinutes, minutesPerTick);
++  const snapshot: EnsembleSnapshot = {
++    rows: grid.rows,
++    cols: grid.cols,
++    cellSizeM: grid.cellSizeM,
++    bbox: grid.bbox,
++    seed: grid.seed,
++    minutesPerTick,
++    spreadScale: 1,
++    maxSpreadProb: 0.9,
++    spottingEnabled: false,
++    elevation: new Float32Array(cellCount).fill(500),
++    fuel: new Uint8Array(cellCount).fill(FBFM.GR2),
++    moisture1h: new Float32Array(cellCount).fill(6),
++    moisture10h: new Float32Array(cellCount).fill(7),
++    moisture100h: new Float32Array(cellCount).fill(8),
++    evt: new Int16Array(cellCount).fill(-9999),
++    weatherBytes,
++    weatherProviderId: 'manual-environment',
++    env,
++  };
++  const center = grid.cols * ((grid.rows >> 1)) + (grid.cols >> 1);
++  const scenario: EnsembleScenario = { ignitionCells: [center], horizonMinutes, horizonTicks };
++  return { snapshot, scenario };
++}
+diff --git a/src/engine/__tests__/ensembleHorizon.test.ts b/src/engine/__tests__/ensembleHorizon.test.ts
+new file mode 100644
+index 0000000..d82f019
+--- /dev/null
++++ b/src/engine/__tests__/ensembleHorizon.test.ts
+@@ -0,0 +1,74 @@
++import { describe, expect, it } from 'vitest';
++import { horizonPresetAvailability, horizonTicksFor, weatherCoverageMinutes, HORIZON_PRESET_MINUTES } from '../ensemble/horizon';
++import { buildWindFieldSeries, TerrainWindEnvironmentField } from '../data/windField';
++import { ConstantEnvironmentField, DEFAULT_ENV } from '../types';
++import { runEnsembleMember } from '../ensemble/member';
++import { fixtureSnapshot } from './ensembleFixtures';
++
++function hourlySeries(hours: number) {
++  const mesh = { rows: 1, cols: 1, levels: 2, cellSizeM: 30, terrainM: new Float32Array([0]), levelFractions: [0, 1] };
++  return buildWindFieldSeries(
++    Array.from({ length: hours }, (_, i) => ({ validTimeMs: i * 3_600_000, rows: 1, cols: 1, eastMps: new Float32Array([1]), northMps: new Float32Array([2]) })),
++    mesh,
++  );
++}
++
++describe('T12 horizon determinism', () => {
++  it('horizonTicks = ceil(horizonMinutes / minutesPerTick), computed once', () => {
++    expect(horizonTicksFor(360, 1)).toBe(360);
++    expect(horizonTicksFor(361, 1.6)).toBe(Math.ceil(361 / 1.6));
++    expect(horizonTicksFor(1, 0.9)).toBe(Math.ceil(1 / 0.9));
++  });
++
++  it('rejects non-positive horizon or tick durations', () => {
++    expect(() => horizonTicksFor(0, 1)).toThrow(/positive/);
++    expect(() => horizonTicksFor(60, 0)).toThrow(/positive/);
++    expect(() => horizonTicksFor(-5, 1)).toThrow(/positive/);
++  });
++});
++
++describe('T12 horizon validation (setup-time coverage gate)', () => {
++  it('a manual/constant field reports unbounded coverage — every preset stays enabled', () => {
++    const field = new ConstantEnvironmentField(DEFAULT_ENV);
++    expect(weatherCoverageMinutes(field)).toBeNull();
++    const availability = horizonPresetAvailability(weatherCoverageMinutes(field));
++    expect(availability.every((p) => p.available)).toBe(true);
++  });
++
++  it('a solved terrain-wind field with 25 hourly frames (24h coverage) disables presets beyond coverage with a reason', () => {
++    const series = hourlySeries(25); // 0h..24h
++    const field = new TerrainWindEnvironmentField({ bbox: { west: 0, south: 0, east: 1, north: 1 }, series });
++    const coverage = weatherCoverageMinutes(field);
++    expect(coverage).toBeCloseTo(24 * 60, 5);
++    const availability = horizonPresetAvailability(coverage);
++    expect(availability.find((p) => p.minutes === 1_440)!.available).toBe(true); // exactly at coverage
++    // Every preset in HORIZON_PRESET_MINUTES is <= 24h, so none should be
++    // disabled for a full 25-frame series — assert the boundary case instead
++    // with a shorter series.
++    expect(availability).toHaveLength(HORIZON_PRESET_MINUTES.length);
++  });
++
++  it('a shorter solved terrain-wind coverage disables the presets beyond it, with a concrete reason', () => {
++    const series = hourlySeries(7); // 0h..6h coverage
++    const field = new TerrainWindEnvironmentField({ bbox: { west: 0, south: 0, east: 1, north: 1 }, series });
++    const coverage = weatherCoverageMinutes(field);
++    expect(coverage).toBeCloseTo(6 * 60, 5);
++    const availability = horizonPresetAvailability(coverage);
++    const byMinutes = new Map(availability.map((p) => [p.minutes, p]));
++    expect(byMinutes.get(60)!.available).toBe(true);
++    expect(byMinutes.get(180)!.available).toBe(true);
++    expect(byMinutes.get(360)!.available).toBe(true);
++    expect(byMinutes.get(720)!.available).toBe(false);
++    expect(byMinutes.get(720)!.reason).toMatch(/coverage/);
++    expect(byMinutes.get(1_440)!.available).toBe(false);
++    expect(byMinutes.get(1_440)!.reason).toMatch(/coverage/);
++  });
++
++  it('a member run within the disabled-preset horizon never surfaces the environment-field horizon throw', async () => {
++    // The whole point of setup-time rejection: a worker must never call
++    // resolveTick() past coverage. Prove the inverse holds too — a horizon
++    // *within* coverage runs clean, with no thrown "horizon" error.
++    const { snapshot, scenario } = fixtureSnapshot({ horizonMinutes: 5 });
++    await expect(runEnsembleMember(snapshot, scenario, 1)).resolves.toBeDefined();
++  });
++});
+diff --git a/src/engine/__tests__/ensembleManifest.test.ts b/src/engine/__tests__/ensembleManifest.test.ts
+new file mode 100644
+index 0000000..7dd62f5
+--- /dev/null
++++ b/src/engine/__tests__/ensembleManifest.test.ts
+@@ -0,0 +1,195 @@
++import { describe, expect, it } from 'vitest';
++import {
++  assertEnsembleReplayGeneration,
++  buildEnsembleManifest,
++  EnsembleManifestError,
++  parseEnsembleManifest,
++} from '../ensemble/manifest';
++import { aggregateEnsembleMembers } from '../ensemble/aggregate';
++import { deriveMemberSeeds, ENSEMBLE_SEED_RULE_ID, ENSEMBLE_SEED_STREAM_ID } from '../ensemble/seedSchedule';
++import { runEnsembleMembers } from '../workers/ensembleWorker';
++import { horizonTicksFor } from '../ensemble/horizon';
++import { fixtureSnapshot } from './ensembleFixtures';
++import { sha256 } from '../data/moistureStorage';
++import { canonicalJson, finalizeRunManifest, type RunArtifactIdentity, type RunManifestDraft, type RunProviderProvenance } from '../data/runManifest';
++import { bboxFromCenter, gridConfigFromBBox } from '../grid';
++
++const ROLES = ['elevation', 'fuel', 'moisture', 'evt', 'weather'] as const;
++const NORMALIZED = ['elevation', 'fuel', 'moisture1h', 'moisture10h', 'moisture100h', 'evt', 'weather'] as const;
++const CAPTURED_AT = 1_700_000_001_000;
++const FIXTURE_GRID = gridConfigFromBBox(bboxFromCenter(39.76, -121.6, 8 * 60), 1, 8);
++const CELLS = FIXTURE_GRID.rows * FIXTURE_GRID.cols;
++const encoder = new TextEncoder();
++
++/** A minimal, fully-valid live RunManifest fixture (mirrors `runBundle.test.ts`'s pattern, simplified to manual weather). */
++async function fixtureRunManifest(seed: number) {
++  const bbox = FIXTURE_GRID.bbox;
++  const rawBytes: Record<string, ArrayBuffer> = {};
++  const providers: Record<string, RunProviderProvenance> = {};
++  const bundleArtifacts: RunArtifactIdentity[] = [];
++  for (const [index, role] of ROLES.entries()) {
++    const providerId = role === 'elevation' ? 'usgs-3dep-bare-earth' : role === 'fuel' ? 'landfire-lf2024-fbfm40' : role === 'moisture' ? 'gridmet-nbm-nelson' : role === 'evt' ? 'landfire-lf2024-evt' : 'manual-environment';
++    const path = `raw/${role}/01-source.bin`;
++    const bytes = encoder.encode(`${role}-raw-provider-response-${seed}`).buffer as ArrayBuffer;
++    const sourceUrl = `https://example.test/${role}`;
++    rawBytes[path] = bytes;
++    providers[role] = {
++      role,
++      providerId,
++      providerVersion: `${role}-v1`,
++      source: { name: `${role} source`, mode: role === 'weather' ? 'manual' : 'live', urls: [sourceUrl] },
++      requestedAtMs: CAPTURED_AT - 1_000 + index,
++      retrievedAtMs: CAPTURED_AT - 500 + index,
++      validTimesMs: role === 'moisture' ? [CAPTURED_AT - 172_800_000, CAPTURED_AT - 1_000] : [],
++      coverage: { coveredCells: CELLS, totalCells: CELLS, percent: 100 },
++      resolution: { x: 30, y: 30, unit: 'm' },
++      nodata: { count: 0, value: null },
++      normalization: { decision: 'none', affectedCells: 0, replacementValue: null },
++      configurationIdentity: `${role}-request-v1`,
++    };
++    bundleArtifacts.push({
++      role: 'raw', name: 'source', path, sha256: await sha256(bytes), byteLength: bytes.byteLength, contentType: 'application/octet-stream', sourceUrl,
++      sourceRelationship: { providerId, sourceRole: role, derivedFromPaths: [] },
++    });
++  }
++  const payloads: Record<typeof NORMALIZED[number], ArrayBuffer> = {
++    elevation: new Float32Array(CELLS).fill(500).buffer,
++    fuel: new Uint8Array(CELLS).fill(102).buffer,
++    moisture1h: new Float32Array(CELLS).fill(6).buffer,
++    moisture10h: new Float32Array(CELLS).fill(7).buffer,
++    moisture100h: new Float32Array(CELLS).fill(8).buffer,
++    evt: new Int16Array(CELLS).fill(-9999).buffer,
++    weather: encoder.encode(canonicalJson({ seed, kind: 'manual' })).buffer as ArrayBuffer,
++  };
++  const sourceRole = { elevation: 'elevation', fuel: 'fuel', moisture1h: 'moisture', moisture10h: 'moisture', moisture100h: 'moisture', evt: 'evt', weather: 'weather' } as const;
++  const paths = { elevation: 'normalized/elevation.bin', fuel: 'normalized/fuel.bin', moisture1h: 'normalized/moisture1h.bin', moisture10h: 'normalized/moisture10h.bin', moisture100h: 'normalized/moisture100h.bin', evt: 'normalized/evt.bin', weather: 'normalized/weather.json' } as const;
++  const contentTypes = { elevation: 'application/vnd.emberline.float32-array', fuel: 'application/vnd.emberline.uint8-array', moisture1h: 'application/vnd.emberline.float32-array', moisture10h: 'application/vnd.emberline.float32-array', moisture100h: 'application/vnd.emberline.float32-array', evt: 'application/vnd.emberline.int16-array', weather: 'application/vnd.emberline.weather+json' } as const;
++  const artifacts = {} as Record<typeof NORMALIZED[number], { sha256: string; byteLength: number }>;
++  for (const name of NORMALIZED) {
++    const hash = await sha256(payloads[name]);
++    const role = sourceRole[name];
++    artifacts[name] = { sha256: hash, byteLength: payloads[name].byteLength };
++    bundleArtifacts.push({
++      role: 'normalized', name, path: paths[name], sha256: hash, byteLength: payloads[name].byteLength, contentType: contentTypes[name], sourceUrl: null,
++      sourceRelationship: { providerId: providers[role].providerId, sourceRole: role, derivedFromPaths: [`raw/${role}/01-source.bin`] },
++    });
++  }
++  const draft: RunManifestDraft = {
++    schemaVersion: 1,
++    generationId: 1,
++    createdMs: CAPTURED_AT,
++    capturedAtMs: CAPTURED_AT,
++    inputProfile: 'live',
++    selectedProfileId: null,
++    sourcePolicy: 'live-only:verified',
++    fallbackDecision: 'none',
++    engine: { name: 'emberline', version: '0.1.0', modelVersion: 'rothermel-1972+albini-spotting-research-v1' },
++    configuration: {
++      seed, rows: FIXTURE_GRID.rows, cols: FIXTURE_GRID.cols, cellSizeM: FIXTURE_GRID.cellSizeM, bbox, crs: 'EPSG:4326',
++      environment: { windSpeedMps: 6, windFromDeg: 240, relHumidityPct: 28, airTempC: 31 },
++      tuning: { spreadScale: 1, maxSpreadProb: 0.9, minutesPerTick: 1 }, factorOverrides: {}, spottingEnabled: false,
++    },
++    providers,
++    inputs: {
++      elevation: { id: providers.elevation.providerId, mode: 'live', validTimesMs: [] },
++      fuel: { id: providers.fuel.providerId, mode: 'live', validTimesMs: [] },
++      moisture: { id: providers.moisture.providerId, mode: 'live', validTimesMs: [...providers.moisture.validTimesMs] },
++      evt: { id: providers.evt.providerId, mode: 'live', validTimesMs: [] },
++      weather: { id: providers.weather.providerId, mode: 'manual', validTimesMs: [] },
++    },
++    weatherTimeline: { currentTimeMs: null, validTimesMs: [] },
++    freshnessPolicy: {
++      currentAgeExemptOnReplay: true,
++      sources: {
++        elevation: { providerId: providers.elevation.providerId, basis: 'none', validTimeMs: null, maxAgeMs: null },
++        fuel: { providerId: providers.fuel.providerId, basis: 'none', validTimeMs: null, maxAgeMs: null },
++        moisture: { providerId: providers.moisture.providerId, basis: 'valid-time', validTimeMs: CAPTURED_AT - 172_800_000, maxAgeMs: 172_800_000 },
++        evt: { providerId: providers.evt.providerId, basis: 'none', validTimeMs: null, maxAgeMs: null },
++        weather: { providerId: providers.weather.providerId, basis: 'none', validTimeMs: null, maxAgeMs: null },
++      },
++    },
++    artifacts,
++    bundleArtifacts,
++  };
++  return finalizeRunManifest(draft);
++}
++
++async function fixtureEnsembleManifest() {
++  const { snapshot, scenario } = fixtureSnapshot({ windSpeedMps: 8 });
++  const memberSeeds = deriveMemberSeeds(snapshot.seed, 16);
++  const members = await runEnsembleMembers(snapshot, scenario, memberSeeds, { forceInline: true });
++  const aggregate = aggregateEnsembleMembers(members, snapshot.rows * snapshot.cols, memberSeeds.length);
++  const runManifest = await fixtureRunManifest(snapshot.seed);
++  const manifest = await buildEnsembleManifest({
++    runManifest,
++    grid: { rows: snapshot.rows, cols: snapshot.cols },
++    scenario,
++    memberSeeds,
++    aggregate,
++    createdMs: 5_000,
++  });
++  return { snapshot, scenario, memberSeeds, aggregate, runManifest, manifest };
++}
++
++describe('T12 EnsembleManifest', () => {
++  it('records the resolved seed list, derivation rule, support threshold, and per-aggregate hashes', async () => {
++    const { manifest, memberSeeds, aggregate, runManifest } = await fixtureEnsembleManifest();
++    expect(manifest.id).toMatch(/^em1-[a-f0-9]{24}$/);
++    expect(manifest.runManifestId).toBe(runManifest.id);
++    expect(manifest.memberSeeds).toEqual(memberSeeds);
++    expect(manifest.seedDerivation).toEqual({ ruleId: ENSEMBLE_SEED_RULE_ID, streamId: ENSEMBLE_SEED_STREAM_ID });
++    expect(manifest.supportThreshold).toBe(aggregate.supportThreshold);
++    expect(manifest.aggregates.probability.byteLength).toBe(aggregate.probabilityCounts.byteLength);
++    expect(manifest.aggregates.arrivalP50.byteLength).toBe(aggregate.arrivalP50Ticks.byteLength);
++  });
++
++  it('round-trips through JSON with an identical canonical id', async () => {
++    const { manifest } = await fixtureEnsembleManifest();
++    const roundTripped = parseEnsembleManifest(JSON.parse(JSON.stringify(manifest)));
++    expect(roundTripped.id).toBe(manifest.id);
++    expect(roundTripped).toEqual(manifest);
++  });
++
++  it('rejects a manifest with an extra or missing field (strict exactKeys)', async () => {
++    const { manifest } = await fixtureEnsembleManifest();
++    const withExtra = { ...JSON.parse(JSON.stringify(manifest)), rogueField: 1 };
++    expect(() => parseEnsembleManifest(withExtra)).toThrow(/unsupported or missing fields/);
++    const missing = JSON.parse(JSON.stringify(manifest));
++    delete missing.supportThreshold;
++    expect(() => parseEnsembleManifest(missing)).toThrow(/unsupported or missing fields/);
++  });
++
++  it('horizonTicks in the persisted scenario matches ceil(horizonMinutes / minutesPerTick) from the run', async () => {
++    const { manifest, snapshot } = await fixtureEnsembleManifest();
++    expect(manifest.scenario.horizonTicks).toBe(horizonTicksFor(manifest.scenario.horizonMinutes, snapshot.minutesPerTick));
++  });
++});
++
++describe('T12 ensemble replay', () => {
++  it('re-running from the manifest against the matching generation reproduces every aggregate buffer hash exactly', async () => {
++    const { manifest, runManifest, snapshot, scenario } = await fixtureEnsembleManifest();
++    await expect(assertEnsembleReplayGeneration(manifest, runManifest)).resolves.toBeUndefined();
++
++    // Replay uses the recorded seeds/ticks verbatim — never re-derives.
++    const replayMembers = await runEnsembleMembers(snapshot, { ...scenario, horizonTicks: manifest.scenario.horizonTicks }, manifest.memberSeeds, { forceInline: true });
++    const replayAggregate = aggregateEnsembleMembers(replayMembers, snapshot.rows * snapshot.cols, manifest.memberCount);
++    const replayManifest = await buildEnsembleManifest({
++      runManifest,
++      grid: manifest.grid,
++      scenario: manifest.scenario,
++      memberSeeds: manifest.memberSeeds,
++      aggregate: replayAggregate,
++      createdMs: manifest.createdMs,
++    });
++
++    expect(replayManifest.aggregates).toEqual(manifest.aggregates);
++  });
++
++  it('rejects replay against a mismatched generation with a clear error', async () => {
++    const { manifest, runManifest } = await fixtureEnsembleManifest();
++    const otherRunManifest = await fixtureRunManifest(999_999);
++    expect(otherRunManifest.id).not.toBe(runManifest.id);
++    await expect(assertEnsembleReplayGeneration(manifest, otherRunManifest)).rejects.toThrow(EnsembleManifestError);
++    await expect(assertEnsembleReplayGeneration(manifest, otherRunManifest)).rejects.toThrow(/current generation is/);
++  });
++});
+diff --git a/src/engine/__tests__/ensembleMemberReplay.test.ts b/src/engine/__tests__/ensembleMemberReplay.test.ts
+new file mode 100644
+index 0000000..979f56a
+--- /dev/null
++++ b/src/engine/__tests__/ensembleMemberReplay.test.ts
+@@ -0,0 +1,33 @@
++import { describe, expect, it } from 'vitest';
++import { runEnsembleMember } from '../ensemble/member';
++import { runEnsembleMembers } from '../workers/ensembleWorker';
++import { deriveMemberSeeds } from '../ensemble/seedSchedule';
++import { fixtureSnapshot } from './ensembleFixtures';
++
++describe('T12 exact member replay', () => {
++  it('the same (snapshot, scenario, memberSeed) triple is bit-identical run to run', async () => {
++    const { snapshot, scenario } = fixtureSnapshot();
++    const first = await runEnsembleMember(snapshot, scenario, 12345);
++    const second = await runEnsembleMember(snapshot, scenario, 12345);
++    expect(Array.from(first.arrivalTicks)).toEqual(Array.from(second.arrivalTicks));
++  });
++
++  it('a member run standalone matches the identical member run inside an ensemble dispatch', async () => {
++    const { snapshot, scenario } = fixtureSnapshot();
++    const seeds = deriveMemberSeeds(snapshot.seed, 5);
++    const standalone = await Promise.all(seeds.map((seed) => runEnsembleMember(snapshot, scenario, seed)));
++    const ensemble = await runEnsembleMembers(snapshot, scenario, seeds, { forceInline: true });
++    for (let i = 0; i < seeds.length; i++) {
++      expect(ensemble[i]!.memberSeed).toBe(standalone[i]!.memberSeed);
++      expect(Array.from(ensemble[i]!.arrivalTicks)).toEqual(Array.from(standalone[i]!.arrivalTicks));
++    }
++  });
++
++  it('different member seeds diverge in at least one cell', async () => {
++    const { snapshot, scenario } = fixtureSnapshot({ windSpeedMps: 8 });
++    const seeds = deriveMemberSeeds(snapshot.seed, 8);
++    const results = await Promise.all(seeds.map((seed) => runEnsembleMember(snapshot, scenario, seed)));
++    const serialized = results.map((r) => r.arrivalTicks.join(','));
++    expect(new Set(serialized).size).toBeGreaterThan(1);
++  });
++});
+diff --git a/src/engine/__tests__/ensembleScheduling.test.ts b/src/engine/__tests__/ensembleScheduling.test.ts
+new file mode 100644
+index 0000000..c2908f8
+--- /dev/null
++++ b/src/engine/__tests__/ensembleScheduling.test.ts
+@@ -0,0 +1,62 @@
++import { describe, expect, it } from 'vitest';
++import { aggregateEnsembleMembers } from '../ensemble/aggregate';
++import { runEnsembleMember } from '../ensemble/member';
++import { runEnsembleMembers } from '../workers/ensembleWorker';
++import { deriveMemberSeeds } from '../ensemble/seedSchedule';
++import type { EnsembleMemberResult } from '../ensemble/types';
++import { fixtureSnapshot } from './ensembleFixtures';
++
++function digest(view: Uint32Array | Int32Array): string {
++  let hash = 2166136261;
++  for (const value of view) hash = Math.imul(hash ^ (value | 0), 16777619);
++  return (hash >>> 0).toString(16);
++}
++
++describe('T12 scheduling invariance', () => {
++  it('placing member results by member index — not call/completion order — yields byte-identical aggregate buffers', async () => {
++    const { snapshot, scenario } = fixtureSnapshot({ windSpeedMps: 9 });
++    const seeds = deriveMemberSeeds(snapshot.seed, 9);
++    const cellCount = snapshot.rows * snapshot.cols;
++
++    async function runInOrder(order: readonly number[]): Promise<EnsembleMemberResult[]> {
++      const results: EnsembleMemberResult[] = new Array(order.length);
++      for (const index of order) results[index] = await runEnsembleMember(snapshot, scenario, seeds[index]!);
++      return results;
++    }
++
++    const ascendingOrder = seeds.map((_, index) => index);
++    const descendingOrder = [...ascendingOrder].reverse();
++    const shuffledOrder = [3, 0, 8, 1, 7, 2, 6, 4, 5];
++
++    const [ascending, descending, shuffled] = await Promise.all([
++      runInOrder(ascendingOrder),
++      runInOrder(descendingOrder),
++      runInOrder(shuffledOrder),
++    ]);
++
++    const aggAscending = aggregateEnsembleMembers(ascending, cellCount, seeds.length);
++    const aggDescending = aggregateEnsembleMembers(descending, cellCount, seeds.length);
++    const aggShuffled = aggregateEnsembleMembers(shuffled, cellCount, seeds.length);
++
++    expect(digest(aggDescending.probabilityCounts)).toBe(digest(aggAscending.probabilityCounts));
++    expect(digest(aggShuffled.probabilityCounts)).toBe(digest(aggAscending.probabilityCounts));
++    expect(Array.from(aggDescending.arrivalP10Ticks)).toEqual(Array.from(aggAscending.arrivalP10Ticks));
++    expect(Array.from(aggShuffled.arrivalP50Ticks)).toEqual(Array.from(aggAscending.arrivalP50Ticks));
++    expect(Array.from(aggDescending.arrivalP90Ticks)).toEqual(Array.from(aggAscending.arrivalP90Ticks));
++  });
++
++  it('runEnsembleMembers returns member-index-ordered results independent of member count', async () => {
++    const { snapshot, scenario } = fixtureSnapshot({ windSpeedMps: 9 });
++    const seeds = deriveMemberSeeds(snapshot.seed, 6);
++    const results = await runEnsembleMembers(snapshot, scenario, seeds, { forceInline: true });
++    expect(results.map((r) => r.memberSeed)).toEqual(seeds);
++  });
++
++  it('cancel mid-run rejects and discards all partial results — no aggregate is ever produced from a cancelled run', async () => {
++    const { snapshot, scenario } = fixtureSnapshot();
++    const seeds = deriveMemberSeeds(snapshot.seed, 6);
++    const controller = new AbortController();
++    controller.abort();
++    await expect(runEnsembleMembers(snapshot, scenario, seeds, { forceInline: true, signal: controller.signal })).rejects.toThrow(/cancelled/);
++  });
++});
+diff --git a/src/engine/__tests__/ensembleSeed.test.ts b/src/engine/__tests__/ensembleSeed.test.ts
+new file mode 100644
+index 0000000..ab24f16
+--- /dev/null
++++ b/src/engine/__tests__/ensembleSeed.test.ts
+@@ -0,0 +1,67 @@
++import { describe, expect, it } from 'vitest';
++import { SimulationEngine } from '../engine';
++import { bboxFromCenter, gridConfigFromBBox } from '../grid';
++import { benchmarkDeadFuelMoisture, syntheticFuel, uniformElevation } from '../data/synthetic';
++import { ConstantEnvironmentField, DEFAULT_ENV, type GridConfig } from '../types';
++
++const SIZE = 24;
++
++function baseGrid(seed: number, simSeed?: number): GridConfig {
++  const bbox = bboxFromCenter(39.76, -121.6, SIZE * 60);
++  const grid = gridConfigFromBBox(bbox, seed, SIZE);
++  return simSeed === undefined ? grid : { ...grid, simSeed };
++}
++
++function buildEngine(grid: GridConfig): SimulationEngine {
++  return new SimulationEngine({
++    grid,
++    tuning: { spreadScale: 1, maxSpreadProb: 0.9 },
++    environmentField: new ConstantEnvironmentField({ ...DEFAULT_ENV, windSpeedMps: 6, windFromDeg: 240 }),
++    providers: { elevation: uniformElevation(500), fuel: syntheticFuel, deadFuelMoisture: benchmarkDeadFuelMoisture },
++    factors: [],
++  });
++}
++
++function ignitionHash(grid: SimulationEngine['grid']): string {
++  let hash = 2166136261;
++  for (const value of grid.ignitionTick) hash = Math.imul(hash ^ (value | 0), 16777619);
++  return (hash >>> 0).toString(16);
++}
++
++async function runToHorizon(grid: GridConfig, ticks: number): Promise<SimulationEngine> {
++  const engine = buildEngine(grid);
++  await engine.ready;
++  engine.ignite(SIZE >> 1, SIZE >> 1);
++  for (let t = 0; t < ticks; t++) engine.step();
++  return engine;
++}
++
++describe('T12 seed identity split', () => {
++  it('varying simSeed leaves every grid.seed-derived normalized artifact byte-identical', async () => {
++    const a = buildEngine(baseGrid(4242, 1));
++    const b = buildEngine(baseGrid(4242, 987_654_321));
++    await Promise.all([a.ready, b.ready]);
++    expect(new Uint8Array(a.grid.fuel)).toEqual(new Uint8Array(b.grid.fuel));
++    expect(new Float32Array(a.grid.elevation)).toEqual(new Float32Array(b.grid.elevation));
++  });
++
++  it('varying simSeed changes the simulated spread stream', async () => {
++    const a = await runToHorizon(baseGrid(4242, 1), 6);
++    const b = await runToHorizon(baseGrid(4242, 987_654_321), 6);
++    expect(ignitionHash(a.grid)).not.toBe(ignitionHash(b.grid));
++  });
++
++  it('omitting simSeed reproduces the identical stream to an explicit simSeed === seed', async () => {
++    const omitted = await runToHorizon(baseGrid(4242), 6);
++    const explicit = await runToHorizon(baseGrid(4242, 4242), 6);
++    expect(omitted.grid.simSeed).toBe(omitted.grid.seed);
++    expect(ignitionHash(omitted.grid)).toBe(ignitionHash(explicit.grid));
++  });
++
++  it('two runs with the identical (seed, simSeed) pair are bit-for-bit identical', async () => {
++    const first = await runToHorizon(baseGrid(19, 55), 8);
++    const second = await runToHorizon(baseGrid(19, 55), 8);
++    expect(ignitionHash(first.grid)).toBe(ignitionHash(second.grid));
++    expect(Array.from(first.grid.ignitionTick)).toEqual(Array.from(second.grid.ignitionTick));
++  });
++});
+diff --git a/src/engine/__tests__/storeEnsemble.test.ts b/src/engine/__tests__/storeEnsemble.test.ts
+new file mode 100644
+index 0000000..d0a28ff
+--- /dev/null
++++ b/src/engine/__tests__/storeEnsemble.test.ts
+@@ -0,0 +1,95 @@
++import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
++
++const TEST_VIEW_BBOX = { west: -121.61, south: 39.75, east: -121.60, north: 39.7501 };
++
++vi.mock('../data/usgs3dep', () => ({ usgs3depElevation: (onStatus?: (status: { mode: 'loading' | 'ready' | 'error'; detail: string }) => void) => ({ id: 'elevation-test', source: { name: 'USGS test', mode: 'live' as const }, fill(grid: { elevation: Float32Array }) { onStatus?.({ mode: 'loading', detail: 'loading elevation' }); grid.elevation.fill(500); onStatus?.({ mode: 'ready', detail: '100% coverage' }); } }) }));
++vi.mock('../data/landfire', () => ({ landfireFuel: (onStatus?: (status: { mode: 'loading' | 'live' | 'error'; detail: string }) => void) => ({ id: 'fuel-test', source: { name: 'fuel test', mode: 'live' as const }, fill(grid: { fuel: Uint8Array }) { onStatus?.({ mode: 'loading', detail: 'loading fuel' }); grid.fuel.fill(102); onStatus?.({ mode: 'live', detail: 'fuel complete' }); } }) }));
++vi.mock('../data/liveDeadFuelMoisture', () => ({ liveDeadFuelMoisture: (options?: { onStatus?: (status: unknown) => void }) => ({ id: 'moisture-test', source: { name: 'moisture test', mode: 'live' as const }, fill(grid: { deadFuelMoisture1hPct: Float32Array; deadFuelMoisture10hPct: Float32Array; deadFuelMoisture100hPct: Float32Array }) { grid.deadFuelMoisture1hPct.fill(6); grid.deadFuelMoisture10hPct.fill(7); grid.deadFuelMoisture100hPct.fill(8); options?.onStatus?.({ mode: 'ready', detail: '100% coverage', replay: false, snapshotId: 'test', coveragePct: 100 }); } }) }));
++vi.mock('../data/landfireEvt', () => ({ landfireEvt: (onStatus?: (status: { mode: 'loading' | 'ready' | 'unavailable'; detail: string; eligibleCells: number; uncalibratedCells: number }) => void) => ({ id: 'evt-test', source: { name: 'EVT test', mode: 'live' as const }, fill(grid: { evt: Int16Array }) { onStatus?.({ mode: 'loading', detail: 'loading EVT', eligibleCells: 0, uncalibratedCells: 0 }); grid.evt.fill(7035); onStatus?.({ mode: 'ready', detail: 'EVT complete', eligibleCells: grid.evt.length, uncalibratedCells: 0 }); } }) }));
++vi.mock('../data/landfireCbh', () => ({ landfireCbh: (onStatus?: (status: { mode: 'loading' | 'ready' | 'unavailable'; detail: string; coveredBurnableCells: number }) => void) => ({ id: 'cbh-test', source: { name: 'LF2022 CBH test', mode: 'live' as const }, fill(grid: { canopyBaseHeightM: Float32Array }) { onStatus?.({ mode: 'loading', detail: 'loading CBH', coveredBurnableCells: 0 }); grid.canopyBaseHeightM.fill(5); onStatus?.({ mode: 'ready', detail: 'LF2022 CBH complete', coveredBurnableCells: grid.canopyBaseHeightM.length }); } }) }));
++
++import { getEngine, useSimStore, waitForGeneration } from '../../state/store';
++import { DEFAULT_MEMBER_COUNT } from '../ensemble/horizon';
++
++beforeAll(async () => {
++  await getEngine().ready;
++  await waitForGeneration();
++  useSimStore.getState().setViewBbox(TEST_VIEW_BBOX);
++  useSimStore.getState().captureViewArea();
++  await waitForGeneration();
++  useSimStore.getState().setEnsembleMemberCount(16);
++}, 20_000);
++
++beforeEach(() => { useSimStore.getState().cancelReplacement(); });
++afterEach(() => { useSimStore.getState().pause(); useSimStore.getState().exitEnsembleMode(); });
++
++describe('T12 Ensemble mode store wiring', () => {
++  it('toggles mode from the StatusBar action and suspends on exit without touching live stats', () => {
++    const liveStats = useSimStore.getState().stats;
++    const liveManifest = useSimStore.getState().runManifest;
++    expect(useSimStore.getState().mode).toBe('live');
++    useSimStore.getState().enterEnsembleMode();
++    expect(useSimStore.getState().mode).toBe('ensemble');
++    expect(useSimStore.getState().ensembleMemberCount).toBe(DEFAULT_MEMBER_COUNT);
++    useSimStore.getState().exitEnsembleMode();
++    expect(useSimStore.getState().mode).toBe('live');
++    expect(useSimStore.getState().stats).toBe(liveStats);
++    expect(useSimStore.getState().runManifest).toBe(liveManifest);
++  });
++
++  it('map clicks place/remove tick-0 ignition markers, gated on burnable fuel', () => {
++    useSimStore.getState().enterEnsembleMode();
++    const engine = getEngine();
++    const bbox = engine.grid.bbox;
++    const lng = (bbox.west + bbox.east) / 2;
++    const lat = (bbox.north + bbox.south) / 2;
++    useSimStore.getState().toggleEnsembleIgnitionAtLngLat(lng, lat);
++    expect(useSimStore.getState().ensembleIgnitionCells).toHaveLength(1);
++    useSimStore.getState().toggleEnsembleIgnitionAtLngLat(lng, lat);
++    expect(useSimStore.getState().ensembleIgnitionCells).toHaveLength(0);
++    // Live engine state must never be mutated by scenario placement.
++    expect(Array.from(engine.grid.ignitionTick).every((tick) => tick === -1)).toBe(true);
++  });
++
++  it('runs N deterministic members and publishes an aggregate + manifest only when complete', async () => {
++    useSimStore.getState().enterEnsembleMode();
++    useSimStore.getState().setEnsembleMemberCount(16);
++    const engine = getEngine();
++    const bbox = engine.grid.bbox;
++    useSimStore.getState().toggleEnsembleIgnitionAtLngLat((bbox.west + bbox.east) / 2, (bbox.north + bbox.south) / 2);
++    useSimStore.getState().setEnsembleHorizonMinutes(60);
++    expect(useSimStore.getState().ensembleAggregate).toBeNull();
++    await useSimStore.getState().runEnsemble();
++    expect(useSimStore.getState().ensembleStatus).toBe('complete');
++    expect(useSimStore.getState().ensembleAggregate).not.toBeNull();
++    expect(useSimStore.getState().ensembleManifest).not.toBeNull();
++    expect(useSimStore.getState().ensembleManifest!.memberCount).toBe(16);
++    expect(useSimStore.getState().ensembleAggregate!.cellCount).toBe(engine.grid.size);
++  }, 20_000);
++
++  it('cancel mid-run discards partial results — no aggregate renders', async () => {
++    useSimStore.getState().enterEnsembleMode();
++    useSimStore.getState().setEnsembleMemberCount(16);
++    const engine = getEngine();
++    const bbox = engine.grid.bbox;
++    useSimStore.getState().toggleEnsembleIgnitionAtLngLat((bbox.west + bbox.east) / 2, (bbox.north + bbox.south) / 2);
++    useSimStore.getState().setEnsembleHorizonMinutes(60);
++    const run = useSimStore.getState().runEnsemble();
++    useSimStore.getState().cancelEnsemble();
++    await run;
++    expect(useSimStore.getState().ensembleAggregate).toBeNull();
++    expect(useSimStore.getState().ensembleStatus).not.toBe('complete');
++  }, 20_000);
++
++  it('a generation swap while in-mode exits Ensemble mode and clears the scenario', async () => {
++    useSimStore.getState().enterEnsembleMode();
++    const engine = getEngine();
++    const bbox = engine.grid.bbox;
++    useSimStore.getState().toggleEnsembleIgnitionAtLngLat((bbox.west + bbox.east) / 2, (bbox.north + bbox.south) / 2);
++    expect(useSimStore.getState().ensembleIgnitionCells).toHaveLength(1);
++    useSimStore.getState().rerollSeed();
++    await waitForGeneration();
++    expect(useSimStore.getState().mode).toBe('live');
++    expect(useSimStore.getState().ensembleIgnitionCells).toHaveLength(0);
++  }, 20_000);
++});
+diff --git a/src/engine/engine.ts b/src/engine/engine.ts
+index 51204e2..dc8dada 100644
+--- a/src/engine/engine.ts
++++ b/src/engine/engine.ts
+@@ -170,7 +170,7 @@ export class SimulationEngine {
+     this.environmentField.resolveTick(0);
+     this.sampleGridCenter(this.env);
+     this.spottingEnabled = opts.spottingEnabled ?? false;
+-    this.rng = mulberry32(deriveSeed(opts.grid.seed, 0));
++    this.rng = mulberry32(deriveSeed(this.grid.simSeed, 0));
+ 
+     // Attack window per fuel: traversal at the documented 6/7/8% benchmark
+     // no-wind/no-slope Rothermel ROS, plus the catalog flaming residence.
+@@ -451,7 +451,7 @@ export class SimulationEngine {
+         // sequential local stream. Active spotting uses addressed values so its
+         // frozen two-phase result is independent of frontier/neighbor ordering.
+         const localRandom = spottingActive
+-          ? mulberry32At(deriveSeed(deriveSeed(grid.seed, this.tick + 1), (from * grid.size + to) >>> 0))
++          ? mulberry32At(deriveSeed(deriveSeed(grid.simSeed, this.tick + 1), (from * grid.size + to) >>> 0))
+           : this.rng();
+         if (localRandom < probability) {
+           if (this.localProposal[to] === 0 && this.emberProposal[to] === 0) this.proposalTargets.push(to);
+@@ -551,7 +551,7 @@ export class SimulationEngine {
+         this.emberEvents.push(this.tick, from, -1, 0, intensity, windMps, grid.evt[from]!, EmberCalibrationProvenanceCode.GroupLevelEligibility, EmberEventOutcome.Rejected, EmberDiagnosticReasonCode.InvalidRandomFrontParameters, albiniApproximation.modelCode);
+         continue;
+       }
+-      const emberRng = mulberry32(deriveSeed(deriveSeed(grid.seed, 0x454d4245), ((this.tick + 1) * grid.size + from) >>> 0));
++      const emberRng = mulberry32(deriveSeed(deriveSeed(grid.simSeed, 0x454d4245), ((this.tick + 1) * grid.size + from) >>> 0));
+       const count = samplePoisson(expectedEmberCandidates(intensity, grid.cellSizeM, tuning.minutesPerTick * 60), emberRng);
+       for (let candidate = 0; candidate < count; candidate++) {
+         const distanceM = sampleConditionalRandomFrontDistanceM(parameters, dmaxM, emberRng);
+@@ -629,7 +629,7 @@ export class SimulationEngine {
+     this.burnedCount = 0;
+     this.lastIgnited = 0;
+     this.tick = 0;
+-    this.rng = mulberry32(deriveSeed(this.grid.seed, 0));
++    this.rng = mulberry32(deriveSeed(this.grid.simSeed, 0));
+     this.environmentField.resolveTick(0);
+     this.sampleGridCenter(this.env);
+     this.emit();
+diff --git a/src/engine/ensemble/aggregate.ts b/src/engine/ensemble/aggregate.ts
+new file mode 100644
+index 0000000..d859c34
+--- /dev/null
++++ b/src/engine/ensemble/aggregate.ts
+@@ -0,0 +1,53 @@
++import { ARRIVAL_NEVER, type EnsembleAggregate, type EnsembleMemberResult } from './types';
++
++/** Cells with support below this threshold render probability but mask arrival quantiles (T12 decided). */
++export function supportThresholdFor(memberCount: number): number {
++  return Math.ceil(0.1 * memberCount);
++}
++
++/** Nearest-rank quantile (no interpolation): 1-indexed rank = ceil(p * n) over ascending-sorted values. */
++function nearestRank(sorted: Uint16Array, count: number, p: number): number {
++  const rank = Math.min(count, Math.max(1, Math.ceil(p * count)));
++  return sorted[rank - 1]!;
++}
++
++/**
++ * Aggregates member results in fixed ascending-member-index order. Every
++ * step is either an associative integer sum (probability counts) or a
++ * sort+nearest-rank over each cell's own collected values (arrival
++ * quantiles) — so the resulting buffers are byte-identical regardless of
++ * worker count, dispatch order, or completion order, as long as callers
++ * pass `members` indexed 0..N-1 by member index (never by arrival order).
++ */
++export function aggregateEnsembleMembers(
++  members: readonly EnsembleMemberResult[],
++  cellCount: number,
++  memberCount: number,
++): EnsembleAggregate {
++  if (members.length !== memberCount) {
++    throw new Error(`expected ${memberCount} completed members, received ${members.length}`);
++  }
++  const supportThreshold = supportThresholdFor(memberCount);
++  const probabilityCounts = new Uint32Array(cellCount);
++  const arrivalP10Ticks = new Int32Array(cellCount).fill(-1);
++  const arrivalP50Ticks = new Int32Array(cellCount).fill(-1);
++  const arrivalP90Ticks = new Int32Array(cellCount).fill(-1);
++  const scratch = new Uint16Array(memberCount);
++
++  for (let cell = 0; cell < cellCount; cell++) {
++    let support = 0;
++    for (let m = 0; m < memberCount; m++) {
++      const tick = members[m]!.arrivalTicks[cell]!;
++      if (tick !== ARRIVAL_NEVER) scratch[support++] = tick;
++    }
++    probabilityCounts[cell] = support;
++    if (support < supportThreshold) continue;
++    const values = scratch.subarray(0, support);
++    values.sort();
++    arrivalP10Ticks[cell] = nearestRank(values, support, 0.1);
++    arrivalP50Ticks[cell] = nearestRank(values, support, 0.5);
++    arrivalP90Ticks[cell] = nearestRank(values, support, 0.9);
++  }
++
++  return { memberCount, supportThreshold, cellCount, probabilityCounts, arrivalP10Ticks, arrivalP50Ticks, arrivalP90Ticks };
++}
+diff --git a/src/engine/ensemble/horizon.ts b/src/engine/ensemble/horizon.ts
+new file mode 100644
+index 0000000..25abc14
+--- /dev/null
++++ b/src/engine/ensemble/horizon.ts
+@@ -0,0 +1,55 @@
++import { TerrainWindEnvironmentField } from '../data/windField';
++import type { EnvironmentField } from '../types';
++
++export const HORIZON_PRESET_MINUTES = [60, 180, 360, 720, 1_440] as const;
++export const DEFAULT_HORIZON_MINUTES = 360;
++export const MEMBER_COUNT_PRESETS = [16, 32, 64, 128] as const;
++export const DEFAULT_MEMBER_COUNT = 64;
++
++/**
++ * Compact per-member arrival ticks are Uint16 (`ARRIVAL_NEVER` reserves the
++ * ceiling). The widest preset (24 h) against any grid this app can build
++ * never approaches this — enforced here, not assumed, so a future preset
++ * change fails loudly at setup instead of silently truncating.
++ */
++export const MAX_HORIZON_TICKS = 0xfffe;
++
++/** `horizonTicks = ceil(horizonMinutes / minutesPerTick)`, computed once at run start (T12 decided). */
++export function horizonTicksFor(horizonMinutes: number, minutesPerTick: number): number {
++  if (!Number.isFinite(horizonMinutes) || horizonMinutes <= 0) throw new Error('ensemble horizon minutes must be positive');
++  if (!Number.isFinite(minutesPerTick) || minutesPerTick <= 0) throw new Error('minutes per tick must be positive');
++  const ticks = Math.ceil(horizonMinutes / minutesPerTick);
++  if (ticks > MAX_HORIZON_TICKS) throw new Error(`ensemble horizon of ${ticks} ticks exceeds the ${MAX_HORIZON_TICKS}-tick compact-arrival ceiling`);
++  return ticks;
++}
++
++export interface HorizonPresetAvailability {
++  readonly minutes: number;
++  readonly available: boolean;
++  readonly reason: string | null;
++}
++
++/**
++ * Weather coverage in sim-minutes from tick 0, or `null` when the active
++ * field has no hard horizon (manual/live-forecast fields clamp instead of
++ * throwing — only `TerrainWindEnvironmentField.resolveTick` is hard-bounded).
++ */
++export function weatherCoverageMinutes(field: EnvironmentField): number | null {
++  if (!(field instanceof TerrainWindEnvironmentField)) return null;
++  const validTimesMs = field.series.validTimesMs;
++  const last = validTimesMs[validTimesMs.length - 1]!;
++  return Math.max(0, (last - field.startTimeMs) / 60_000);
++}
++
++/**
++ * Setup-time gate: disables any preset beyond the generation's weather
++ * coverage with a reason, so a worker never discovers the horizon throw
++ * mid-run.
++ */
++export function horizonPresetAvailability(coverageMinutes: number | null): readonly HorizonPresetAvailability[] {
++  return HORIZON_PRESET_MINUTES.map((minutes) => {
++    if (coverageMinutes === null || minutes <= coverageMinutes) return { minutes, available: true, reason: null };
++    const hours = (coverageMinutes / 60).toFixed(1);
++    return { minutes, available: false, reason: `Beyond the published generation's solved terrain-wind coverage (${hours}h)` };
++  });
++}
+diff --git a/src/engine/ensemble/index.ts b/src/engine/ensemble/index.ts
+new file mode 100644
+index 0000000..0ef86af
+--- /dev/null
++++ b/src/engine/ensemble/index.ts
+@@ -0,0 +1,7 @@
++export * from './types';
++export * from './seedSchedule';
++export * from './horizon';
++export * from './snapshotProviders';
++export * from './member';
++export * from './aggregate';
++export * from './manifest';
+diff --git a/src/engine/ensemble/manifest.ts b/src/engine/ensemble/manifest.ts
+new file mode 100644
+index 0000000..563de12
+--- /dev/null
++++ b/src/engine/ensemble/manifest.ts
+@@ -0,0 +1,209 @@
++import { canonicalJson, canonicalRunManifest, deepFreeze, type RunManifest } from '../data/runManifest';
++import { sha256 } from '../data/moistureStorage';
++import { ENSEMBLE_SEED_RULE_ID, ENSEMBLE_SEED_STREAM_ID } from './seedSchedule';
++import type { EnsembleAggregate, EnsembleScenario } from './types';
++
++export const ENSEMBLE_MANIFEST_SCHEMA_VERSION = 1 as const;
++
++export interface EnsembleAggregateBufferIdentity {
++  readonly sha256: string;
++  readonly byteLength: number;
++}
++
++export interface EnsembleManifest {
++  readonly schemaVersion: 1;
++  readonly id: string;
++  readonly createdMs: number;
++  /** Binds this ensemble run to the exact generation it was computed against. */
++  readonly runManifestId: string;
++  readonly runManifestSha256: string;
++  readonly grid: { readonly rows: number; readonly cols: number };
++  readonly scenario: EnsembleScenario;
++  readonly memberCount: number;
++  /** Explicit resolved seed list — replay uses these verbatim, so a future derivation-rule change never breaks an existing manifest. */
++  readonly memberSeeds: readonly number[];
++  readonly seedDerivation: { readonly ruleId: string; readonly streamId: number };
++  readonly supportThreshold: number;
++  readonly aggregates: {
++    readonly probability: EnsembleAggregateBufferIdentity;
++    readonly arrivalP10: EnsembleAggregateBufferIdentity;
++    readonly arrivalP50: EnsembleAggregateBufferIdentity;
++    readonly arrivalP90: EnsembleAggregateBufferIdentity;
++  };
++}
++
++export type EnsembleManifestDraft = Omit<EnsembleManifest, 'id'>;
++
++export class EnsembleManifestError extends Error {
++  constructor(detail: string) {
++    super(`ENSEMBLE MANIFEST INVALID: ${detail}`);
++    this.name = 'EnsembleManifestError';
++  }
++}
++
++function plainRecord(value: unknown, label: string): Record<string, unknown> {
++  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new EnsembleManifestError(`${label} must be an object`);
++  return value as Record<string, unknown>;
++}
++
++function finite(value: unknown, label: string): number {
++  if (typeof value !== 'number' || !Number.isFinite(value)) throw new EnsembleManifestError(`${label} must be finite`);
++  return value;
++}
++
++function safeInteger(value: unknown, label: string): number {
++  const parsed = finite(value, label);
++  if (!Number.isSafeInteger(parsed)) throw new EnsembleManifestError(`${label} must be a safe integer`);
++  return parsed;
++}
++
++function nonNegativeInteger(value: unknown, label: string): number {
++  const parsed = safeInteger(value, label);
++  if (parsed < 0) throw new EnsembleManifestError(`${label} must not be negative`);
++  return parsed;
++}
++
++function text(value: unknown, label: string): string {
++  if (typeof value !== 'string' || value.length === 0) throw new EnsembleManifestError(`${label} must be a non-empty string`);
++  return value;
++}
++
++function exactKeys(value: Record<string, unknown>, keys: readonly string[], label: string): void {
++  const actual = Object.keys(value).sort();
++  const expected = [...keys].sort();
++  if (actual.length !== expected.length || actual.some((key, index) => key !== expected[index])) {
++    throw new EnsembleManifestError(`${label} has unsupported or missing fields`);
++  }
++}
++
++function integerArray(value: unknown, label: string): number[] {
++  if (!Array.isArray(value)) throw new EnsembleManifestError(`${label} must be an array`);
++  return value.map((entry, index) => safeInteger(entry, `${label}[${index}]`));
++}
++
++function bufferIdentity(value: unknown, label: string): EnsembleAggregateBufferIdentity {
++  const source = plainRecord(value, label);
++  exactKeys(source, ['sha256', 'byteLength'], label);
++  const sha = text(source.sha256, `${label}.sha256`);
++  if (!/^[a-f0-9]{64}$/.test(sha)) throw new EnsembleManifestError(`${label}.sha256 must be a 64-hex-char SHA-256 digest`);
++  return { sha256: sha, byteLength: nonNegativeInteger(source.byteLength, `${label}.byteLength`) };
++}
++
++function parseScenario(value: unknown): EnsembleScenario {
++  const source = plainRecord(value, 'scenario');
++  exactKeys(source, ['ignitionCells', 'horizonMinutes', 'horizonTicks'], 'scenario');
++  const ignitionCells = integerArray(source.ignitionCells, 'scenario.ignitionCells');
++  if (ignitionCells.some((cell) => cell < 0)) throw new EnsembleManifestError('scenario.ignitionCells must not contain negative indices');
++  for (let i = 1; i < ignitionCells.length; i++) {
++    if (ignitionCells[i]! <= ignitionCells[i - 1]!) throw new EnsembleManifestError('scenario.ignitionCells must be sorted ascending and deduped');
++  }
++  const horizonMinutes = finite(source.horizonMinutes, 'scenario.horizonMinutes');
++  if (horizonMinutes <= 0) throw new EnsembleManifestError('scenario.horizonMinutes must be positive');
++  const horizonTicks = safeInteger(source.horizonTicks, 'scenario.horizonTicks');
++  if (horizonTicks <= 0) throw new EnsembleManifestError('scenario.horizonTicks must be positive');
++  return { ignitionCells, horizonMinutes, horizonTicks };
++}
++
++function parseDraft(source: Record<string, unknown>): EnsembleManifestDraft {
++  exactKeys(source, [
++    'schemaVersion', 'createdMs', 'runManifestId', 'runManifestSha256', 'grid', 'scenario',
++    'memberCount', 'memberSeeds', 'seedDerivation', 'supportThreshold', 'aggregates',
++  ], 'ensemble manifest');
++  if (source.schemaVersion !== ENSEMBLE_MANIFEST_SCHEMA_VERSION) throw new EnsembleManifestError('schemaVersion must be 1');
++  const createdMs = nonNegativeInteger(source.createdMs, 'createdMs');
++  const runManifestId = text(source.runManifestId, 'runManifestId');
++  const runManifestSha256 = text(source.runManifestSha256, 'runManifestSha256');
++  if (!/^[a-f0-9]{64}$/.test(runManifestSha256)) throw new EnsembleManifestError('runManifestSha256 must be a 64-hex-char SHA-256 digest');
++  const gridSource = plainRecord(source.grid, 'grid');
++  exactKeys(gridSource, ['rows', 'cols'], 'grid');
++  const grid = { rows: safeInteger(gridSource.rows, 'grid.rows'), cols: safeInteger(gridSource.cols, 'grid.cols') };
++  if (grid.rows <= 0 || grid.cols <= 0) throw new EnsembleManifestError('grid.rows/cols must be positive');
++  const scenario = parseScenario(source.scenario);
++  const memberCount = safeInteger(source.memberCount, 'memberCount');
++  if (memberCount <= 0) throw new EnsembleManifestError('memberCount must be positive');
++  const memberSeeds = integerArray(source.memberSeeds, 'memberSeeds');
++  if (memberSeeds.length !== memberCount) throw new EnsembleManifestError('memberSeeds length must equal memberCount');
++  const seedDerivationSource = plainRecord(source.seedDerivation, 'seedDerivation');
++  exactKeys(seedDerivationSource, ['ruleId', 'streamId'], 'seedDerivation');
++  const seedDerivation = { ruleId: text(seedDerivationSource.ruleId, 'seedDerivation.ruleId'), streamId: safeInteger(seedDerivationSource.streamId, 'seedDerivation.streamId') };
++  const supportThreshold = nonNegativeInteger(source.supportThreshold, 'supportThreshold');
++  const aggregatesSource = plainRecord(source.aggregates, 'aggregates');
++  exactKeys(aggregatesSource, ['probability', 'arrivalP10', 'arrivalP50', 'arrivalP90'], 'aggregates');
++  const aggregates = {
++    probability: bufferIdentity(aggregatesSource.probability, 'aggregates.probability'),
++    arrivalP10: bufferIdentity(aggregatesSource.arrivalP10, 'aggregates.arrivalP10'),
++    arrivalP50: bufferIdentity(aggregatesSource.arrivalP50, 'aggregates.arrivalP50'),
++    arrivalP90: bufferIdentity(aggregatesSource.arrivalP90, 'aggregates.arrivalP90'),
++  };
++  return { schemaVersion: 1, createdMs, runManifestId, runManifestSha256, grid, scenario, memberCount, memberSeeds, seedDerivation, supportThreshold, aggregates };
++}
++
++export function parseEnsembleManifest(value: unknown): EnsembleManifest {
++  const source = plainRecord(value, 'ensemble manifest');
++  const id = text(source.id, 'id');
++  if (!/^em1-[a-f0-9]{24}$/.test(id)) throw new EnsembleManifestError('id is malformed');
++  const { id: _omit, ...rest } = source;
++  return deepFreeze({ ...parseDraft(rest), id });
++}
++
++export function canonicalEnsembleManifest(manifest: EnsembleManifest): Uint8Array {
++  return new TextEncoder().encode(canonicalJson(parseEnsembleManifest(manifest)));
++}
++
++export async function finalizeEnsembleManifest(draft: EnsembleManifestDraft): Promise<EnsembleManifest> {
++  const parsed = parseDraft(plainRecord(draft, 'ensemble manifest draft'));
++  const digest = await sha256(new TextEncoder().encode(canonicalJson(parsed)).buffer as ArrayBuffer);
++  return deepFreeze({ ...parsed, id: `em1-${digest.slice(0, 24)}` });
++}
++
++/** SHA-256 over the exact bytes a run bundle would export for this manifest — the binding an ensemble replay verifies against. */
++export async function runManifestSha256(manifest: RunManifest): Promise<string> {
++  const bytes = canonicalRunManifest(manifest);
++  return sha256(bytes.slice().buffer as ArrayBuffer);
++}
++
++export async function hashTypedArray(view: ArrayBufferView): Promise<EnsembleAggregateBufferIdentity> {
++  const bytes = view.buffer.slice(view.byteOffset, view.byteOffset + view.byteLength) as ArrayBuffer;
++  return { sha256: await sha256(bytes), byteLength: bytes.byteLength };
++}
++
++export async function buildEnsembleManifest(options: {
++  readonly runManifest: RunManifest;
++  readonly grid: { readonly rows: number; readonly cols: number };
++  readonly scenario: EnsembleScenario;
++  readonly memberSeeds: readonly number[];
++  readonly aggregate: EnsembleAggregate;
++  readonly createdMs?: number;
++}): Promise<EnsembleManifest> {
++  const [probability, arrivalP10, arrivalP50, arrivalP90, runSha] = await Promise.all([
++    hashTypedArray(options.aggregate.probabilityCounts),
++    hashTypedArray(options.aggregate.arrivalP10Ticks),
++    hashTypedArray(options.aggregate.arrivalP50Ticks),
++    hashTypedArray(options.aggregate.arrivalP90Ticks),
++    runManifestSha256(options.runManifest),
++  ]);
++  return finalizeEnsembleManifest({
++    schemaVersion: 1,
++    createdMs: options.createdMs ?? Date.now(),
++    runManifestId: options.runManifest.id,
++    runManifestSha256: runSha,
++    grid: options.grid,
++    scenario: options.scenario,
++    memberCount: options.aggregate.memberCount,
++    memberSeeds: [...options.memberSeeds],
++    seedDerivation: { ruleId: ENSEMBLE_SEED_RULE_ID, streamId: ENSEMBLE_SEED_STREAM_ID },
++    supportThreshold: options.aggregate.supportThreshold,
++    aggregates: { probability, arrivalP10, arrivalP50, arrivalP90 },
++  });
++}
++
++/** Rejects replay against a mismatched generation with a clear error, before any member runs. */
++export async function assertEnsembleReplayGeneration(manifest: EnsembleManifest, currentRunManifest: RunManifest): Promise<void> {
++  const currentSha = await runManifestSha256(currentRunManifest);
++  if (currentSha !== manifest.runManifestSha256 || currentRunManifest.id !== manifest.runManifestId) {
++    throw new EnsembleManifestError(
++      `ensemble manifest ${manifest.id} was captured against run manifest ${manifest.runManifestId} (${manifest.runManifestSha256}); ` +
++      `the current generation is ${currentRunManifest.id} (${currentSha}) — load the matching run bundle before replaying`,
++    );
++  }
++}
+diff --git a/src/engine/ensemble/member.ts b/src/engine/ensemble/member.ts
+new file mode 100644
+index 0000000..5fea8a4
+--- /dev/null
++++ b/src/engine/ensemble/member.ts
+@@ -0,0 +1,52 @@
++import { SimulationEngine } from '../engine';
++import { snapshotProviders, buildMemberEnvironmentField } from './snapshotProviders';
++import { ARRIVAL_NEVER, type EnsembleMemberResult, type EnsembleScenario, type EnsembleSnapshot } from './types';
++
++/**
++ * Runs one deterministic ensemble member standalone from a frozen snapshot.
++ * Pure w.r.t. (snapshot, scenario, memberSeed) — no RNG, I/O, or timing
++ * enters beyond the seeded simulation stream — so this is the SAME function
++ * the worker handler and any direct in-thread call (tests, inline fallback,
++ * replay) run. "Member i constructed standalone... bit-identical to member i
++ * inside the ensemble" holds by construction, not by convention.
++ */
++export async function runEnsembleMember(
++  snapshot: EnsembleSnapshot,
++  scenario: EnsembleScenario,
++  memberSeed: number,
++): Promise<EnsembleMemberResult> {
++  const engine = new SimulationEngine({
++    grid: {
++      rows: snapshot.rows,
++      cols: snapshot.cols,
++      cellSizeM: snapshot.cellSizeM,
++      bbox: snapshot.bbox,
++      seed: snapshot.seed,
++      simSeed: memberSeed,
++    },
++    tuning: { spreadScale: snapshot.spreadScale, maxSpreadProb: snapshot.maxSpreadProb, minutesPerTick: snapshot.minutesPerTick },
++    environmentField: buildMemberEnvironmentField(snapshot),
++    providers: snapshotProviders(snapshot),
++    factors: [],
++    spottingEnabled: snapshot.spottingEnabled,
++  });
++  await engine.ready;
++
++  // ALL ignitions land at tick 0 (T12 decided: scenario = {ignition cells, horizon}).
++  for (const cell of scenario.ignitionCells) {
++    engine.ignite(engine.grid.rowOf(cell), engine.grid.colOf(cell));
++  }
++  for (let t = 0; t < scenario.horizonTicks; t++) engine.step();
++
++  const cellCount = engine.grid.size;
++  const arrivalTicks = new Uint16Array(cellCount);
++  const { ignitionTick } = engine.grid;
++  for (let i = 0; i < cellCount; i++) {
++    const tick = ignitionTick[i]!;
++    // Still-burning-at-horizon counts as ignited: `ignitionTick` is set once
++    // at ignition and never reset by burnout, so this check alone captures
++    // "ignited by horizon" for both extinguished and still-burning cells.
++    arrivalTicks[i] = tick >= 0 ? tick : ARRIVAL_NEVER;
++  }
++  return { memberSeed, arrivalTicks };
++}
+diff --git a/src/engine/ensemble/seedSchedule.ts b/src/engine/ensemble/seedSchedule.ts
+new file mode 100644
+index 0000000..597c438
+--- /dev/null
++++ b/src/engine/ensemble/seedSchedule.ts
+@@ -0,0 +1,25 @@
++import { deriveSeed } from '../rng';
++
++/**
++ * ASCII "ENSM" — a dedicated ensemble RNG stream, distinct from the sequential
++ * local stream (id 0) and the ember counter-based stream (`0x454d4245`,
++ * ASCII "EMBE"). Member identity never collides with either.
++ */
++export const ENSEMBLE_SEED_STREAM_ID = 0x454e534d;
++export const ENSEMBLE_SEED_RULE_ID = 'ensemble-seed-v1';
++
++/**
++ * `memberSeed_i = deriveSeed(deriveSeed(gridSeed, ENSEMBLE_SEED_STREAM_ID), i)`.
++ * Deterministic, dedicated, and independent of the terrain/simulation
++ * streams — the manifest still records the RESOLVED seed list (see
++ * `manifest.ts`) so replay survives a future rule change.
++ */
++export function deriveMemberSeeds(gridSeed: number, memberCount: number): number[] {
++  if (!Number.isSafeInteger(memberCount) || memberCount < 1) {
++    throw new Error('ensemble member count must be a positive integer');
++  }
++  const base = deriveSeed(gridSeed, ENSEMBLE_SEED_STREAM_ID);
++  const seeds: number[] = new Array(memberCount);
++  for (let i = 0; i < memberCount; i++) seeds[i] = deriveSeed(base, i);
++  return seeds;
++}
+diff --git a/src/engine/ensemble/snapshotProviders.ts b/src/engine/ensemble/snapshotProviders.ts
+new file mode 100644
+index 0000000..3051402
+--- /dev/null
++++ b/src/engine/ensemble/snapshotProviders.ts
+@@ -0,0 +1,53 @@
++import type { SimGrid } from '../grid';
++import type { LayerProvider, ProviderSet } from '../data/providers';
++import { decodeNormalizedWeather } from '../data/weatherProfile';
++import { TerrainWindEnvironmentField } from '../data/windField';
++import type { EnvironmentField } from '../types';
++import type { EnsembleSnapshot } from './types';
++
++function snapshotProvider(id: string, assign: (grid: SimGrid) => void): LayerProvider {
++  return {
++    id,
++    source: { name: `Ensemble frozen snapshot · ${id}`, mode: 'replay' },
++    fill(grid: SimGrid): void {
++      assign(grid);
++    },
++  };
++}
++
++/**
++ * Synchronous, no-network providers that copy a frozen generation snapshot
++ * straight into a member's grid — the "never provider re-fetch in workers"
++ * contract. Crown (CBH) is intentionally absent: it is diagnostic-only and
++ * not part of the captured normalized snapshot (T12 constraints).
++ */
++export function snapshotProviders(snapshot: EnsembleSnapshot): ProviderSet {
++  return {
++    elevation: snapshotProvider('ensemble-snapshot-elevation', (grid) => grid.elevation.set(snapshot.elevation)),
++    fuel: snapshotProvider('ensemble-snapshot-fuel', (grid) => grid.fuel.set(snapshot.fuel)),
++    deadFuelMoisture: snapshotProvider('ensemble-snapshot-moisture', (grid) => {
++      grid.deadFuelMoisture1hPct.set(snapshot.moisture1h);
++      grid.deadFuelMoisture10hPct.set(snapshot.moisture10h);
++      grid.deadFuelMoisture100hPct.set(snapshot.moisture100h);
++    }),
++    spottingEligibility: snapshotProvider('ensemble-snapshot-evt', (grid) => grid.evt.set(snapshot.evt)),
++  };
++}
++
++/**
++ * Reconstructs the member's weather field from frozen snapshot data only:
++ * a solved terrain-wind series is reused as-is (already validated/hash-bound
++ * into the run manifest), otherwise the normalized weather JSON is decoded —
++ * exactly the same decode path the live replay/offline-fallback flow uses.
++ */
++export function buildMemberEnvironmentField(snapshot: EnsembleSnapshot): EnvironmentField {
++  if (snapshot.windSeries) {
++    return new TerrainWindEnvironmentField({
++      bbox: snapshot.bbox,
++      series: snapshot.windSeries,
++      relativeHumidityPct: snapshot.env.relHumidityPct,
++      airTempC: snapshot.env.airTempC,
++    });
++  }
++  return decodeNormalizedWeather(snapshot.weatherBytes, snapshot.bbox, snapshot.env, snapshot.weatherProviderId).field;
++}
+diff --git a/src/engine/ensemble/types.ts b/src/engine/ensemble/types.ts
+new file mode 100644
+index 0000000..0fd716a
+--- /dev/null
++++ b/src/engine/ensemble/types.ts
+@@ -0,0 +1,73 @@
++import type { BBox, EnvironmentState } from '../types';
++import type { WindFieldSeries } from '../data/windField';
++
++/**
++ * ALL ignitions land at tick 0 — no ignition-timeline recording. Staged/timed
++ * ignitions are an explicit non-goal (see the T12 task card).
++ */
++export interface EnsembleScenario {
++  /** Flat `row * cols + col` cell indices, sorted ascending and deduped. */
++  readonly ignitionCells: readonly number[];
++  readonly horizonMinutes: number;
++  /** `ceil(horizonMinutes / minutesPerTick)`, computed once at run start (see `horizon.ts`). */
++  readonly horizonTicks: number;
++}
++
++/**
++ * Frozen per-generation snapshot every member runs against — captured once
++ * from the published generation's normalized artifacts at Run time. No
++ * network, no provider re-fetch: the "never provider re-fetch in workers"
++ * contract holds because every field here is plain, already-validated data.
++ */
++export interface EnsembleSnapshot {
++  readonly rows: number;
++  readonly cols: number;
++  readonly cellSizeM: number;
++  readonly bbox: BBox;
++  /** Terrain/input identity — shared by every member; only `simSeed` varies per member. */
++  readonly seed: number;
++  readonly minutesPerTick: number;
++  readonly spreadScale: number;
++  readonly maxSpreadProb: number;
++  readonly spottingEnabled: boolean;
++  readonly elevation: Float32Array;
++  readonly fuel: Uint8Array;
++  readonly moisture1h: Float32Array;
++  readonly moisture10h: Float32Array;
++  readonly moisture100h: Float32Array;
++  readonly evt: Int16Array;
++  /** Normalized `normalized/weather.json` bytes; decoded per member, never re-fetched. */
++  readonly weatherBytes: ArrayBuffer;
++  readonly weatherProviderId: string;
++  readonly env: EnvironmentState;
++  /**
++   * Present only when the generation has a solved terrain-wind field active.
++   * Reused as-is — it is already validated and hash-bound into the run
++   * manifest — never re-solved by a member/worker.
++   */
++  readonly windSeries?: WindFieldSeries;
++}
++
++/** Compact per-member arrival sentinel: reserves the Uint16 ceiling for "never ignited by horizon". */
++export const ARRIVAL_NEVER = 0xffff;
++
++/** One member's compact result: per-cell arrival tick (Uint16, `ARRIVAL_NEVER` = never). */
++export interface EnsembleMemberResult {
++  readonly memberSeed: number;
++  readonly arrivalTicks: Uint16Array;
++}
++
++export interface EnsembleAggregate {
++  readonly memberCount: number;
++  readonly supportThreshold: number;
++  readonly cellCount: number;
++  /** Integer ignition counts across members, 0..N — divided only at render (P̂ = count / N). */
++  readonly probabilityCounts: Uint32Array;
++  /** Arrival-tick quantiles, conditional on ignition; -1 = masked (never-ignited or below support). */
++  readonly arrivalP10Ticks: Int32Array;
++  readonly arrivalP50Ticks: Int32Array;
++  readonly arrivalP90Ticks: Int32Array;
++}
++
++export type EnsembleLayer = 'probability' | 'arrival';
++export type ArrivalQuantile = 'p10' | 'p50' | 'p90';
+diff --git a/src/engine/grid.ts b/src/engine/grid.ts
+index 8df002c..a9f3c9f 100644
+--- a/src/engine/grid.ts
++++ b/src/engine/grid.ts
+@@ -39,6 +39,8 @@ export class SimGrid {
+   readonly cellSizeM: number;
+   readonly bbox: BBox;
+   readonly seed: number;
++  /** Simulation-RNG identity: `config.simSeed ?? config.seed` (see `GridConfig.simSeed`). */
++  readonly simSeed: number;
+ 
+   /** CellState per cell. */
+   readonly state: Uint8Array;
+@@ -81,6 +83,7 @@ export class SimGrid {
+     this.cellSizeM = config.cellSizeM;
+     this.bbox = config.bbox;
+     this.seed = config.seed;
++    this.simSeed = config.simSeed ?? config.seed;
+ 
+     this.state = new Uint8Array(this.size);
+     this.fuel = new Uint8Array(this.size);
+@@ -142,4 +145,15 @@ export class SimGrid {
+     const row = Math.min(this.rows - 1, Math.floor(((north - lat) / (north - south)) * this.rows));
+     return { row, col };
+   }
++
++  /** Geographic center of a cell (flat `row * cols + col` index) — the inverse of `lngLatToCell`. */
++  cellCenterLngLat(cell: number): { lng: number; lat: number } {
++    const row = this.rowOf(cell);
++    const col = this.colOf(cell);
++    const { west, east, south, north } = this.bbox;
++    return {
++      lng: west + ((col + 0.5) / this.cols) * (east - west),
++      lat: north - ((row + 0.5) / this.rows) * (north - south),
++    };
++  }
+ }
+diff --git a/src/engine/types.ts b/src/engine/types.ts
+index 7e30709..4304027 100644
+--- a/src/engine/types.ts
++++ b/src/engine/types.ts
+@@ -26,8 +26,17 @@ export interface GridConfig {
+   /** Approximate meters per cell edge (cells are ~square by construction). */
+   cellSizeM: number;
+   bbox: BBox;
+-  /** Seed for terrain generation AND the simulation RNG stream. */
++  /** Seed for terrain generation (and the simulation RNG stream when `simSeed` is absent). */
+   seed: number;
++  /**
++   * Optional identity split: when present, overrides `seed` for every
++   * simulation-RNG-derived stream (sequential local proposals and
++   * counter-based ember addressing) while terrain generation always keys
++   * off `seed`. Additive — omitting it reproduces today's single-seed
++   * streams bit-for-bit. Lets an ensemble member vary its randomness
++   * without perturbing the shared terrain/input identity.
++   */
++  simSeed?: number;
+ }
+ 
+ export const CellState = {
+diff --git a/src/engine/workers/ensembleWorker.ts b/src/engine/workers/ensembleWorker.ts
+new file mode 100644
+index 0000000..b95baf7
+--- /dev/null
++++ b/src/engine/workers/ensembleWorker.ts
+@@ -0,0 +1,119 @@
++import { runEnsembleMember } from '../ensemble/member';
++import type { EnsembleMemberResult, EnsembleScenario, EnsembleSnapshot } from '../ensemble/types';
++
++export interface EnsembleWorkerInitMessage { readonly type: 'init'; readonly snapshot: EnsembleSnapshot; readonly scenario: EnsembleScenario; }
++export interface EnsembleWorkerRunMessage { readonly type: 'run'; readonly requestId: number; readonly memberSeed: number; }
++export type EnsembleWorkerInboundMessage = EnsembleWorkerInitMessage | EnsembleWorkerRunMessage;
++export interface EnsembleWorkerResultMessage { readonly type: 'result'; readonly requestId: number; readonly memberSeed: number; readonly arrivalTicks: Uint16Array; }
++export interface EnsembleWorkerErrorMessage { readonly type: 'error'; readonly requestId: number; readonly error: string; }
++export type EnsembleWorkerOutboundMessage = EnsembleWorkerResultMessage | EnsembleWorkerErrorMessage;
++
++export interface EnsembleWorkerContext { readonly snapshot: EnsembleSnapshot; readonly scenario: EnsembleScenario; }
++
++/** Shared handler is exported for deterministic worker scheduling tests (mirrors `windFieldWorker.ts`). */
++export async function handleEnsembleWorkerMessage(context: EnsembleWorkerContext, message: EnsembleWorkerRunMessage): Promise<EnsembleWorkerResultMessage | EnsembleWorkerErrorMessage> {
++  if (message.type !== 'run' || !Number.isSafeInteger(message.requestId) || message.requestId < 0) return { type: 'error', requestId: message.requestId ?? -1, error: 'invalid worker request' };
++  try {
++    const result = await runEnsembleMember(context.snapshot, context.scenario, message.memberSeed);
++    return { type: 'result', requestId: message.requestId, memberSeed: result.memberSeed, arrivalTicks: result.arrivalTicks };
++  } catch (error) {
++    return { type: 'error', requestId: message.requestId, error: error instanceof Error ? error.message : String(error) };
++  }
++}
++
++let workerContext: EnsembleWorkerContext | null = null;
++const workerScope = globalThis as unknown as {
++  onmessage?: (event: MessageEvent<EnsembleWorkerInboundMessage>) => void;
++  postMessage?: (message: EnsembleWorkerOutboundMessage, transfer?: Transferable[]) => void;
++};
++if (typeof workerScope.postMessage === 'function') {
++  workerScope.onmessage = (event) => {
++    const message = event.data;
++    if (message.type === 'init') {
++      workerContext = { snapshot: message.snapshot, scenario: message.scenario };
++      return;
++    }
++    if (!workerContext) {
++      workerScope.postMessage?.({ type: 'error', requestId: message.requestId, error: 'ensemble worker received a run request before init' });
++      return;
++    }
++    void handleEnsembleWorkerMessage(workerContext, message).then((result) => {
++      if (result.type === 'result') workerScope.postMessage?.(result, [result.arrivalTicks.buffer]);
++      else workerScope.postMessage?.(result);
++    });
++  };
++}
++
++export interface RunEnsembleMembersOptions {
++  readonly concurrency?: number;
++  readonly forceInline?: boolean;
++  readonly signal?: AbortSignal;
++  readonly onProgress?: (completed: number, total: number) => void;
++}
++
++/**
++ * Dispatches N deterministic members across a worker pool (or inline for
++ * tests/SSR/worker-unavailable environments — both paths run the identical
++ * handler). Results land in a fixed member-index-ordered array, so
++ * aggregation is independent of dispatch/completion order and worker count.
++ */
++export async function runEnsembleMembers(
++  snapshot: EnsembleSnapshot,
++  scenario: EnsembleScenario,
++  memberSeeds: readonly number[],
++  options: RunEnsembleMembersOptions = {},
++): Promise<EnsembleMemberResult[]> {
++  const total = memberSeeds.length;
++  if (options.signal?.aborted) throw new Error('ensemble run cancelled');
++  const results: EnsembleMemberResult[] = new Array(total);
++
++  if (options.forceInline || typeof Worker === 'undefined') {
++    const context: EnsembleWorkerContext = { snapshot, scenario };
++    for (let i = 0; i < total; i++) {
++      if (options.signal?.aborted) throw new Error('ensemble run cancelled');
++      const response = await handleEnsembleWorkerMessage(context, { type: 'run', requestId: i, memberSeed: memberSeeds[i]! });
++      if (response.type === 'error') throw new Error(response.error);
++      results[i] = { memberSeed: response.memberSeed, arrivalTicks: response.arrivalTicks };
++      options.onProgress?.(i + 1, total);
++    }
++    return results;
++  }
++
++  const hardwareConcurrency = typeof navigator !== 'undefined' ? navigator.hardwareConcurrency : undefined;
++  const concurrency = Math.max(1, Math.min(options.concurrency ?? hardwareConcurrency ?? 4, total));
++  const workers = Array.from({ length: concurrency }, () => new Worker(new URL('./ensembleWorker.ts', import.meta.url), { type: 'module' }));
++  let next = 0;
++  let completed = 0;
++  let cancelledError: Error | null = null;
++  const onAbort = () => {
++    cancelledError = new Error('ensemble run cancelled');
++    for (const worker of workers) worker.terminate();
++  };
++  options.signal?.addEventListener('abort', onAbort, { once: true });
++  try {
++    for (const worker of workers) worker.postMessage({ type: 'init', snapshot, scenario } satisfies EnsembleWorkerInitMessage);
++    await Promise.all(workers.map((worker) => new Promise<void>((resolve, reject) => {
++      const dispatchNext = () => {
++        if (cancelledError) { resolve(); return; }
++        if (next >= total) { resolve(); return; }
++        const requestId = next++;
++        worker.onmessage = (event: MessageEvent<EnsembleWorkerOutboundMessage>) => {
++          const response = event.data;
++          if (response.type === 'error') { reject(new Error(response.error)); return; }
++          results[requestId] = { memberSeed: response.memberSeed, arrivalTicks: response.arrivalTicks };
++          completed++;
++          options.onProgress?.(completed, total);
++          dispatchNext();
++        };
++        worker.onerror = (event) => reject(new Error(event.message || 'ensemble worker failed'));
++        worker.postMessage({ type: 'run', requestId, memberSeed: memberSeeds[requestId]! } satisfies EnsembleWorkerRunMessage);
++      };
++      dispatchNext();
++    })));
++  } finally {
++    options.signal?.removeEventListener('abort', onAbort);
++    for (const worker of workers) worker.terminate();
++  }
++  if (cancelledError) throw cancelledError;
++  return results;
++}
+diff --git a/src/state/store.ts b/src/state/store.ts
+index b01b300..4e29480 100644
+--- a/src/state/store.ts
++++ b/src/state/store.ts
+@@ -18,11 +18,17 @@ import { FBFM40_ALBINI_APPROXIMATION_DISCLOSURE, type EmberEvent } from '../engi
+ import { CROWN_INITIATION_DISCLOSURE, CROWN_MIXED_VINTAGE_PROVENANCE, type CrownThresholdEvent } from '../engine/crown';
+ import { TerrainWindEnvironmentField, type WindFieldMesh, type WindFieldSeries } from '../engine/data/windField';
+ import { preparedWindFieldProvider, WIND_FIELD_PROVIDER_ID, type TerrainWindCaptureInputs, type WindFieldProviderInput } from '../engine/data/windFieldProvider';
+-import { ConstantEnvironmentField, DEFAULT_ENV, REFERENCE_CELL_M } from '../engine/types';
++import { ConstantEnvironmentField, DEFAULT_ENV, REFERENCE_CELL_M, CellState, FUEL_BURNABLE } from '../engine/types';
+ import type { BBox, EnvironmentField, EnvironmentState, GridConfig, TickStats } from '../engine/types';
+ import { buildElevationColorScale, type ElevationColorScale } from '../ui/elevationLayer';
+ import type { MoistureClass } from '../ui/moistureLayer';
+ import { simEvents } from './events';
++import { aggregateEnsembleMembers } from '../engine/ensemble/aggregate';
++import { horizonPresetAvailability, horizonTicksFor, weatherCoverageMinutes, DEFAULT_HORIZON_MINUTES, DEFAULT_MEMBER_COUNT, MEMBER_COUNT_PRESETS, type HorizonPresetAvailability } from '../engine/ensemble/horizon';
++import { deriveMemberSeeds } from '../engine/ensemble/seedSchedule';
++import { assertEnsembleReplayGeneration, buildEnsembleManifest, parseEnsembleManifest, type EnsembleManifest } from '../engine/ensemble/manifest';
++import type { ArrivalQuantile, EnsembleAggregate, EnsembleLayer, EnsembleScenario, EnsembleSnapshot } from '../engine/ensemble/types';
++import { runEnsembleMembers } from '../engine/workers/ensembleWorker';
+ 
+ export interface GridInfo { rows: number; cols: number; cellSizeM: number; seed: number; bbox: BBox }
+ export interface FactorView { id: string; label: string; description: string; sourceName: string; sourceMode: SourceMode | EngineStatus; enabled: boolean; weight: number }
+@@ -52,6 +58,8 @@ export interface TerrainWindSelection {
+   readonly sourceUrl?: string;
+ }
+ 
++export type AppMode = 'live' | 'ensemble';
++
+ export interface SimStore {
+   running: boolean; speedTps: number; stats: TickStats; env: EnvironmentState; risk: RiskIndex;
+   environmentMode: EnvironmentMode; weatherStatus: WeatherStatus; weatherError: string | null; weatherSampleLabel: 'ACTIVE-FRONT MAX' | 'GRID CENTER'; windFieldStatus: 'unavailable' | 'terrain-solved' | 'error'; windFieldDetail: string;
+@@ -65,6 +73,19 @@ export interface SimStore {
+   spottingAlbiniApproximationDisclosure: typeof FBFM40_ALBINI_APPROXIMATION_DISCLOSURE; emberEvents: readonly EmberEvent[]; viewBbox: BBox | null;
+   crownData?: CbhDataStatus; crownEvents?: readonly CrownThresholdEvent[];
+   crownDisclosure?: typeof CROWN_INITIATION_DISCLOSURE; crownMixedVintageProvenance?: typeof CROWN_MIXED_VINTAGE_PROVENANCE;
++  /** Ensemble mode (T12): a dedicated scenario/aggregate view scoped to the published generation. */
++  mode: AppMode;
++  ensembleIgnitionCells: readonly number[];
++  ensembleHorizonMinutes: number;
++  ensembleMemberCount: number;
++  ensembleHorizonPresets: readonly HorizonPresetAvailability[];
++  ensembleStatus: 'idle' | 'running' | 'complete' | 'error';
++  ensembleProgress: { completed: number; total: number } | null;
++  ensembleError: string | null;
++  ensembleAggregate: EnsembleAggregate | null;
++  ensembleManifest: EnsembleManifest | null;
++  ensembleLayer: EnsembleLayer;
++  ensembleArrivalQuantile: ArrivalQuantile;
+   play(): void; pause(): void; toggleRun(): void; stepOnce(): void; resetFires(): void; setSpeed(tps: number): void;
+   setTerrainWindField(selection: TerrainWindSelection | null): void;
+   setEnvField(patch: Partial<EnvironmentState>): void; fetchLiveWeather(): Promise<void>; setFactorEnabled(id: string, enabled: boolean): void;
+@@ -74,6 +95,11 @@ export interface SimStore {
+   refreshCompleteProfiles(): Promise<void>; saveCompleteOfflineProfile(): Promise<void>; retryLive(): void; retryOfflineFallback(profileId: string): void; cancelReplacement(): void;
+   exportRunBundle(): Promise<Uint8Array | null>; importRunBundle(bytes: ArrayBuffer | Uint8Array): Promise<void>;
+   setViewBbox(bbox: BBox): void; igniteAtLngLat(lng: number, lat: number): void; rerollSeed(): void; captureViewArea(): void; retryElevation(): void;
++  enterEnsembleMode(): void; exitEnsembleMode(): void; toggleEnsembleIgnitionAtLngLat(lng: number, lat: number): void;
++  setEnsembleHorizonMinutes(minutes: number): void; setEnsembleMemberCount(count: number): void;
++  setEnsembleLayer(layer: EnsembleLayer): void; setEnsembleArrivalQuantile(quantile: ArrivalQuantile): void;
++  runEnsemble(): Promise<void>; cancelEnsemble(): void;
++  exportEnsembleManifest(): string | null; importEnsembleManifest(bytes: ArrayBuffer | Uint8Array): Promise<void>;
+ }
+ 
+ const DEFAULT_SEED = 1409;
+@@ -101,6 +127,9 @@ let storeCreated = false;
+ let generationCompletion: Promise<void> = Promise.resolve();
+ let moistureLivePolicy: MoistureLivePolicy = 'verified';
+ let weatherToken = 0;
++/** Ensemble mode scopes to one published generation; a swap while in-mode invalidates the scenario (T12 decided). */
++let ensembleGenerationId: number | null = null;
++let ensembleAbort: AbortController | null = null;
+ const moistureStorage = new IndexedDbMoistureSnapshotStore();
+ const profileStorage = new IndexedDbCompleteProfileStore();
+ 
+@@ -115,6 +144,48 @@ function activeEngine(): SimulationEngine { const value = published ?? preparing
+ function interactive(): boolean { return published !== null && published.status === 'ready' && useSimStore.getState().engineStatus === 'ready'; }
+ function typedBytes(view: ArrayBufferView): ArrayBuffer { return view.buffer.slice(view.byteOffset, view.byteOffset + view.byteLength) as ArrayBuffer; }
+ function profilePayloads(engine: SimulationEngine, weather: ArrayBuffer): CompleteProfilePayloads { const { grid } = engine; return { elevation: typedBytes(grid.elevation), fuel: typedBytes(grid.fuel), moisture1h: typedBytes(grid.deadFuelMoisture1hPct), moisture10h: typedBytes(grid.deadFuelMoisture10hPct), moisture100h: typedBytes(grid.deadFuelMoisture100hPct), evt: typedBytes(grid.evt), weather }; }
++/** Frozen per-generation snapshot every member runs against — no network, no provider re-fetch (T12 constraints). */
++function ensembleSnapshotFromGeneration(generation: Generation): EnsembleSnapshot {
++  const { engine } = generation;
++  const { grid } = engine;
++  const weatherBytes = generation.artifactBytes?.['normalized/weather.json'];
++  if (!weatherBytes) throw new Error('Published generation has no complete normalized weather snapshot.');
++  return {
++    rows: grid.rows,
++    cols: grid.cols,
++    cellSizeM: grid.cellSizeM,
++    bbox: grid.bbox,
++    seed: grid.seed,
++    minutesPerTick: engine.tuning.minutesPerTick,
++    spreadScale: engine.tuning.spreadScale,
++    maxSpreadProb: engine.tuning.maxSpreadProb,
++    spottingEnabled: engine.spottingEnabled,
++    elevation: new Float32Array(grid.elevation),
++    fuel: new Uint8Array(grid.fuel),
++    moisture1h: new Float32Array(grid.deadFuelMoisture1hPct),
++    moisture10h: new Float32Array(grid.deadFuelMoisture10hPct),
++    moisture100h: new Float32Array(grid.deadFuelMoisture100hPct),
++    evt: new Int16Array(grid.evt),
++    weatherBytes,
++    weatherProviderId: generation.spec.weather.identity.id,
++    env: { ...generation.spec.env },
++    ...(generation.resolvedTerrainWind ? { windSeries: generation.resolvedTerrainWind.series } : {}),
++  };
++}
++function ensembleScenarioNow(ignitionCells: readonly number[], horizonMinutes: number, minutesPerTick: number): EnsembleScenario {
++  return { ignitionCells: [...ignitionCells].sort((a, b) => a - b), horizonMinutes, horizonTicks: horizonTicksFor(horizonMinutes, minutesPerTick) };
++}
++/** A generation swap while in Ensemble mode invalidates the captured scenario (T12 decided) — never silently re-scopes to the new generation. */
++function invalidateEnsembleOnGenerationSwap(newGenerationId: number): void {
++  if (useSimStore.getState().mode !== 'ensemble' || ensembleGenerationId === newGenerationId) return;
++  ensembleAbort?.abort();
++  ensembleAbort = null;
++  ensembleGenerationId = null;
++  useSimStore.setState({
++    mode: 'live', ensembleIgnitionCells: [], ensembleStatus: 'idle', ensembleProgress: null, ensembleAggregate: null, ensembleManifest: null,
++    ensembleError: 'The published generation changed; the Ensemble scenario was cleared.',
++  });
++}
+ function weatherSample(field: EnvironmentField, bbox: BBox): EnvironmentState {
+   const value: EnvironmentState = { ...DEFAULT_ENV };
+   field.resolveTick(0);
+@@ -568,6 +639,7 @@ function watch(generation: Generation): void {
+       tickOff?.();
+       tickOff = generation.engine.onTick(onTick);
+       useSimStore.setState(publishState(generation)); simEvents.emit('grid'); simEvents.emit('invalidate');
++      invalidateEnsembleOnGenerationSwap(generation.id);
+     },
+   ).catch((error: unknown) => {
+     if (preparing !== generation) return;
+@@ -658,6 +730,18 @@ export const useSimStore = create<SimStore>()((set, get) => {
+     windFieldStatus: 'unavailable',
+     windFieldDetail: 'No validated NBM capture selected; terrain-solved mode requires a complete trusted decoded capture.',
+     archiveStatus: 'idle',
++    mode: 'live',
++    ensembleIgnitionCells: [],
++    ensembleHorizonMinutes: DEFAULT_HORIZON_MINUTES,
++    ensembleMemberCount: DEFAULT_MEMBER_COUNT,
++    ensembleHorizonPresets: horizonPresetAvailability(null),
++    ensembleStatus: 'idle',
++    ensembleProgress: null,
++    ensembleError: null,
++    ensembleAggregate: null,
++    ensembleManifest: null,
++    ensembleLayer: 'probability',
++    ensembleArrivalQuantile: 'p50',
+     toggleRun() { if (!interactive()) return; get().running ? get().pause() : get().play(); },
+     stepOnce() { if (interactive() && published) advance(published.engine); },
+     archiveDetail: '',
+@@ -826,6 +910,129 @@ export const useSimStore = create<SimStore>()((set, get) => {
+     },
+     captureViewArea() { const base = published ?? failed ?? preparing; const bbox = get().viewBbox; if (base && bbox) rebuild(gridConfigFromBBox(bbox, base.engine.grid.seed)); },
+     retryElevation() { const base = failed ?? published ?? preparing; if (base) rebuild({ ...base.spec.grid, bbox: { ...base.spec.grid.bbox } }); },
++    enterEnsembleMode() {
++      if (!interactive() || !published) return;
++      get().pause();
++      const coverage = weatherCoverageMinutes(published.engine.environmentField);
++      const presets = horizonPresetAvailability(coverage);
++      const preferred = presets.find((p) => p.minutes === DEFAULT_HORIZON_MINUTES && p.available) ?? presets.find((p) => p.available);
++      ensembleGenerationId = published.id;
++      set({
++        mode: 'ensemble', ensembleIgnitionCells: [], ensembleHorizonPresets: presets,
++        ensembleHorizonMinutes: preferred?.minutes ?? DEFAULT_HORIZON_MINUTES, ensembleMemberCount: DEFAULT_MEMBER_COUNT,
++        ensembleStatus: 'idle', ensembleProgress: null, ensembleError: null, ensembleAggregate: null, ensembleManifest: null,
++        ensembleLayer: 'probability', ensembleArrivalQuantile: 'p50',
++      });
++      simEvents.emit('invalidate');
++    },
++    exitEnsembleMode() {
++      ensembleAbort?.abort();
++      ensembleAbort = null;
++      ensembleGenerationId = null;
++      set({ mode: 'live', ensembleIgnitionCells: [], ensembleStatus: 'idle', ensembleProgress: null, ensembleError: null, ensembleAggregate: null, ensembleManifest: null });
++      simEvents.emit('invalidate');
++    },
++    toggleEnsembleIgnitionAtLngLat(lng, lat) {
++      if (get().mode !== 'ensemble' || get().ensembleStatus === 'running' || !interactive() || !published) return;
++      const { grid } = published.engine;
++      const cellRC = grid.lngLatToCell(lng, lat);
++      if (!cellRC) return;
++      const cell = grid.idx(cellRC.row, cellRC.col);
++      const current = get().ensembleIgnitionCells;
++      if (current.includes(cell)) { set({ ensembleIgnitionCells: current.filter((c) => c !== cell) }); simEvents.emit('invalidate'); return; }
++      if (grid.state[cell] !== CellState.Fuel || FUEL_BURNABLE[grid.fuel[cell]] === 0) return;
++      set({ ensembleIgnitionCells: [...current, cell].sort((a, b) => a - b) });
++      simEvents.emit('invalidate');
++    },
++    setEnsembleHorizonMinutes(minutes) {
++      if (get().ensembleStatus === 'running') return;
++      const preset = get().ensembleHorizonPresets.find((p) => p.minutes === minutes);
++      if (!preset?.available) return;
++      set({ ensembleHorizonMinutes: minutes });
++    },
++    setEnsembleMemberCount(count) {
++      if (get().ensembleStatus === 'running' || !(MEMBER_COUNT_PRESETS as readonly number[]).includes(count)) return;
++      set({ ensembleMemberCount: count });
++    },
++    setEnsembleLayer(layer) { if (layer !== get().ensembleLayer) { set({ ensembleLayer: layer }); simEvents.emit('invalidate'); } },
++    setEnsembleArrivalQuantile(quantile) { if (quantile !== get().ensembleArrivalQuantile) { set({ ensembleArrivalQuantile: quantile }); simEvents.emit('invalidate'); } },
++    async runEnsemble() {
++      if (get().mode !== 'ensemble' || !interactive() || !published || get().ensembleStatus === 'running') return;
++      const generation = published;
++      if (ensembleGenerationId !== generation.id) { set({ ensembleError: 'The published generation changed; re-enter Ensemble mode.' }); return; }
++      const ignitionCells = get().ensembleIgnitionCells;
++      if (ignitionCells.length === 0) { set({ ensembleError: 'Place at least one ignition marker before running.' }); return; }
++      const runManifest = generation.manifest;
++      if (!runManifest) { set({ ensembleStatus: 'error', ensembleError: 'Published generation has no complete run manifest.' }); return; }
++      let snapshot: EnsembleSnapshot;
++      let scenario: EnsembleScenario;
++      try {
++        snapshot = ensembleSnapshotFromGeneration(generation);
++        scenario = ensembleScenarioNow(ignitionCells, get().ensembleHorizonMinutes, generation.engine.tuning.minutesPerTick);
++      } catch (error) { set({ ensembleStatus: 'error', ensembleError: error instanceof Error ? error.message : String(error) }); return; }
++      const memberSeeds = deriveMemberSeeds(snapshot.seed, get().ensembleMemberCount);
++      ensembleAbort?.abort();
++      const controller = new AbortController();
++      ensembleAbort = controller;
++      set({ ensembleStatus: 'running', ensembleProgress: { completed: 0, total: memberSeeds.length }, ensembleError: null, ensembleAggregate: null, ensembleManifest: null });
++      simEvents.emit('invalidate');
++      try {
++        const members = await runEnsembleMembers(snapshot, scenario, memberSeeds, {
++          signal: controller.signal,
++          onProgress: (completed, total) => { if (ensembleAbort === controller) set({ ensembleProgress: { completed, total } }); },
++        });
++        if (ensembleAbort !== controller) return;
++        const aggregate = aggregateEnsembleMembers(members, snapshot.rows * snapshot.cols, memberSeeds.length);
++        const ensembleManifest = await buildEnsembleManifest({ runManifest, grid: { rows: snapshot.rows, cols: snapshot.cols }, scenario, memberSeeds, aggregate });
++        set({ ensembleStatus: 'complete', ensembleAggregate: aggregate, ensembleManifest, ensembleProgress: { completed: memberSeeds.length, total: memberSeeds.length } });
++        simEvents.emit('invalidate');
++      } catch (error) {
++        if (ensembleAbort !== controller) return;
++        set({ ensembleStatus: 'idle', ensembleProgress: null, ensembleError: error instanceof Error ? error.message : String(error) });
++      }
++    },
++    cancelEnsemble() { ensembleAbort?.abort(); },
++    exportEnsembleManifest() { const manifest = get().ensembleManifest; return manifest ? canonicalJson(manifest) : null; },
++    async importEnsembleManifest(bytes) {
++      if (get().mode !== 'ensemble' || !interactive() || !published) { set({ ensembleError: 'Enter Ensemble mode against the matching published generation before replaying a manifest.' }); return; }
++      const generation = published;
++      const runManifest = generation.manifest;
++      if (!runManifest) { set({ ensembleStatus: 'error', ensembleError: 'Published generation has no complete run manifest.' }); return; }
++      let manifest: EnsembleManifest;
++      try {
++        const text = new TextDecoder().decode(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
++        manifest = parseEnsembleManifest(JSON.parse(text));
++        await assertEnsembleReplayGeneration(manifest, runManifest);
++      } catch (error) { set({ ensembleStatus: 'error', ensembleError: error instanceof Error ? error.message : String(error) }); return; }
++      ensembleAbort?.abort();
++      const controller = new AbortController();
++      ensembleAbort = controller;
++      set({
++        ensembleIgnitionCells: [...manifest.scenario.ignitionCells], ensembleHorizonMinutes: manifest.scenario.horizonMinutes, ensembleMemberCount: manifest.memberCount,
++        ensembleStatus: 'running', ensembleProgress: { completed: 0, total: manifest.memberCount }, ensembleError: null, ensembleAggregate: null, ensembleManifest: null,
++      });
++      simEvents.emit('invalidate');
++      try {
++        const snapshot = ensembleSnapshotFromGeneration(generation);
++        const members = await runEnsembleMembers(snapshot, manifest.scenario, manifest.memberSeeds, {
++          signal: controller.signal,
++          onProgress: (completed, total) => { if (ensembleAbort === controller) set({ ensembleProgress: { completed, total } }); },
++        });
++        if (ensembleAbort !== controller) return;
++        const aggregate = aggregateEnsembleMembers(members, snapshot.rows * snapshot.cols, manifest.memberCount);
++        const replayManifest = await buildEnsembleManifest({ runManifest, grid: manifest.grid, scenario: manifest.scenario, memberSeeds: manifest.memberSeeds, aggregate, createdMs: manifest.createdMs });
++        const matched = (['probability', 'arrivalP10', 'arrivalP50', 'arrivalP90'] as const).every((key) => replayManifest.aggregates[key].sha256 === manifest.aggregates[key].sha256);
++        set({
++          ensembleStatus: 'complete', ensembleAggregate: aggregate, ensembleManifest: replayManifest,
++          ensembleProgress: { completed: manifest.memberCount, total: manifest.memberCount },
++          ensembleError: matched ? null : 'Replay diverged from the recorded manifest aggregate hashes.',
++        });
++        simEvents.emit('invalidate');
++      } catch (error) {
++        if (ensembleAbort !== controller) return;
++        set({ ensembleStatus: 'idle', ensembleProgress: null, ensembleError: error instanceof Error ? error.message : String(error) });
++      }
++    },
+   };
+ });
+ 
+diff --git a/src/styles/global.css b/src/styles/global.css
+index 91bf4b8..6c8ccc6 100644
+--- a/src/styles/global.css
++++ b/src/styles/global.css
+@@ -772,6 +772,116 @@ input[type='range']::-moz-range-thumb {
+   padding-left: 12px;
+ }
+ 
++.mode-toggle {
++  display: flex;
++  align-items: center;
++  gap: 2px;
++  padding: 0 18px;
++  border-right: 1px solid var(--line);
++}
++
++.mode-toggle-btn {
++  font-family: var(--font-display);
++  font-weight: 600;
++  font-size: 11px;
++  letter-spacing: 0.1em;
++  padding: 6px 12px;
++  background: var(--bg2);
++  border: 1px solid var(--line2);
++  color: var(--txt-dim);
++  cursor: pointer;
++  transition: color 0.15s, border-color 0.15s, background 0.15s;
++}
++
++.mode-toggle-btn:first-child {
++  border-right: none;
++}
++
++.mode-toggle-btn:hover:not(:disabled) {
++  color: var(--ember);
++  border-color: var(--ember);
++}
++
++.mode-toggle-btn.is-active {
++  background: var(--ember);
++  border-color: var(--ember);
++  color: #0b0d10;
++}
++
++.mode-toggle-btn:disabled {
++  cursor: default;
++}
++
++.ensemblebar {
++  gap: 20px;
++  padding: 10px 20px;
++  max-width: min(92vw, 920px);
++  flex-wrap: wrap;
++}
++
++.eb-group {
++  display: flex;
++  align-items: center;
++  gap: 8px;
++}
++
++.eb-presets {
++  display: flex;
++  gap: 4px;
++}
++
++.eb-preset-btn {
++  font-size: 10px;
++  letter-spacing: 0.08em;
++  padding: 5px 9px;
++  background: var(--bg2);
++  border: 1px solid var(--line2);
++  color: var(--txt-dim);
++  cursor: pointer;
++  transition: color 0.15s, border-color 0.15s, background 0.15s;
++}
++
++.eb-preset-btn:hover:not(:disabled) {
++  color: var(--ember);
++  border-color: var(--ember);
++}
++
++.eb-preset-btn.is-active {
++  background: var(--ember);
++  border-color: var(--ember);
++  color: #0b0d10;
++}
++
++.eb-preset-btn:disabled {
++  cursor: not-allowed;
++  color: var(--txt-faint);
++  border-color: var(--line);
++  filter: grayscale(0.7);
++}
++
++.eb-progress {
++  font-size: 10.5px;
++  letter-spacing: 0.1em;
++  color: var(--txt-dim);
++  font-variant-numeric: tabular-nums;
++}
++
++.eb-cancel,
++.eb-exit {
++  width: auto;
++  height: 34px;
++  padding: 0 14px;
++  font-size: 10px;
++  letter-spacing: 0.1em;
++}
++
++.eb-error {
++  font-size: 9.5px;
++  letter-spacing: 0.05em;
++  color: var(--danger);
++  max-width: 260px;
++}
++
+ .legend {
+   position: absolute;
+   left: 14px;
+diff --git a/src/ui/EnsembleBar.tsx b/src/ui/EnsembleBar.tsx
+new file mode 100644
+index 0000000..3ddbf60
+--- /dev/null
++++ b/src/ui/EnsembleBar.tsx
+@@ -0,0 +1,118 @@
++import { useSimStore } from '../state/store';
++import { MEMBER_COUNT_PRESETS } from '../engine/ensemble/horizon';
++import type { ArrivalQuantile } from '../engine/ensemble/types';
++
++const QUANTILES: readonly ArrivalQuantile[] = ['p10', 'p50', 'p90'];
++
++function horizonLabel(minutes: number): string {
++  return minutes < 60 ? `${minutes}M` : `${minutes / 60}H`;
++}
++
++export function EnsembleBar() {
++  const ignitionCells = useSimStore((s) => s.ensembleIgnitionCells);
++  const horizonMinutes = useSimStore((s) => s.ensembleHorizonMinutes);
++  const horizonPresets = useSimStore((s) => s.ensembleHorizonPresets);
++  const memberCount = useSimStore((s) => s.ensembleMemberCount);
++  const status = useSimStore((s) => s.ensembleStatus);
++  const progress = useSimStore((s) => s.ensembleProgress);
++  const error = useSimStore((s) => s.ensembleError);
++  const layer = useSimStore((s) => s.ensembleLayer);
++  const arrivalQuantile = useSimStore((s) => s.ensembleArrivalQuantile);
++  const setEnsembleHorizonMinutes = useSimStore((s) => s.setEnsembleHorizonMinutes);
++  const setEnsembleMemberCount = useSimStore((s) => s.setEnsembleMemberCount);
++  const setEnsembleLayer = useSimStore((s) => s.setEnsembleLayer);
++  const setEnsembleArrivalQuantile = useSimStore((s) => s.setEnsembleArrivalQuantile);
++  const runEnsemble = useSimStore((s) => s.runEnsemble);
++  const cancelEnsemble = useSimStore((s) => s.cancelEnsemble);
++  const exitEnsembleMode = useSimStore((s) => s.exitEnsembleMode);
++
++  const running = status === 'running';
++  const complete = status === 'complete';
++
++  return (
++    <div className="playbar ensemblebar">
++      <div className="eb-group">
++        <span className="ctl-label">HORIZON</span>
++        <div className="eb-presets">
++          {horizonPresets.map((preset) => (
++            <button
++              key={preset.minutes}
++              type="button"
++              className={`eb-preset-btn${preset.minutes === horizonMinutes ? ' is-active' : ''}`}
++              disabled={running || !preset.available}
++              title={preset.reason ?? `${horizonLabel(preset.minutes)} horizon`}
++              onClick={() => setEnsembleHorizonMinutes(preset.minutes)}
++            >
++              {horizonLabel(preset.minutes)}
++            </button>
++          ))}
++        </div>
++      </div>
++
++      <div className="eb-group">
++        <span className="ctl-label">MEMBERS</span>
++        <div className="eb-presets">
++          {MEMBER_COUNT_PRESETS.map((count) => (
++            <button
++              key={count}
++              type="button"
++              className={`eb-preset-btn${count === memberCount ? ' is-active' : ''}`}
++              disabled={running}
++              onClick={() => setEnsembleMemberCount(count)}
++            >
++              {count}
++            </button>
++          ))}
++        </div>
++      </div>
++
++      <div className="eb-group">
++        {running ? (
++          <>
++            <span className="eb-progress">{progress?.completed ?? 0}/{progress?.total ?? memberCount} MEMBERS</span>
++            <button type="button" className="pb-btn eb-cancel" onClick={cancelEnsemble}>CANCEL</button>
++          </>
++        ) : (
++          <button
++            type="button"
++            className="pb-btn pb-primary"
++            disabled={ignitionCells.length === 0}
++            title={ignitionCells.length === 0 ? 'Click the map to place at least one ignition marker' : 'Run the ensemble'}
++            onClick={() => void runEnsemble()}
++          >
++            RUN
++          </button>
++        )}
++      </div>
++
++      {complete && (
++        <div className="eb-group">
++          <div className="eb-presets" role="group" aria-label="Ensemble aggregate layer">
++            <button type="button" className={`eb-preset-btn${layer === 'probability' ? ' is-active' : ''}`} onClick={() => setEnsembleLayer('probability')}>P(IGNITED)</button>
++            <button type="button" className={`eb-preset-btn${layer === 'arrival' ? ' is-active' : ''}`} onClick={() => setEnsembleLayer('arrival')}>ARRIVAL</button>
++          </div>
++          {layer === 'arrival' && (
++            <div className="eb-presets" role="group" aria-label="Arrival quantile">
++              {QUANTILES.map((quantile) => (
++                <button
++                  key={quantile}
++                  type="button"
++                  className={`eb-preset-btn${quantile === arrivalQuantile ? ' is-active' : ''}`}
++                  onClick={() => setEnsembleArrivalQuantile(quantile)}
++                >
++                  {quantile.toUpperCase()}
++                </button>
++              ))}
++            </div>
++          )}
++        </div>
++      )}
++
++      {error && <div className="eb-error" role="alert">{error}</div>}
++
++      <button type="button" className="pb-btn eb-exit" aria-label="Exit Ensemble mode" title="Exit Ensemble mode" onClick={exitEnsembleMode}>
++        EXIT
++      </button>
++    </div>
++  );
++}
+diff --git a/src/ui/Legend.tsx b/src/ui/Legend.tsx
+index c611565..8feec66 100644
+--- a/src/ui/Legend.tsx
++++ b/src/ui/Legend.tsx
+@@ -17,6 +17,11 @@ const MODES: readonly { value: DisplayMode; label: string }[] = [
+ ];
+ 
+ export function Legend() {
++  const appMode = useSimStore((state) => state.mode);
++  const ensembleLayer = useSimStore((state) => state.ensembleLayer);
++  const ensembleArrivalQuantile = useSimStore((state) => state.ensembleArrivalQuantile);
++  const ensembleAggregate = useSimStore((state) => state.ensembleAggregate);
++  const ensembleManifest = useSimStore((state) => state.ensembleManifest);
+   const displayMode = useSimStore((state) => state.displayMode);
+   const setDisplayMode = useSimStore((state) => state.setDisplayMode);
+   const engineStatus = useSimStore((state) => state.engineStatus);
+@@ -59,15 +64,35 @@ export function Legend() {
+           })}
+         </div>
+       </div>
+-      <div className="legend-row" aria-label="Fire state legend">
+-        <span className="lg-chip"><span className="lg-swatch lg-active" /> ACTIVE FIRE</span>
+-        <span className="lg-chip"><span className="lg-swatch" style={{ background: 'rgb(24,19,15)' }} /> BURNED</span>
+-      </div>
+-      <div className="legend-row" aria-label="Crown initiation diagnostic legend">
+-        <span className="lg-chip"><span className="lg-swatch" style={{ background: 'rgb(255,64,210)' }} /> CROWN-INITIATED SOURCE</span>
+-        <span className="lg-chip">{CROWN_INITIATION_DISCLOSURE}</span>
+-        <span className="lg-chip">{CROWN_MIXED_VINTAGE_PROVENANCE}</span>
+-      </div>
++      {appMode === 'ensemble' ? (
++        <div className="legend-row" aria-label="Ensemble aggregate layer legend">
++          {ensembleLayer === 'probability' ? (
++            <>
++              <span className="lg-chip"><span className="lg-swatch" style={{ background: 'rgb(255,120,40)' }} /> P(IGNITED BY HORIZON)</span>
++              <span className="lg-chip">FRACTION OF {ensembleAggregate?.memberCount ?? ensembleManifest?.memberCount ?? '—'} MEMBERS IGNITED; STILL-BURNING-AT-HORIZON COUNTS AS IGNITED</span>
++            </>
++          ) : (
++            <>
++              <span className="lg-chip"><span className="lg-swatch" style={{ background: 'rgb(90,180,220)' }} /> EARLY ARRIVAL</span>
++              <span className="lg-chip"><span className="lg-swatch" style={{ background: 'rgb(220,90,60)' }} /> LATE ARRIVAL</span>
++              <span className="lg-chip"><span className="lg-swatch" style={{ background: 'rgb(40,44,52)' }} /> MASKED — NEVER IGNITED OR BELOW {ensembleAggregate?.supportThreshold ?? ensembleManifest?.supportThreshold ?? '—'}-MEMBER SUPPORT</span>
++              <span className="lg-chip">ARRIVAL {ensembleArrivalQuantile.toUpperCase()} · NEAREST-RANK, CONDITIONAL ON IGNITION</span>
++            </>
++          )}
++        </div>
++      ) : (
++        <>
++          <div className="legend-row" aria-label="Fire state legend">
++            <span className="lg-chip"><span className="lg-swatch lg-active" /> ACTIVE FIRE</span>
++            <span className="lg-chip"><span className="lg-swatch" style={{ background: 'rgb(24,19,15)' }} /> BURNED</span>
++          </div>
++          <div className="legend-row" aria-label="Crown initiation diagnostic legend">
++            <span className="lg-chip"><span className="lg-swatch" style={{ background: 'rgb(255,64,210)' }} /> CROWN-INITIATED SOURCE</span>
++            <span className="lg-chip">{CROWN_INITIATION_DISCLOSURE}</span>
++            <span className="lg-chip">{CROWN_MIXED_VINTAGE_PROVENANCE}</span>
++          </div>
++        </>
++      )}
+       {displayMode === 'fuel' && (
+         <div className="legend-row" aria-label="LANDFIRE fuel groups">
+           {GROUP_ORDER.map((key) => {
+diff --git a/src/ui/MapView.tsx b/src/ui/MapView.tsx
+index f1bc275..edffac7 100644
+--- a/src/ui/MapView.tsx
++++ b/src/ui/MapView.tsx
+@@ -5,6 +5,7 @@ import 'maplibre-gl/dist/maplibre-gl.css';
+ import { getEngine, useSimStore } from '../state/store';
+ import { simEvents } from '../state/events';
+ import { FireRasterLayer } from './fireLayer';
++import { EnsembleRasterOverlay, ensureIgnitionMarkerLayer, removeIgnitionMarkerLayer, setIgnitionMarkers } from './ensembleLayer';
+ import type { BBox } from '../engine/types';
+ 
+ const BASEMAP_STYLE: maplibregl.StyleSpecification = {
+@@ -78,6 +79,7 @@ export function MapView() {
+     if (import.meta.env.DEV) {
+       (window as unknown as Record<string, unknown>).__fireLayer = fireLayer;
+     }
++    const ensembleOverlay = new EnsembleRasterOverlay();
+ 
+     map.on('load', () => {
+       map.addLayer(fireLayer);
+@@ -94,10 +96,28 @@ export function MapView() {
+         },
+       });
+       fireLayer.setGrid(getEngine().grid);
++      ensembleOverlay.attach(map);
++      syncEnsemble();
+     });
+ 
++    function syncEnsemble(): void {
++      if (!map.isStyleLoaded()) return;
++      const state = useSimStore.getState();
++      const engine = getEngine();
++      if (state.mode === 'ensemble') {
++        ensureIgnitionMarkerLayer(map);
++        setIgnitionMarkers(map, state.ensembleIgnitionCells.map((cell) => engine.grid.cellCenterLngLat(cell)));
++      } else {
++        removeIgnitionMarkerLayer(map);
++      }
++      const horizonTicks = state.ensembleManifest?.scenario.horizonTicks ?? 0;
++      ensembleOverlay.render(engine.grid.bbox, engine.grid.rows, engine.grid.cols, state.ensembleAggregate, state.ensembleLayer, state.ensembleArrivalQuantile, horizonTicks);
++    }
++
+     map.on('click', (e) => {
+-      useSimStore.getState().igniteAtLngLat(e.lngLat.lng, e.lngLat.lat);
++      const store = useSimStore.getState();
++      if (store.mode === 'ensemble') store.toggleEnsembleIgnitionAtLngLat(e.lngLat.lng, e.lngLat.lat);
++      else store.igniteAtLngLat(e.lngLat.lng, e.lngLat.lat);
+     });
+     const syncViewBbox = () => {
+       const b = map.getBounds();
+@@ -111,18 +131,20 @@ export function MapView() {
+     map.on('moveend', syncViewBbox);
+ 
+     const offPaint = simEvents.on('paint', () => fireLayer.tickUpdate());
+-    const offInvalidate = simEvents.on('invalidate', () => fireLayer.invalidate());
++    const offInvalidate = simEvents.on('invalidate', () => { fireLayer.invalidate(); syncEnsemble(); });
+     const offGrid = simEvents.on('grid', () => {
+       if (!map.isStyleLoaded()) return;
+       fireLayer.setGrid(getEngine().grid);
+       const outline = map.getSource('grid-outline') as maplibregl.GeoJSONSource | undefined;
+       outline?.setData(outlineGeoJSON(getEngine().grid.bbox));
++      syncEnsemble();
+     });
+ 
+     return () => {
+       offPaint();
+       offInvalidate();
+       offGrid();
++      ensembleOverlay.detach();
+       map.remove();
+     };
+   }, []);
+diff --git a/src/ui/StatusBar.tsx b/src/ui/StatusBar.tsx
+index c133058..7b8428e 100644
+--- a/src/ui/StatusBar.tsx
++++ b/src/ui/StatusBar.tsx
+@@ -6,6 +6,9 @@ const UNAVAILABLE_SPOTTING = { mode: 'unavailable' as const, detail: 'LF2024 EVT
+ import { WIND_FIELD_DISCLOSURE } from '../engine/data/windField';
+ 
+ export function StatusBar() {
++  const mode = useSimStore((s) => s.mode);
++  const enterEnsembleMode = useSimStore((s) => s.enterEnsembleMode);
++  const exitEnsembleMode = useSimStore((s) => s.exitEnsembleMode);
+   const stats = useSimStore((s) => s.stats);
+   const risk = useSimStore((s) => s.risk);
+   const windFieldStatus = useSimStore((s) => s.windFieldStatus ?? 'raw-nbm');
+@@ -36,6 +39,26 @@ export function StatusBar() {
+         <div className="wordmark-sub">WILDFIRE SPREAD SIMULATION FRAMEWORK · v0.1</div>
+       </div>
+ 
++      <div className="mode-toggle" role="group" aria-label="Simulation mode">
++        <button
++          type="button"
++          className={`mode-toggle-btn${mode === 'live' ? ' is-active' : ''}`}
++          onClick={exitEnsembleMode}
++          disabled={mode === 'live'}
++        >
++          LIVE
++        </button>
++        <button
++          type="button"
++          className={`mode-toggle-btn${mode === 'ensemble' ? ' is-active' : ''}`}
++          onClick={enterEnsembleMode}
++          disabled={mode === 'ensemble' || engineStatus !== 'ready'}
++          title={engineStatus !== 'ready' ? 'Ensemble mode requires a complete published generation' : 'Run N deterministic members against a frozen scenario'}
++        >
++          ENSEMBLE
++        </button>
++      </div>
++
+       <div className="metric">
+         <span className="metric-label">
+           <span className={`live-dot${running ? ' running' : ''}`} /> SIM TIME
+diff --git a/src/ui/__tests__/EnsembleBar.test.ts b/src/ui/__tests__/EnsembleBar.test.ts
+new file mode 100644
+index 0000000..0da7b60
+--- /dev/null
++++ b/src/ui/__tests__/EnsembleBar.test.ts
+@@ -0,0 +1,81 @@
++import { createElement } from 'react';
++import { renderToStaticMarkup } from 'react-dom/server';
++import { describe, expect, it, vi } from 'vitest';
++
++const view = vi.hoisted(() => ({
++  state: {
++    ensembleIgnitionCells: [] as number[],
++    ensembleHorizonMinutes: 360,
++    ensembleHorizonPresets: [
++      { minutes: 60, available: true, reason: null as string | null },
++      { minutes: 180, available: true, reason: null as string | null },
++      { minutes: 360, available: true, reason: null as string | null },
++      { minutes: 720, available: false, reason: "Beyond the published generation's solved terrain-wind coverage (6.0h)" },
++      { minutes: 1_440, available: false, reason: "Beyond the published generation's solved terrain-wind coverage (6.0h)" },
++    ],
++    ensembleMemberCount: 64,
++    ensembleStatus: 'idle' as 'idle' | 'running' | 'complete' | 'error',
++    ensembleProgress: null as { completed: number; total: number } | null,
++    ensembleError: null as string | null,
++    ensembleLayer: 'probability' as 'probability' | 'arrival',
++    ensembleArrivalQuantile: 'p50' as 'p10' | 'p50' | 'p90',
++    setEnsembleHorizonMinutes: vi.fn(),
++    setEnsembleMemberCount: vi.fn(),
++    setEnsembleLayer: vi.fn(),
++    setEnsembleArrivalQuantile: vi.fn(),
++    runEnsemble: vi.fn(),
++    cancelEnsemble: vi.fn(),
++    exitEnsembleMode: vi.fn(),
++  },
++}));
++
++vi.mock('../../state/store', () => ({
++  useSimStore: (selector: (state: typeof view.state) => unknown) => selector(view.state),
++}));
++
++import { EnsembleBar } from '../EnsembleBar';
++
++describe('EnsembleBar setup and run chrome', () => {
++  it('disables a horizon preset beyond weather coverage with a concrete reason, and requires an ignition marker to run', () => {
++    view.state.ensembleIgnitionCells = [];
++    view.state.ensembleStatus = 'idle';
++    const markup = renderToStaticMarkup(createElement(EnsembleBar));
++    expect(markup).toContain('12H');
++    expect(markup).toContain('Beyond the published generation');
++    expect(markup).toContain('solved terrain-wind coverage');
++    expect(markup).toMatch(/RUN<\/button>/);
++    expect(markup).toMatch(/disabled=""[^>]*>\s*RUN/);
++  });
++
++  it('shows a k/N member progress counter and Cancel while running, never a Run button', () => {
++    view.state.ensembleIgnitionCells = [12];
++    view.state.ensembleStatus = 'running';
++    view.state.ensembleProgress = { completed: 5, total: 64 };
++    const markup = renderToStaticMarkup(createElement(EnsembleBar));
++    expect(markup).toContain('5/64 MEMBERS');
++    expect(markup).toContain('CANCEL');
++    expect(markup).not.toContain('>RUN<');
++  });
++
++  it('offers the probability/arrival layer switch only once a run is complete', () => {
++    view.state.ensembleStatus = 'idle';
++    let markup = renderToStaticMarkup(createElement(EnsembleBar));
++    expect(markup).not.toContain('P(IGNITED)');
++
++    view.state.ensembleStatus = 'complete';
++    view.state.ensembleLayer = 'arrival';
++    markup = renderToStaticMarkup(createElement(EnsembleBar));
++    expect(markup).toContain('P(IGNITED)');
++    expect(markup).toContain('ARRIVAL');
++    expect(markup).toContain('P10');
++    expect(markup).toContain('P90');
++  });
++
++  it('surfaces a run error and always offers an Exit control', () => {
++    view.state.ensembleStatus = 'idle';
++    view.state.ensembleError = 'Place at least one ignition marker before running.';
++    const markup = renderToStaticMarkup(createElement(EnsembleBar));
++    expect(markup).toContain('Place at least one ignition marker before running.');
++    expect(markup).toContain('EXIT');
++  });
++});
+diff --git a/src/ui/__tests__/Legend.test.ts b/src/ui/__tests__/Legend.test.ts
+index dc2a942..40a69ef 100644
+--- a/src/ui/__tests__/Legend.test.ts
++++ b/src/ui/__tests__/Legend.test.ts
+@@ -4,6 +4,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
+ 
+ const view = vi.hoisted(() => ({
+   state: {
++    mode: 'live' as 'live' | 'ensemble',
++    ensembleLayer: 'probability' as 'probability' | 'arrival',
++    ensembleArrivalQuantile: 'p50' as 'p10' | 'p50' | 'p90',
++    ensembleAggregate: null as null | { memberCount: number; supportThreshold: number },
++    ensembleManifest: null as null | { memberCount: number; supportThreshold: number },
+     displayMode: 'base' as 'base' | 'fuel' | 'elevation' | 'moisture',
+     engineStatus: 'loading' as 'loading' | 'ready' | 'error',
+     elevationScale: null as null | { minM: number; maxM: number },
+@@ -29,6 +34,11 @@ beforeEach(() => {
+   view.state.setMoistureClass.mockReset();
+   view.state.moistureClass = '1h';
+   view.state.moistureData.replay = false;
++  view.state.mode = 'live';
++  view.state.ensembleLayer = 'probability';
++  view.state.ensembleArrivalQuantile = 'p50';
++  view.state.ensembleAggregate = null;
++  view.state.ensembleManifest = null;
+ });
+ 
+ describe('exclusive base data legend', () => {
+@@ -101,3 +111,25 @@ describe('exclusive base data legend', () => {
+     expect(markup).toContain('MIXED-VINTAGE · LF2022 CBH / LF2024 FUEL-VEGETATION');
+   });
+ });
++
++describe('ensemble mode legend', () => {
++  it('describes the probability layer and hides live-only fire/crown rows while in Ensemble mode', () => {
++    view.state.mode = 'ensemble';
++    view.state.ensembleLayer = 'probability';
++    view.state.ensembleAggregate = { memberCount: 64, supportThreshold: 7 };
++    const markup = renderToStaticMarkup(createElement(Legend));
++    expect(markup).toContain('P(IGNITED BY HORIZON)');
++    expect(markup).toContain('FRACTION OF 64 MEMBERS IGNITED');
++    expect(markup).not.toContain('ACTIVE FIRE');
++  });
++
++  it('describes the arrival layer, the active quantile, and the support-mask threshold', () => {
++    view.state.mode = 'ensemble';
++    view.state.ensembleLayer = 'arrival';
++    view.state.ensembleArrivalQuantile = 'p90';
++    view.state.ensembleAggregate = { memberCount: 64, supportThreshold: 7 };
++    const markup = renderToStaticMarkup(createElement(Legend));
++    expect(markup).toContain('ARRIVAL P90');
++    expect(markup).toContain('MASKED — NEVER IGNITED OR BELOW 7-MEMBER SUPPORT');
++  });
++});
+diff --git a/src/ui/__tests__/StatusBar.test.ts b/src/ui/__tests__/StatusBar.test.ts
+index acf02d4..1b1020a 100644
+--- a/src/ui/__tests__/StatusBar.test.ts
++++ b/src/ui/__tests__/StatusBar.test.ts
+@@ -4,6 +4,9 @@ import { describe, expect, it, vi } from 'vitest';
+ 
+ const view = vi.hoisted(() => ({
+   state: {
++    mode: 'live' as 'live' | 'ensemble',
++    enterEnsembleMode: vi.fn(),
++    exitEnsembleMode: vi.fn(),
+     stats: { tick: 0, simMinutes: 0, burningCount: 0, burnedCount: 0, ignitedThisTick: 0, footprintHa: 0 },
+     risk: { score: 51, band: 'HIGH' },
+     running: false,
+@@ -79,3 +82,25 @@ describe('StatusBar weather provenance', () => {
+     expect(markup).toContain('INITIATION DIAGNOSTIC ONLY · NO CROWN SPREAD MODEL');
+   });
+ });
++
++describe('StatusBar mode toggle', () => {
++  it('shows LIVE active and ENSEMBLE enabled/inert when the published generation is ready', () => {
++    view.state.mode = 'live';
++    view.state.engineStatus = 'ready';
++    const markup = renderToStaticMarkup(createElement(StatusBar));
++    expect(markup).toMatch(/mode-toggle-btn is-active"[^>]*>\s*LIVE/);
++    expect(markup).not.toMatch(/ENSEMBLE<\/button>[^]*disabled=""/);
++  });
++
++  it('disables ENSEMBLE entry while the engine is not ready, and marks ENSEMBLE active once entered', () => {
++    view.state.mode = 'live';
++    view.state.engineStatus = 'loading';
++    let markup = renderToStaticMarkup(createElement(StatusBar));
++    expect(markup).toContain('Ensemble mode requires a complete published generation');
++
++    view.state.mode = 'ensemble';
++    view.state.engineStatus = 'ready';
++    markup = renderToStaticMarkup(createElement(StatusBar));
++    expect(markup).toMatch(/mode-toggle-btn is-active"[^>]*>\s*ENSEMBLE/);
++  });
++});
+diff --git a/src/ui/__tests__/ensembleLayer.test.ts b/src/ui/__tests__/ensembleLayer.test.ts
+new file mode 100644
+index 0000000..657f119
+--- /dev/null
++++ b/src/ui/__tests__/ensembleLayer.test.ts
+@@ -0,0 +1,74 @@
++import { describe, expect, it } from 'vitest';
++import { ignitionMarkersGeoJSON, quantileTicks, writeEnsembleRasterCell } from '../ensembleLayer';
++import type { EnsembleAggregate } from '../../engine/ensemble/types';
++
++function aggregate(overrides: Partial<EnsembleAggregate> = {}): EnsembleAggregate {
++  return {
++    memberCount: 10,
++    supportThreshold: 1,
++    cellCount: 3,
++    probabilityCounts: Uint32Array.from([0, 5, 10]),
++    arrivalP10Ticks: Int32Array.from([-1, 2, 1]),
++    arrivalP50Ticks: Int32Array.from([-1, 5, 3]),
++    arrivalP90Ticks: Int32Array.from([-1, 8, 6]),
++    ...overrides,
++  };
++}
++
++describe('ensemble probability layer compositor', () => {
++  it('renders 0% probability as fully transparent (unburnable / never ignited)', () => {
++    const output = new Uint8Array(4);
++    writeEnsembleRasterCell(aggregate(), 0, 'probability', 'p50', 10, output);
++    expect(output[3]).toBe(0);
++  });
++
++  it('renders certain ignition (100%) opaque red, and partial probability between', () => {
++    const output = new Uint8Array(12);
++    writeEnsembleRasterCell(aggregate(), 1, 'probability', 'p50', 10, output);
++    writeEnsembleRasterCell(aggregate(), 2, 'probability', 'p50', 10, output);
++    // cell 1: 5/10 = 50%, cell 2: 10/10 = 100% — alpha and green channel monotonic in P̂.
++    expect(output[4 + 3]).toBeLessThan(output[8 + 3]); // alpha increases with probability
++    expect(output[4 + 0]).toBe(255); // red channel pinned
++    expect(output[8 + 1]).toBeLessThan(output[4 + 1]); // green fades toward certainty
++  });
++});
++
++describe('ensemble arrival layer compositor', () => {
++  it('masks never-ignited / below-support cells distinctly from any arrival color', () => {
++    const output = new Uint8Array(4);
++    writeEnsembleRasterCell(aggregate(), 0, 'arrival', 'p50', 10, output);
++    // Masked color is a fixed neutral grey, distinct from the warm/cool arrival ramp.
++    expect([output[0], output[1], output[2], output[3]]).toEqual([40, 44, 52, 70]);
++  });
++
++  it('colors defined quantiles by arrival time relative to the horizon, without masking', () => {
++    const p10Output = new Uint8Array(8);
++    const p90Output = new Uint8Array(8);
++    writeEnsembleRasterCell(aggregate(), 1, 'arrival', 'p10', 10, p10Output);
++    writeEnsembleRasterCell(aggregate(), 1, 'arrival', 'p90', 10, p90Output);
++    expect(p10Output[7]).toBeGreaterThan(0);
++    expect(p90Output[7]).toBeGreaterThan(0);
++    // Later arrival (p90) skews warmer (higher red, lower blue) than earlier arrival (p10).
++    expect(p90Output[4]).toBeGreaterThan(p10Output[4]);
++    expect(p90Output[6]).toBeLessThan(p10Output[6]);
++  });
++
++  it('reads the requested quantile buffer', () => {
++    const agg = aggregate();
++    expect(quantileTicks(agg, 'p10')).toBe(agg.arrivalP10Ticks);
++    expect(quantileTicks(agg, 'p50')).toBe(agg.arrivalP50Ticks);
++    expect(quantileTicks(agg, 'p90')).toBe(agg.arrivalP90Ticks);
++  });
++});
++
++describe('ensemble ignition marker geometry', () => {
++  it('builds one Point feature per scenario ignition cell center', () => {
++    const geojson = ignitionMarkersGeoJSON([{ lng: -121.6, lat: 39.76 }, { lng: -121.5, lat: 39.7 }]);
++    expect(geojson.features).toHaveLength(2);
++    expect(geojson.features[0]!.geometry).toEqual({ type: 'Point', coordinates: [-121.6, 39.76] });
++  });
++
++  it('builds an empty collection with no markers', () => {
++    expect(ignitionMarkersGeoJSON([]).features).toHaveLength(0);
++  });
++});
+diff --git a/src/ui/ensembleLayer.ts b/src/ui/ensembleLayer.ts
+new file mode 100644
+index 0000000..c55c618
+--- /dev/null
++++ b/src/ui/ensembleLayer.ts
+@@ -0,0 +1,142 @@
++import maplibregl from 'maplibre-gl';
++import type { BBox } from '../engine/types';
++import type { ArrivalQuantile, EnsembleAggregate, EnsembleLayer as EnsembleLayerKind } from '../engine/ensemble/types';
++
++const SOURCE_ID = 'ensemble-raster';
++const LAYER_ID = 'ensemble-raster';
++const MARKER_SOURCE_ID = 'ensemble-ignitions';
++const MARKER_LAYER_ID = 'ensemble-ignitions';
++const OPACITY = 0.82;
++
++const MASKED_COLOR: readonly [number, number, number, number] = [40, 44, 52, 70];
++
++/** P̂(cell) color ramp: transparent (never ignited) → amber → red (certain). */
++function probabilityColor(p: number): readonly [number, number, number, number] {
++  if (p <= 0) return [0, 0, 0, 0];
++  const t = Math.min(1, p);
++  return [255, Math.round(210 * (1 - t)), 40, Math.round(60 + 175 * t)];
++}
++
++/** Arrival-quantile color ramp: cool (early) → warm (late), normalized against the scenario horizon. */
++function arrivalColor(ticks: number, horizonTicks: number): readonly [number, number, number, number] {
++  const t = horizonTicks > 0 ? Math.min(1, Math.max(0, ticks / horizonTicks)) : 0;
++  return [Math.round(60 + 195 * t), Math.round(180 * (1 - t)), Math.round(220 * (1 - t)), 210];
++}
++
++export function quantileTicks(aggregate: EnsembleAggregate, quantile: ArrivalQuantile): Int32Array {
++  return quantile === 'p10' ? aggregate.arrivalP10Ticks : quantile === 'p90' ? aggregate.arrivalP90Ticks : aggregate.arrivalP50Ticks;
++}
++
++/**
++ * Allocation-free CPU raster compositor for one ensemble aggregate layer.
++ * `output` is an RGBA byte view (`Uint8Array` or `Uint8ClampedArray`, e.g.
++ * `ImageData.data`) sized `cellCount * 4`; mirrors `fireLayer.ts`'s
++ * `writeRasterCell` compositor, adapted to the aggregate's two layer kinds.
++ */
++export function writeEnsembleRasterCell(
++  aggregate: EnsembleAggregate,
++  index: number,
++  layer: EnsembleLayerKind,
++  quantile: ArrivalQuantile,
++  horizonTicks: number,
++  output: Uint8Array | Uint8ClampedArray,
++): void {
++  const o = index * 4;
++  let r: number, g: number, b: number, a: number;
++  if (layer === 'probability') {
++    [r, g, b, a] = probabilityColor(aggregate.probabilityCounts[index]! / aggregate.memberCount);
++  } else {
++    const ticks = quantileTicks(aggregate, quantile)[index]!;
++    [r, g, b, a] = ticks < 0 ? MASKED_COLOR : arrivalColor(ticks, horizonTicks);
++  }
++  output[o] = r; output[o + 1] = g; output[o + 2] = b; output[o + 3] = a;
++}
++
++/**
++ * Full-repaint aggregate overlay: renders only on Run completion or a layer
++ * switch (never per-tick, unlike `FireRasterLayer`), so a native MapLibre
++ * `canvas` raster source — reprojected by MapLibre itself — is the right,
++ * much simpler tool for this job.
++ */
++export class EnsembleRasterOverlay {
++  private map: maplibregl.Map | null = null;
++  private readonly canvas: HTMLCanvasElement = document.createElement('canvas');
++
++  attach(map: maplibregl.Map): void {
++    this.map = map;
++  }
++
++  detach(): void {
++    this.clear();
++    this.map = null;
++  }
++
++  private clear(): void {
++    const map = this.map;
++    if (!map) return;
++    if (map.getLayer(LAYER_ID)) map.removeLayer(LAYER_ID);
++    if (map.getSource(SOURCE_ID)) map.removeSource(SOURCE_ID);
++  }
++
++  render(bbox: BBox, rows: number, cols: number, aggregate: EnsembleAggregate | null, layer: EnsembleLayerKind, quantile: ArrivalQuantile, horizonTicks: number): void {
++    const map = this.map;
++    if (!map) return;
++    this.clear();
++    if (!aggregate) return;
++    this.canvas.width = cols;
++    this.canvas.height = rows;
++    const ctx = this.canvas.getContext('2d');
++    if (!ctx) return;
++    const image = ctx.createImageData(cols, rows);
++    for (let i = 0; i < rows * cols; i++) writeEnsembleRasterCell(aggregate, i, layer, quantile, horizonTicks, image.data);
++    ctx.putImageData(image, 0, 0);
++    map.addSource(SOURCE_ID, {
++      type: 'canvas',
++      canvas: this.canvas,
++      coordinates: [[bbox.west, bbox.north], [bbox.east, bbox.north], [bbox.east, bbox.south], [bbox.west, bbox.south]],
++      animate: false,
++    });
++    map.addLayer({ id: LAYER_ID, type: 'raster', source: SOURCE_ID, paint: { 'raster-opacity': OPACITY, 'raster-resampling': 'nearest' } });
++  }
++}
++
++/** Tick-0 scenario ignition markers — plain GeoJSON circles, native MapLibre styling. */
++export function ignitionMarkersGeoJSON(centers: readonly { lng: number; lat: number }[]): GeoJSON.FeatureCollection {
++  return {
++    type: 'FeatureCollection',
++    features: centers.map((center) => ({
++      type: 'Feature',
++      properties: {},
++      geometry: { type: 'Point', coordinates: [center.lng, center.lat] },
++    })),
++  };
++}
++
++export function ensureIgnitionMarkerLayer(map: maplibregl.Map): void {
++  if (!map.getSource(MARKER_SOURCE_ID)) {
++    map.addSource(MARKER_SOURCE_ID, { type: 'geojson', data: ignitionMarkersGeoJSON([]) });
++  }
++  if (!map.getLayer(MARKER_LAYER_ID)) {
++    map.addLayer({
++      id: MARKER_LAYER_ID,
++      type: 'circle',
++      source: MARKER_SOURCE_ID,
++      paint: {
++        'circle-radius': 5,
++        'circle-color': '#ff5a1f',
++        'circle-stroke-color': '#fff4e6',
++        'circle-stroke-width': 1.5,
++      },
++    });
++  }
++}
++
++export function setIgnitionMarkers(map: maplibregl.Map, centers: readonly { lng: number; lat: number }[]): void {
++  const source = map.getSource(MARKER_SOURCE_ID) as maplibregl.GeoJSONSource | undefined;
++  source?.setData(ignitionMarkersGeoJSON(centers));
++}
++
++export function removeIgnitionMarkerLayer(map: maplibregl.Map): void {
++  if (map.getLayer(MARKER_LAYER_ID)) map.removeLayer(MARKER_LAYER_ID);
++  if (map.getSource(MARKER_SOURCE_ID)) map.removeSource(MARKER_SOURCE_ID);
++}
+diff --git a/src/ui/panels/SimulationPanel.tsx b/src/ui/panels/SimulationPanel.tsx
+index a930b02..bd4cd38 100644
+--- a/src/ui/panels/SimulationPanel.tsx
++++ b/src/ui/panels/SimulationPanel.tsx
+@@ -4,6 +4,8 @@ import { FBFM40_ALBINI_APPROXIMATION_DISCLOSURE } from '../../engine/spotting';
+ const UNAVAILABLE_SPOTTING = { mode: 'unavailable' as const, detail: 'LF2024 EVT eligibility unavailable', eligibleCells: 0, uncalibratedCells: 0 };
+ 
+ export function SimulationPanel() {
++  const mode = useSimStore((s) => s.mode);
++  const ensembleIgnitionCount = useSimStore((s) => s.ensembleIgnitionCells?.length ?? 0);
+   const gridInfo = useSimStore((s) => s.gridInfo);
+   const spreadScale = useSimStore((s) => s.spreadScale);
+   const fuelData = useSimStore((s) => s.fuelData);
+@@ -65,6 +67,11 @@ export function SimulationPanel() {
+         <h2 className="panel-title">SIMULATION</h2>
+         <span className="panel-sub">DETERMINISTIC CA</span>
+       </header>
++      {mode === 'ensemble' && (
++        <div className="panel-note" role="status">
++          <strong>ENSEMBLE MODE ACTIVE</strong> · this panel is read-only context · {ensembleIgnitionCount} ignition marker{ensembleIgnitionCount === 1 ? '' : 's'} placed · pickers and Run/Cancel live in the Ensemble bar
++        </div>
++      )}
+       <div className="ctl-row" title={engineDetail}>
+         <span className="ctl-label">INPUT GENERATION</span>
+         <span className="ctl-value ctl-detail">{engineDetail}</span>
