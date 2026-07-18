@@ -384,6 +384,16 @@ button {
   align-items: baseline;
 }
 
+.slider-label-group {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+}
+
+.slider-label-group .badge {
+  margin-left: 0;
+}
+
 .slider-label {
   font-size: 9.5px;
   letter-spacing: 0.16em;
@@ -550,6 +560,16 @@ input[type='range']::-moz-range-thumb {
   animation: pulse 1.2s ease-in-out infinite;
 }
 
+.badge-env-spread {
+  color: var(--ok);
+  border-color: rgba(55, 201, 119, 0.5);
+}
+
+.badge-env-risk-only {
+  color: var(--txt-dim);
+  border-style: dashed;
+}
+
 .ctl-detail {
   font-size: 9.5px;
   color: var(--txt-dim);
@@ -663,6 +683,11 @@ input[type='range']::-moz-range-thumb {
 .dial-readout {
   display: grid;
   gap: 6px;
+}
+
+.dial-readout .badge {
+  margin-left: 0;
+  justify-self: start;
 }
 
 .dial-deg {
