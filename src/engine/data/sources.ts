@@ -49,9 +49,9 @@ export const PUBLIC_SOURCES: readonly PublicSource[] = [
     key: 'nasa-firms',
     name: 'NASA FIRMS Active Fire',
     url: 'https://firms.modaps.eosdis.nasa.gov/',
-    provides: 'Satellite fire detections (VIIRS/MODIS, free map key)',
-    consumer: 'ignition seeding from live detections',
-    status: 'planned',
+    provides: 'Satellite fire detections (VIIRS active-fire CSV, keyless static per-region download — no API key; file-import only, not CORS-enabled for live fetch)',
+    consumer: 'ignition seeding from operator-reviewed detections (Detections mode)',
+    status: 'wired',
   },
   {
     key: 'nws',
