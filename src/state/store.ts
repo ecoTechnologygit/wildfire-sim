@@ -29,6 +29,11 @@ import { deriveMemberSeeds } from '../engine/ensemble/seedSchedule';
 import { assertEnsembleReplayGeneration, buildEnsembleManifest, parseEnsembleManifest, type EnsembleManifest } from '../engine/ensemble/manifest';
 import type { ArrivalQuantile, EnsembleAggregate, EnsembleLayer, EnsembleScenario, EnsembleSnapshot } from '../engine/ensemble/types';
 import { runEnsembleMembers } from '../engine/workers/ensembleWorker';
+import {
+  assertDetectionReplayGeneration, assertDetectionSnapshotCsvIntegrity, buildDetectionSnapshot,
+  canonicalDetectionSnapshot, confirmDetections as resolveDetectionConfirm, filterFirmsRows, parseDetectionSnapshot, parseFirmsCsv,
+  type DetectionCandidate, type DetectionFilters, type DetectionSnapshot, type FirmsDetectionRow, type FirmsMalformedRow,
+} from '../engine/data/firmsDetections';
 
 export interface GridInfo { rows: number; cols: number; cellSizeM: number; seed: number; bbox: BBox }
 export interface FactorView { id: string; label: string; description: string; sourceName: string; sourceMode: SourceMode | EngineStatus; enabled: boolean; weight: number }
@@ -58,7 +63,7 @@ export interface TerrainWindSelection {
   readonly sourceUrl?: string;
 }
 
-export type AppMode = 'live' | 'ensemble';
+export type AppMode = 'live' | 'ensemble' | 'detections';
 
 export interface SimStore {
   running: boolean; speedTps: number; stats: TickStats; env: EnvironmentState; risk: RiskIndex;
@@ -86,6 +91,20 @@ export interface SimStore {
   ensembleManifest: EnsembleManifest | null;
   ensembleLayer: EnsembleLayer;
   ensembleArrivalQuantile: ArrivalQuantile;
+  /** Detections mode (T13): FIRMS CSV file-import, operator review, tick-0 ignition handoff — scoped to the published generation. */
+  detectionFilters: DetectionFilters;
+  detectionCandidates: readonly DetectionCandidate[];
+  detectionRejectedRows: readonly number[];
+  detectionMalformedCount: number;
+  detectionExcludedCutoffCount: number;
+  detectionExcludedLowConfidenceCount: number;
+  detectionExcludedOobCount: number;
+  detectionRowCount: number;
+  detectionCsvByteLength: number;
+  detectionStatus: 'idle' | 'parsing' | 'ready' | 'error';
+  detectionError: string | null;
+  detectionSnapshot: DetectionSnapshot | null;
+  detectionConfirmSummary: string | null;
   play(): void; pause(): void; toggleRun(): void; stepOnce(): void; resetFires(): void; setSpeed(tps: number): void;
   setTerrainWindField(selection: TerrainWindSelection | null): void;
   setEnvField(patch: Partial<EnvironmentState>): void; fetchLiveWeather(): Promise<void>; setFactorEnabled(id: string, enabled: boolean): void;
@@ -100,6 +119,10 @@ export interface SimStore {
   setEnsembleLayer(layer: EnsembleLayer): void; setEnsembleArrivalQuantile(quantile: ArrivalQuantile): void;
   runEnsemble(): Promise<void>; cancelEnsemble(): void;
   exportEnsembleManifest(): string | null; importEnsembleManifest(bytes: ArrayBuffer | Uint8Array): Promise<void>;
+  enterDetectionsMode(): void; exitDetectionsMode(): void; importDetectionsCsv(bytes: ArrayBuffer | Uint8Array): Promise<void>;
+  setDetectionCutoffMs(ms: number): void; setDetectionIncludeLowConfidence(include: boolean): void;
+  toggleDetectionCandidate(rowIndex: number): void; confirmDetections(): Promise<void>;
+  exportDetectionSnapshot(): string | null; importDetectionSnapshot(bytes: ArrayBuffer | Uint8Array): Promise<void>;
 }
 
 const DEFAULT_SEED = 1409;
@@ -130,6 +153,11 @@ let weatherToken = 0;
 /** Ensemble mode scopes to one published generation; a swap while in-mode invalidates the scenario (T12 decided). */
 let ensembleGenerationId: number | null = null;
 let ensembleAbort: AbortController | null = null;
+/** Detections mode scopes to one published generation; a swap while in-mode invalidates the candidate set (T13 decided, mirrors T12). */
+let detectionGenerationId: number | null = null;
+let detectionParsedRows: readonly FirmsDetectionRow[] = [];
+let detectionMalformedRows: readonly FirmsMalformedRow[] = [];
+let detectionCsvText = '';
 const moistureStorage = new IndexedDbMoistureSnapshotStore();
 const profileStorage = new IndexedDbCompleteProfileStore();
 
@@ -184,6 +212,18 @@ function invalidateEnsembleOnGenerationSwap(newGenerationId: number): void {
   useSimStore.setState({
     mode: 'live', ensembleIgnitionCells: [], ensembleStatus: 'idle', ensembleProgress: null, ensembleAggregate: null, ensembleManifest: null,
     ensembleError: 'The published generation changed; the Ensemble scenario was cleared.',
+  });
+}
+/** A generation swap while in Detections mode invalidates the candidate set (T13 decided, mirrors T12) — never silently re-scopes to the new generation. */
+function invalidateDetectionsOnGenerationSwap(newGenerationId: number): void {
+  if (useSimStore.getState().mode !== 'detections' || detectionGenerationId === newGenerationId) return;
+  detectionGenerationId = null;
+  detectionParsedRows = [];
+  detectionMalformedRows = [];
+  detectionCsvText = '';
+  useSimStore.setState({
+    mode: 'live', detectionCandidates: [], detectionRejectedRows: [], detectionStatus: 'idle',
+    detectionError: 'The published generation changed; the Detections candidate set was cleared.',
   });
 }
 function weatherSample(field: EnvironmentField, bbox: BBox): EnvironmentState {
@@ -640,6 +680,7 @@ function watch(generation: Generation): void {
       tickOff = generation.engine.onTick(onTick);
       useSimStore.setState(publishState(generation)); simEvents.emit('grid'); simEvents.emit('invalidate');
       invalidateEnsembleOnGenerationSwap(generation.id);
+      invalidateDetectionsOnGenerationSwap(generation.id);
     },
   ).catch((error: unknown) => {
     if (preparing !== generation) return;
@@ -742,6 +783,19 @@ export const useSimStore = create<SimStore>()((set, get) => {
     ensembleManifest: null,
     ensembleLayer: 'probability',
     ensembleArrivalQuantile: 'p50',
+    detectionFilters: { cutoffMs: Date.now(), includeLowConfidence: false },
+    detectionCandidates: [],
+    detectionRejectedRows: [],
+    detectionMalformedCount: 0,
+    detectionExcludedCutoffCount: 0,
+    detectionExcludedLowConfidenceCount: 0,
+    detectionExcludedOobCount: 0,
+    detectionRowCount: 0,
+    detectionCsvByteLength: 0,
+    detectionStatus: 'idle',
+    detectionError: null,
+    detectionSnapshot: null,
+    detectionConfirmSummary: null,
     toggleRun() { if (!interactive()) return; get().running ? get().pause() : get().play(); },
     stepOnce() { if (interactive() && published) advance(published.engine); },
     archiveDetail: '',
@@ -1032,6 +1086,152 @@ export const useSimStore = create<SimStore>()((set, get) => {
         if (ensembleAbort !== controller) return;
         set({ ensembleStatus: 'idle', ensembleProgress: null, ensembleError: error instanceof Error ? error.message : String(error) });
       }
+    },
+    enterDetectionsMode() {
+      if (!interactive() || !published) return;
+      get().pause();
+      detectionGenerationId = published.id;
+      detectionParsedRows = [];
+      detectionMalformedRows = [];
+      detectionCsvText = '';
+      set({
+        mode: 'detections', detectionFilters: { cutoffMs: Date.now(), includeLowConfidence: false },
+        detectionCandidates: [], detectionRejectedRows: [], detectionMalformedCount: 0,
+        detectionExcludedCutoffCount: 0, detectionExcludedLowConfidenceCount: 0, detectionExcludedOobCount: 0,
+        detectionRowCount: 0, detectionCsvByteLength: 0, detectionStatus: 'idle', detectionError: null,
+        detectionSnapshot: null, detectionConfirmSummary: null,
+      });
+      simEvents.emit('invalidate');
+    },
+    exitDetectionsMode() {
+      detectionGenerationId = null;
+      detectionParsedRows = [];
+      detectionMalformedRows = [];
+      detectionCsvText = '';
+      set({ mode: 'live', detectionCandidates: [], detectionRejectedRows: [], detectionStatus: 'idle', detectionError: null });
+      simEvents.emit('invalidate');
+    },
+    async importDetectionsCsv(bytes) {
+      if (get().mode !== 'detections' || !published || detectionGenerationId !== published.id) {
+        set({ detectionStatus: 'error', detectionError: 'Enter Detections mode against the current published generation before importing.' });
+        return;
+      }
+      const generation = published;
+      set({ detectionStatus: 'parsing', detectionError: null });
+      try {
+        const text = new TextDecoder().decode(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
+        const { rows, malformed } = parseFirmsCsv(text);
+        if (published !== generation || detectionGenerationId !== generation.id) return;
+        detectionParsedRows = rows;
+        detectionMalformedRows = malformed;
+        detectionCsvText = text;
+        const filters: DetectionFilters = { cutoffMs: Date.now(), includeLowConfidence: get().detectionFilters.includeLowConfidence };
+        const filtered = filterFirmsRows(rows, generation.engine.grid, filters);
+        set({
+          detectionFilters: filters, detectionCandidates: filtered.candidates, detectionRejectedRows: [],
+          detectionMalformedCount: malformed.length, detectionExcludedCutoffCount: filtered.excludedCutoff.length,
+          detectionExcludedLowConfidenceCount: filtered.excludedLowConfidence.length, detectionExcludedOobCount: filtered.excludedOob.length,
+          detectionCsvByteLength: new TextEncoder().encode(text).byteLength, detectionRowCount: rows.length + malformed.length,
+          detectionStatus: 'ready',
+        });
+      } catch (error) {
+        if (published !== generation) return;
+        set({ detectionStatus: 'error', detectionError: error instanceof Error ? error.message : String(error) });
+      }
+    },
+    setDetectionCutoffMs(ms) {
+      if (get().mode !== 'detections' || !published || detectionGenerationId !== published.id) return;
+      const filters: DetectionFilters = { ...get().detectionFilters, cutoffMs: ms };
+      const filtered = filterFirmsRows(detectionParsedRows, published.engine.grid, filters);
+      set({
+        detectionFilters: filters, detectionCandidates: filtered.candidates,
+        detectionExcludedCutoffCount: filtered.excludedCutoff.length, detectionExcludedLowConfidenceCount: filtered.excludedLowConfidence.length,
+        detectionExcludedOobCount: filtered.excludedOob.length,
+      });
+    },
+    setDetectionIncludeLowConfidence(include) {
+      if (get().mode !== 'detections' || !published || detectionGenerationId !== published.id) return;
+      const filters: DetectionFilters = { ...get().detectionFilters, includeLowConfidence: include };
+      const filtered = filterFirmsRows(detectionParsedRows, published.engine.grid, filters);
+      set({
+        detectionFilters: filters, detectionCandidates: filtered.candidates,
+        detectionExcludedCutoffCount: filtered.excludedCutoff.length, detectionExcludedLowConfidenceCount: filtered.excludedLowConfidence.length,
+        detectionExcludedOobCount: filtered.excludedOob.length,
+      });
+    },
+    toggleDetectionCandidate(rowIndex) {
+      if (get().mode !== 'detections') return;
+      const current = get().detectionRejectedRows;
+      set({ detectionRejectedRows: current.includes(rowIndex) ? current.filter((r) => r !== rowIndex) : [...current, rowIndex] });
+    },
+    async confirmDetections() {
+      if (get().mode !== 'detections' || !interactive() || !published || detectionGenerationId !== published.id) {
+        set({ detectionStatus: 'error', detectionError: 'The published generation changed; re-enter Detections mode.' });
+        return;
+      }
+      const generation = published;
+      const state = get();
+      const filtered = filterFirmsRows(detectionParsedRows, generation.engine.grid, state.detectionFilters);
+      const runManifest = generation.manifest;
+      if (!runManifest) { set({ detectionStatus: 'error', detectionError: 'Published generation has no complete run manifest.' }); return; }
+      const rejectedSet = new Set(state.detectionRejectedRows);
+      const result = resolveDetectionConfirm({
+        totalRows: filtered.candidates.length + filtered.excludedCutoff.length + filtered.excludedLowConfidence.length + filtered.excludedOob.length + detectionMalformedRows.length,
+        malformed: detectionMalformedRows, excludedCutoff: filtered.excludedCutoff, excludedLowConfidence: filtered.excludedLowConfidence,
+        excludedOob: filtered.excludedOob, candidates: filtered.candidates, rejectedRowIndexes: rejectedSet, grid: generation.engine.grid,
+      });
+      let snapshot: DetectionSnapshot;
+      try {
+        snapshot = await buildDetectionSnapshot({ runManifest, csvText: detectionCsvText, filters: state.detectionFilters, rowOutcomes: result.rowOutcomes, acceptedCells: result.acceptedCells });
+      } catch (error) {
+        set({ detectionStatus: 'error', detectionError: error instanceof Error ? error.message : String(error) });
+        return;
+      }
+      if (published !== generation) { set({ detectionStatus: 'error', detectionError: 'The published generation changed during confirm; nothing was applied.' }); return; }
+      get().pause();
+      generation.engine.resetFires();
+      const { grid } = generation.engine;
+      for (const cell of result.acceptedCells) generation.engine.ignite(grid.rowOf(cell), grid.colOf(cell));
+      detectionGenerationId = null;
+      detectionParsedRows = [];
+      detectionMalformedRows = [];
+      detectionCsvText = '';
+      const parts = [`Applied ${result.acceptedCells.length} ignition${result.acceptedCells.length === 1 ? '' : 's'} at tick 0`];
+      if (result.excludedUnburnableCount > 0) parts.push(`excluded ${result.excludedUnburnableCount} unburnable`);
+      if (filtered.excludedOob.length > 0) parts.push(`${filtered.excludedOob.length} out-of-bounds`);
+      set({
+        mode: 'live', detectionCandidates: [], detectionRejectedRows: [], detectionStatus: 'idle', detectionError: null,
+        detectionSnapshot: snapshot, detectionConfirmSummary: `${parts.join('; ')}.`,
+      });
+      simEvents.emit('invalidate');
+    },
+    exportDetectionSnapshot() { const snapshot = get().detectionSnapshot; return snapshot ? canonicalDetectionSnapshot(snapshot) : null; },
+    async importDetectionSnapshot(bytes) {
+      if (get().mode === 'ensemble') { set({ detectionStatus: 'error', detectionError: 'Exit Ensemble mode before replaying a Detections snapshot.' }); return; }
+      if (!interactive() || !published) { set({ detectionStatus: 'error', detectionError: 'A ready published generation is required to replay a Detections snapshot.' }); return; }
+      const generation = published;
+      const runManifest = generation.manifest;
+      if (!runManifest) { set({ detectionStatus: 'error', detectionError: 'Published generation has no complete run manifest.' }); return; }
+      let snapshot: DetectionSnapshot;
+      try {
+        const text = new TextDecoder().decode(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
+        snapshot = parseDetectionSnapshot(JSON.parse(text));
+        await assertDetectionSnapshotCsvIntegrity(snapshot);
+        await assertDetectionReplayGeneration(snapshot, runManifest);
+      } catch (error) {
+        set({ detectionStatus: 'error', detectionError: error instanceof Error ? error.message : String(error) });
+        return;
+      }
+      if (published !== generation) { set({ detectionStatus: 'error', detectionError: 'The published generation changed during replay; nothing was applied.' }); return; }
+      get().pause();
+      generation.engine.resetFires();
+      const { grid } = generation.engine;
+      for (const cell of snapshot.acceptedCells) generation.engine.ignite(grid.rowOf(cell), grid.colOf(cell));
+      set({
+        mode: 'live', detectionStatus: 'idle', detectionError: null, detectionSnapshot: snapshot,
+        detectionConfirmSummary: `Replayed ${snapshot.acceptedCells.length} ignition${snapshot.acceptedCells.length === 1 ? '' : 's'} from snapshot ${snapshot.id} (generation-verified).`,
+      });
+      simEvents.emit('invalidate');
     },
   };
 });
