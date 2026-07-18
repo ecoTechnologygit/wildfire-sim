@@ -1,9 +1,17 @@
 import { useRef, useState } from 'react';
 import { compass16 } from '../format';
 
+interface WindDialBadge {
+  text: string;
+  className: string;
+  title: string;
+}
+
 interface WindDialProps {
   fromDeg: number;
   speedMps: number;
+  /** Optional inline provenance badge rendered in the readout (e.g. "SPREAD + RISK"). */
+  badge?: WindDialBadge;
   onChange(fromDeg: number): void;
 }
 
@@ -11,7 +19,7 @@ interface WindDialProps {
  * Interactive compass: drag to set wind direction. The arrow shows where the
  * wind BLOWS TOWARD; the readout uses meteorological FROM convention.
  */
-export function WindDial({ fromDeg, speedMps, onChange }: WindDialProps) {
+export function WindDial({ fromDeg, speedMps, badge, onChange }: WindDialProps) {
   const svgRef = useRef<SVGSVGElement>(null);
   const [dragging, setDragging] = useState(false);
 
@@ -86,6 +94,11 @@ export function WindDial({ fromDeg, speedMps, onChange }: WindDialProps) {
         <circle r={3} className="dial-hub" />
       </svg>
       <div className="dial-readout">
+        {badge && (
+          <span className={`badge ${badge.className}`} title={badge.title}>
+            {badge.text}
+          </span>
+        )}
         <span className="dial-deg">
           FROM {String(Math.round(fromDeg)).padStart(3, '0')}° {compass16(fromDeg)}
         </span>
