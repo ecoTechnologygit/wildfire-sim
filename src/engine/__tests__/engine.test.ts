@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { SimulationEngine, type EngineOptions } from '../engine';
 import type { SpreadFactor } from '../factors';
+import { ENV_FIELD_EFFECTS } from '../envEffects';
+import { computeRiskScore } from '../risk';
 import { bboxFromCenter, gridConfigFromBBox } from '../grid';
 import {
   benchmarkDeadFuelMoisture,
@@ -271,13 +273,59 @@ describe('Rothermel engine integration', () => {
     expect(centroid(sim).row).toBeLessThan(24.5);
   });
 
-  it('ambient RH and air temperature cannot change production spread', () => {
-    const dryAir = makeEngine({ seed: 9, env: { relHumidityPct: 1, airTempC: 45, windSpeedMps: 4, windFromDeg: 270 } });
-    const humidAir = makeEngine({ seed: 9, env: { relHumidityPct: 99, airTempC: -10, windSpeedMps: 4, windFromDeg: 270 } });
-    igniteBlock(dryAir, 24, 24);
-    igniteBlock(humidAir, 24, 24);
-    for (let tick = 0; tick < 35; tick++) { dryAir.step(); humidAir.step(); }
-    expect(stateHash(dryAir.grid.state)).toBe(stateHash(humidAir.grid.state));
+  describe('declared per-field environment effects (envEffects.ts) are behaviorally honest', () => {
+    // Generalizes the prior single RH/temp inertness test: iterating the
+    // declared record means a future field with a mis-declared `spread`
+    // bucket (claims a spread consumer it doesn't have, or omits one it
+    // does) fails one of these two table-driven cases automatically.
+    const riskOnlyFields = (Object.keys(ENV_FIELD_EFFECTS) as (keyof EnvironmentState)[])
+      .filter((field) => ENV_FIELD_EFFECTS[field].spread.length === 0);
+    const spreadFields = (Object.keys(ENV_FIELD_EFFECTS) as (keyof EnvironmentState)[])
+      .filter((field) => ENV_FIELD_EFFECTS[field].spread.length > 0);
+
+    // Extreme low/high pair per risk-only field, guaranteed to move computeRiskScore.
+    const RISK_ONLY_EXTREMES: Record<string, [number, number]> = {
+      relHumidityPct: [1, 99],
+      airTempC: [45, -10],
+    };
+
+    it.each(riskOnlyFields)(
+      'risk-only field %s: extreme perturbation leaves burn history byte-identical while the risk score changes',
+      (field) => {
+        const [lo, hi] = RISK_ONLY_EXTREMES[field]!;
+        const base = { windSpeedMps: 4, windFromDeg: 270 };
+        const envLow: Partial<EnvironmentState> = { ...base, [field]: lo };
+        const envHigh: Partial<EnvironmentState> = { ...base, [field]: hi };
+        const low = makeEngine({ seed: 9, env: envLow });
+        const high = makeEngine({ seed: 9, env: envHigh });
+        igniteBlock(low, 24, 24);
+        igniteBlock(high, 24, 24);
+        for (let tick = 0; tick < 35; tick++) { low.step(); high.step(); }
+        expect([...low.grid.state]).toEqual([...high.grid.state]);
+        expect([...low.grid.ignitionTick]).toEqual([...high.grid.ignitionTick]);
+        expect(computeRiskScore({ ...DEFAULT_ENV, ...envLow })).not.toBe(computeRiskScore({ ...DEFAULT_ENV, ...envHigh }));
+      },
+    );
+
+    // Perturbation pair per declared spread field, holding the other wind
+    // component fixed so each case isolates its own field.
+    const SPREAD_PERTURBATIONS: Record<string, [Partial<EnvironmentState>, Partial<EnvironmentState>]> = {
+      windSpeedMps: [{ windSpeedMps: 2, windFromDeg: 270 }, { windSpeedMps: 14, windFromDeg: 270 }],
+      windFromDeg: [{ windSpeedMps: 8, windFromDeg: 90 }, { windSpeedMps: 8, windFromDeg: 270 }],
+    };
+
+    it.each(spreadFields)(
+      'spread field %s: perturbation with a fixed seed changes burn outcome on the fixture scenario',
+      (field) => {
+        const [envA, envB] = SPREAD_PERTURBATIONS[field]!;
+        const a = makeEngine({ seed: 11, env: envA });
+        const b = makeEngine({ seed: 11, env: envB });
+        igniteBlock(a, 24, 24);
+        igniteBlock(b, 24, 24);
+        for (let tick = 0; tick < 40; tick++) { a.step(); b.step(); }
+        expect(stateHash(a.grid.state)).not.toBe(stateHash(b.grid.state));
+      },
+    );
   });
 
   it('retains custom non-physical gates without adding a second spread model', () => {
