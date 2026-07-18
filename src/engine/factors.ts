@@ -1,6 +1,7 @@
 import type { SimGrid } from './grid';
 import type { DataSourceRef } from './data/providers';
 import type { DirEntry, EnvironmentState } from './types';
+import { ENV_FIELD_EFFECTS, mergeEnvFieldEffects, type EnvFieldEffect, type SpreadConsumer } from './envEffects';
 
 /**
  * Read-only view handed to factors on every spread attempt. `env` is the
@@ -74,6 +75,20 @@ export interface SpreadFactor {
    * this alongside its local `influence` contract.
    */
   landingInfluence?(ctx: InfluenceContext, sourceIdx: number, landingIdx: number): number;
+  /**
+   * Declares which EnvironmentState fields `influence`/`landingInfluence`
+   * read directly and what consumer id each read represents. Purely
+   * declarative — the engine never inspects factor bodies — but a
+   * registered factor's declared reads are merged into
+   * `FactorRegistry.effectiveEnvEffects()` on top of the static
+   * envEffects.ts declaration, so a future factor consuming an env field
+   * has a computed record available for whatever surfaces it (a UI, an
+   * export, a test) instead of that consumption going undeclared. No
+   * production factor declares this today (store.ts registers none); the
+   * merge path itself is covered by envEffects.test.ts with a synthetic
+   * factor.
+   */
+  envReads?: Partial<Record<keyof EnvironmentState, readonly SpreadConsumer[]>>;
 }
 
 export interface FactorSlot {
@@ -99,6 +114,15 @@ export class FactorRegistry {
 
   remove(id: string): void {
     this.slots = this.slots.filter((s) => s.factor.id !== id);
+  }
+
+  /**
+   * The static declared effect record (envEffects.ts `ENV_FIELD_EFFECTS`)
+   * merged with every registered factor's declared `envReads`. Equals the
+   * static declaration when no registered factor declares an env read.
+   */
+  effectiveEnvEffects(): Record<keyof EnvironmentState, EnvFieldEffect> {
+    return mergeEnvFieldEffects(ENV_FIELD_EFFECTS, this.slots.map((s) => s.factor.envReads ?? {}));
   }
 
   setEnabled(id: string, enabled: boolean): void {
