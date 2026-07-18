@@ -1,0 +1,973 @@
+c44d2e0 T18: drop texSubImage2D/texImage2D upload-shape assertions from setGrid repaint test
+3d5242c T18: add run plan/decision/handoff notes
+7c80a0f T18: add Playwright fire-layer real-browser smoke (test:e2e)
+2020e6d T18: cover fire layer projection/lifecycle/hidden-tab/cleanup invariants
+9d8f37d T18: extract pure projectFireQuad from fireLayer.setGrid
+
+diff --git a/.gitignore b/.gitignore
+index cb4b03c..e030387 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -1,3 +1,6 @@
+ node_modules
+ dist/
+ *.log
++test-results/
++playwright-report/
++blob-report/
+diff --git a/.omp/line/runs/T18/decision.md b/.omp/line/runs/T18/decision.md
+new file mode 100644
+index 0000000..016c37c
+--- /dev/null
++++ b/.omp/line/runs/T18/decision.md
+@@ -0,0 +1,92 @@
++# T18 decisions
++
++## Pure extraction shape
++Extracted `projectFireQuad(bbox): FireQuadProjection` (quad corners + merc
++west/east + lat north/south) instead of, say, three separate helper
++functions. One function keeps `setGrid`'s call site a single, obviously
++behavior-preserving substitution, and gives unit tests one clean seam to
++assert the whole NW/NE/SW/SE + lat-bounds contract in one place — including
++the north/south-swap regression the card exists to catch.
++
++## Lifecycle/burning-burned/hidden-tab tests assert via `writeRasterCell`, not hardcoded RGB
++Every pixel assertion in `fireLayerLifecycle.test.ts` builds its expected
++color by calling `writeRasterCell` on a fresh scratch buffer and comparing
++against the layer's actual uploaded buffer — never a literal `[255,236,170]`
++style constant (except one `pixels[3] === 255` opacity check, which is a
++structural "burning is opaque" fact, not a ramp value). This is deliberately
++T17-proof: the card says ramp/texel encoding remains T17's future parity
++concern and these tests must "pass unchanged after T17's future texel/shader
++redesign." Cross-checking against the live `writeRasterCell` output means a
++ramp redesign changes both sides of the comparison together.
++
++## Hidden-tab test drives the real timer/RAF/visibilitychange plumbing, not an idealized model
++Read the actual `scheduleFlush`/`onVisibility` implementation before writing
++the test: a hidden-tab flush is a `window.setTimeout`, `scheduleFlush` is
++coalescing-guarded by `flushQueued`, and `onVisibility` calling
++`scheduleFlush()` again while a hidden timer is already in flight is (by
++construction) a no-op — the pending timer is what eventually flushes. The
++test asserts exactly that real behavior (coalesced scheduling, no upload
++until flush, visibilitychange doesn't double-schedule, the eventual flush
++reflects every missed update) rather than inventing a different scheduling
++model the code doesn't actually implement.
++
++## Real-browser smoke: a dedicated harness page, not the production App/store
++Rejected: (a) mocking the real live-provider HTTP endpoints (USGS 3DEP
++GeoTIFF, LANDFIRE FBFM40/EVT/CBH rasters, gridMET/NBM moisture) to make the
++production store's `live` provider path succeed offline — this is real
++engineering (GeoTIFF/GRIB2 byte-accurate fixtures per provider) for a
++concern this card doesn't own; (b) seeding IndexedDB with a fabricated
++`CompleteProfile` and driving `retryOfflineFallback` — every subsequent
++store `rebuild()` (including `captureViewArea`) hardcodes `profile: 'live'`
++in `makeSpec`, so a second grid capture would still require the live path to
++succeed, making this no simpler than (a) for the "captureViewArea" step the
++smoke needs to exercise.
++Chosen: a small, additive `e2e/harness/` page that mounts the exact
++production `FireRasterLayer` on a real `maplibregl.Map`, driven by a
++`SimulationEngine` built from the repo's own existing deterministic
++synthetic providers (`uniformElevation`, `uniformFuel`,
++`benchmarkDeadFuelMoisture` — the same fixtures every engine/fireLayer unit
++test already relies on). Zero production code touched beyond the sanctioned
++pure extraction; zero network calls (no basemap tiles either — a flat
++background style, since projection correctness doesn't depend on imagery
++and a flat background makes pixel assertions unambiguous); real mouse
++clicks/drags and a real WebGL canvas readback exercise the actual
++GPU/compositor path the unit suite cannot reach.
++
++## Pixel verification: canvas readback via `drawImage`, not `page.screenshot()`
++`readCanvasPixel` copies the live WebGL canvas onto a 2D canvas via
++`drawImage` and reads exact RGBA bytes via `getImageData` — deterministic,
++no PNG-encoding/anti-aliasing noise, and matches the card's own suggested
++approach ("canvas readback against the known cell location"). Set
++`canvasContextAttributes: { preserveDrawingBuffer: true }` on the harness's
++`maplibregl.Map` (harness-only, not a production change) to remove any
++implementation-defined ambiguity about whether the drawing buffer survives
++past the frame that painted it.
++
++## Assertions are warmth-sum (R+G), not exact ramp bytes
++`warmth()` sums the R+G channels and compares against the near-black
++background. This catches "fire rendered at the expected screen location" /
++"fire did not render there" without encoding `EMBER_RAMP` values into the
++E2E spec — same T17-proofing rationale as the unit tests.
++
++## Pan uses a real drag gesture; `stopCamera()` cancels release inertia
++A synthetic `mouse.down` -> `mouse.move` -> `mouse.up` drag can trigger
++MapLibre's drag-release inertia (camera keeps easing after `mouseup`).
++Reading `map.getBounds()` mid-inertia produced a real ~40%-flaky failure in
++local runs (bounds captured before the camera settled). Added a
++`stopCamera()` harness hook (`map.stop()`) called right after the drag,
++before `captureViewArea()` reads `getBounds()`. 5/5 stable after the fix,
++0/2 stable before it — verified by deliberately reverting the fix.
++
++## Playwright pinned exact (not `^`), and port/host chosen for isolation
++`@playwright/test` pinned to `1.61.1` (task constraint: "keep versions
++pinned"). `playwright.config.ts` binds the dev server to `127.0.0.1` (not
++just a port) and picks an uncommon port to avoid colliding with unrelated
++local dev servers or sibling worktrees during concurrent assembly-line runs.
++
++## Verification note: two real regressions confirmed caught
++Mutation-tested by temporarily swapping `south`/`north` destructuring in
++`projectFireQuad`: 5 unit tests failed with clear diffs, and the Playwright
++smoke failed at "a real map click on the ignition cell must render a bright
++fire pixel there" (fire rendered at the mirrored latitude instead). Both
++reverted cleanly; full suite green again.
+diff --git a/.omp/line/runs/T18/handoff.md b/.omp/line/runs/T18/handoff.md
+new file mode 100644
+index 0000000..9a3cb9d
+--- /dev/null
++++ b/.omp/line/runs/T18/handoff.md
+@@ -0,0 +1,19 @@
++# T18 handoff
++
++- `projectFireQuad(bbox)` in `fireLayer.ts` is now the ONE place fire-layer
++  mercator/lat projection math lives. `setGrid` just assigns its output —
++  if T17 relocates call sites, keep this function's signature/semantics or
++  update `fireLayerLifecycle.test.ts`'s projection describe block with it.
++- `fireLayerLifecycle.test.ts` cross-checks pixel output against a live call
++  to `writeRasterCell`, never hardcoded ramp bytes — safe to leave as-is
++  through a T17 ramp/texel redesign; only touch it if `writeRasterCell` (or
++  an equivalent per-cell paint function) is removed/renamed.
++- `e2e/harness/` is a standalone, additive Vite entry (served at
++  `/e2e/harness/index.html` by the dev server) — it does NOT boot the real
++  `App`/store; it wires the production `FireRasterLayer` to a throwaway
++  `SimulationEngine` with the repo's existing synthetic providers. Nothing
++  in `src/state/store.ts` or `src/App.tsx` was touched.
++- `npm run test:e2e` requires `npx playwright install chromium` once
++  locally/in CI before first run (not run automatically by `npm install`).
++- `npm test` composition is unchanged; the e2e spec lives outside `src/`
++  and vitest's `include` glob never sees it.
+diff --git a/.omp/line/runs/T18/plan.md b/.omp/line/runs/T18/plan.md
+new file mode 100644
+index 0000000..da70daf
+--- /dev/null
++++ b/.omp/line/runs/T18/plan.md
+@@ -0,0 +1,42 @@
++# T18 plan — fire layer test-gap closure + real-browser smoke
++
++## Goal
++Close the T17-invariant coverage gap in `fireLayer.ts` (projection/geo mapping,
++lifecycle, hidden-tab scheduling, WebGL cleanup) with observable assertions
++that survive T17's future renderer rewrite, plus one real-browser Playwright
++smoke of the ignite/run/re-bbox path.
++
++## Approach
++1. Extract the inline mercator quad / lat-bounds math (fireLayer.ts:293-301)
++   into a pure `projectFireQuad(bbox)` function. Behavior-preserving —
++   `setGrid` calls it and assigns the same fields it always did.
++2. New sibling unit-test file `fireLayerLifecycle.test.ts` (existing
++   `fireLayer.test.ts` stays untouched — it owns upload/paint mechanics per
++   the card's division of labor with T17). Extends the same fake-GL harness
++   pattern (document/RAF stubs, mocked GL fns, layer.stats).
++3. Real-browser smoke: rather than booting the production `App`/store (which
++   is fail-closed on live USGS/LANDFIRE/gridMET data by design — T3/T4/T8 —
++   with no synthetic bypass), build a minimal, additive, network-free
++   harness page (`e2e/harness/`) that wires the SAME `FireRasterLayer` to a
++   real `maplibregl.Map` and a `SimulationEngine` built from the repo's own
++   existing synthetic providers (`engine/data/synthetic.ts`, fixed seed).
++   Playwright drives it with real mouse clicks/drags and canvas readback.
++4. `test:e2e` script + pinned `@playwright/test` devDependency; excluded
++   from `npm test` (vitest's `include` only globs `src/**/__tests__`).
++
++## Files to touch
++- `src/ui/fireLayer.ts` — pure extraction only.
++- `src/ui/__tests__/fireLayerLifecycle.test.ts` — new.
++- `e2e/harness/index.html`, `e2e/harness/main.ts` — new.
++- `e2e/fire-layer.spec.ts` — new.
++- `playwright.config.ts` — new.
++- `package.json` — devDep + script.
++- `.gitignore` — Playwright output dirs.
++
++## Test plan
++- `npx vitest run src/ui/__tests__/fireLayer.test.ts src/ui/__tests__/fireLayerLifecycle.test.ts` — behavior preserved + new coverage green.
++- Mutation check: swap north/south in `projectFireQuad`, confirm both the
++  unit suite and the Playwright smoke fail; revert, confirm green again.
++- `npx tsc --noEmit` — full project compiles.
++- `npm test` — full suite green, e2e not included.
++- `npx playwright test` — smoke green, repeated runs for flake-check.
+diff --git a/e2e/fire-layer.spec.ts b/e2e/fire-layer.spec.ts
+new file mode 100644
+index 0000000..2f64e5b
+--- /dev/null
++++ b/e2e/fire-layer.spec.ts
+@@ -0,0 +1,85 @@
++import { test, expect, type Page } from '@playwright/test';
++
++/**
++ * T18 real-browser smoke: ignite -> run -> captureViewArea -> the rendered
++ * fire raster tracks the new bbox. Covers the invariant the fake-GL unit
++ * suite structurally cannot: a misprojected quad or stale texture only
++ * shows up in an actual GPU/compositor render (see fireLayer.ts's own
++ * design note on mercator->latitude reprojection). Excluded from `npm
++ * test`; run via `npm run test:e2e`.
++ *
++ * Deterministic and network-free: the harness page (e2e/harness/) builds
++ * its `SimulationEngine` from the repo's existing synthetic/offline
++ * providers (`engine/data/synthetic.ts`) with a fixed seed — no live
++ * USGS/LANDFIRE/gridMET calls, no external tiles.
++ */
++
++declare global {
++  interface Window {
++    __harness: {
++      isReady(): boolean;
++      tick(n?: number): void;
++      gridCenterLngLat(): { lng: number; lat: number };
++      cellCenterScreen(lng: number, lat: number): { x: number; y: number };
++      stopCamera(): void;
++      captureViewArea(): { west: number; south: number; east: number; north: number };
++      readCanvasPixel(cssX: number, cssY: number): [number, number, number, number];
++    };
++  }
++}
++
++/** Sum of the warm channels (R+G) — the EMBER_RAMP fire palette is bright yellow/orange; the harness background is near-black (#0b0e11). Deliberately not asserting exact ramp bytes (T17's future parity concern). */
++async function warmth(page: Page, x: number, y: number): Promise<number> {
++  const [r, g] = await page.evaluate(([px, py]) => window.__harness.readCanvasPixel(px, py), [x, y] as const);
++  return r + g;
++}
++
++async function settle(page: Page): Promise<void> {
++  await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
++}
++
++test.describe('fire layer real-browser smoke', () => {
++  test('ignite -> run -> captureViewArea: rendered raster follows the new bbox', async ({ page }) => {
++    await page.goto('/e2e/harness/index.html');
++    await page.waitForFunction(() => window.__harness?.isReady() === true);
++
++    const centerA = await page.evaluate(() => window.__harness.gridCenterLngLat());
++    const screenA = await page.evaluate((c) => window.__harness.cellCenterScreen(c.lng, c.lat), centerA);
++
++    const beforeIgniteA = await warmth(page, screenA.x, screenA.y);
++
++    await page.mouse.click(screenA.x, screenA.y);
++    await settle(page);
++    const afterIgniteA = await warmth(page, screenA.x, screenA.y);
++    expect(afterIgniteA, 'a real map click on the ignition cell must render a bright fire pixel there').toBeGreaterThan(beforeIgniteA + 150);
++
++    await page.evaluate(() => window.__harness.tick(4));
++    await settle(page);
++
++    // Real drag gesture: pan far enough that the two bboxes cannot overlap
++    // at the ignition point.
++    const viewport = page.viewportSize()!;
++    await page.mouse.move(viewport.width / 2, viewport.height / 2);
++    await page.mouse.down();
++    await page.mouse.move(viewport.width / 2 - 320, viewport.height / 2 - 220, { steps: 12 });
++    await page.mouse.up();
++    await page.evaluate(() => window.__harness.stopCamera()); // cancel drag-release inertia before reading bounds
++    await page.waitForTimeout(50);
++    await settle(page);
++
++    await page.evaluate(() => window.__harness.captureViewArea());
++    await settle(page);
++
++    const afterCaptureAtOldSpot = await warmth(page, screenA.x, screenA.y);
++    expect(afterCaptureAtOldSpot, 'captureViewArea replaces the grid; the old fire pixel must not persist').toBeLessThan(afterIgniteA - 100);
++
++    const centerB = await page.evaluate(() => window.__harness.gridCenterLngLat());
++    const screenB = await page.evaluate((c) => window.__harness.cellCenterScreen(c.lng, c.lat), centerB);
++    const beforeIgniteB = await warmth(page, screenB.x, screenB.y);
++
++    await page.mouse.click(screenB.x, screenB.y);
++    await settle(page);
++    const afterIgniteB = await warmth(page, screenB.x, screenB.y);
++    expect(afterIgniteB, 'the raster must track the new bbox: igniting the new grid center renders fire there').toBeGreaterThan(beforeIgniteB + 150);
++  });
++});
+diff --git a/e2e/harness/index.html b/e2e/harness/index.html
+new file mode 100644
+index 0000000..3c09a78
+--- /dev/null
++++ b/e2e/harness/index.html
+@@ -0,0 +1,15 @@
++<!doctype html>
++<html>
++<head>
++  <meta charset="utf-8" />
++  <title>fire-layer e2e harness</title>
++  <style>
++    html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #0b0e11; }
++    #map { position: absolute; inset: 0; width: 100vw; height: 100vh; }
++  </style>
++</head>
++<body>
++  <div id="map"></div>
++  <script type="module" src="./main.ts"></script>
++</body>
++</html>
+diff --git a/e2e/harness/main.ts b/e2e/harness/main.ts
+new file mode 100644
+index 0000000..a0fc774
+--- /dev/null
++++ b/e2e/harness/main.ts
+@@ -0,0 +1,141 @@
++import maplibregl from 'maplibre-gl';
++import 'maplibre-gl/dist/maplibre-gl.css';
++import { SimulationEngine } from '../../src/engine/engine';
++import { bboxFromCenter, gridConfigFromBBox } from '../../src/engine/grid';
++import { benchmarkDeadFuelMoisture, uniformElevation, uniformFuel } from '../../src/engine/data/synthetic';
++import { ConstantEnvironmentField, DEFAULT_ENV, FBFM, type BBox } from '../../src/engine/types';
++import { FireRasterLayer } from '../../src/ui/fireLayer';
++
++/**
++ * Minimal, network-free MapLibre host for the fire-layer Playwright smoke.
++ *
++ * This intentionally does NOT boot the production `App`/store: the real app
++ * is fail-closed on live USGS/LANDFIRE/gridMET data by design (T3/T4/T8
++ * decisions) and has no synthetic bypass in production. Instead this harness
++ * wires the SAME `FireRasterLayer` the app uses to a real `maplibregl.Map`
++ * and a `SimulationEngine` built from the repo's own existing deterministic
++ * synthetic/offline providers (`engine/data/synthetic.ts` — the same fixtures
++ * every engine/fireLayer unit test already relies on), so the smoke exercises
++ * the real GPU/compositor path with a fixed seed and zero network calls.
++ */
++
++const SEED = 4242;
++const CENTER_LAT = 39.5;
++const CENTER_LNG = -121.5;
++const SPAN_M = 4_000;
++const GRID_COLS = 48;
++
++function providers() {
++  return {
++    elevation: uniformElevation(500),
++    fuel: uniformFuel(FBFM.GR2),
++    deadFuelMoisture: benchmarkDeadFuelMoisture,
++  };
++}
++
++function buildEngine(bbox: BBox, seed: number): SimulationEngine {
++  const grid = gridConfigFromBBox(bbox, seed, GRID_COLS);
++  return new SimulationEngine({
++    grid,
++    providers: providers(),
++    factors: [],
++    environmentField: new ConstantEnvironmentField(DEFAULT_ENV),
++  });
++}
++
++let engine = buildEngine(bboxFromCenter(CENTER_LAT, CENTER_LNG, SPAN_M), SEED);
++
++const container = document.getElementById('map')!;
++const map = new maplibregl.Map({
++  container,
++  style: {
++    version: 8,
++    sources: {},
++    layers: [{ id: 'bg', type: 'background', paint: { 'background-color': '#0b0e11' } }],
++  },
++  center: [CENTER_LNG, CENTER_LAT],
++  zoom: 13,
++  attributionControl: false,
++  // Guarantees the WebGL canvas readback below sees the last-painted frame,
++  // independent of implementation-defined implicit-clear timing.
++  canvasContextAttributes: { preserveDrawingBuffer: true },
++});
++
++const fireLayer = new FireRasterLayer(() => engine, () => 'base', () => null, () => '1h');
++
++let ready = false;
++let offTick: (() => void) | null = null;
++
++function wireEngine(): void {
++  offTick?.();
++  offTick = engine.onTick(() => fireLayer.tickUpdate());
++}
++
++map.on('load', () => {
++  map.addLayer(fireLayer);
++  fireLayer.setGrid(engine.grid);
++  wireEngine();
++  ready = true;
++});
++
++map.on('click', (e) => {
++  const cell = engine.grid.lngLatToCell(e.lngLat.lng, e.lngLat.lat);
++  if (cell) engine.ignite(cell.row, cell.col);
++});
++
++interface FireLayerHarness {
++  isReady(): boolean;
++  tick(n?: number): void;
++  gridCenterLngLat(): { lng: number; lat: number };
++  cellCenterScreen(lng: number, lat: number): { x: number; y: number };
++  /** Cancels any in-flight pan/zoom easing (e.g. drag-release inertia) so getBounds() below is the final settled view. */
++  stopCamera(): void;
++  /** Mirrors the store's `captureViewArea`: current map bounds -> a fresh grid + engine, same synthetic providers. */
++  captureViewArea(): BBox;
++  /** Canvas readback (CSS-pixel input, internally scaled by devicePixelRatio) at a known screen location. */
++  readCanvasPixel(cssX: number, cssY: number): [number, number, number, number];
++}
++
++const harness: FireLayerHarness = {
++  isReady: () => ready,
++  tick(n = 1) {
++    for (let i = 0; i < n; i++) engine.step();
++  },
++  gridCenterLngLat() {
++    const { rows, cols } = engine.grid;
++    return engine.grid.cellCenterLngLat(engine.grid.idx((rows / 2) | 0, (cols / 2) | 0));
++  },
++  cellCenterScreen(lng, lat) {
++    const p = map.project([lng, lat]);
++    return { x: p.x, y: p.y };
++  },
++  stopCamera() {
++    map.stop();
++  },
++  captureViewArea() {
++    const b = map.getBounds();
++    const bbox: BBox = { west: b.getWest(), south: b.getSouth(), east: b.getEast(), north: b.getNorth() };
++    engine = buildEngine(bbox, engine.grid.seed);
++    fireLayer.setGrid(engine.grid);
++    wireEngine();
++    return bbox;
++  },
++  readCanvasPixel(cssX, cssY) {
++    const canvas = container.querySelector('canvas')!;
++    const scale = window.devicePixelRatio || 1;
++    const tmp = document.createElement('canvas');
++    tmp.width = canvas.width;
++    tmp.height = canvas.height;
++    const ctx = tmp.getContext('2d')!;
++    ctx.drawImage(canvas, 0, 0);
++    const data = ctx.getImageData(Math.round(cssX * scale), Math.round(cssY * scale), 1, 1).data;
++    return [data[0], data[1], data[2], data[3]];
++  },
++};
++
++declare global {
++  interface Window {
++    __harness: FireLayerHarness;
++  }
++}
++window.__harness = harness;
+diff --git a/package.json b/package.json
+index b3fc6a5..dc4a678 100644
+--- a/package.json
++++ b/package.json
+@@ -8,6 +8,7 @@
+     "build": "tsc --noEmit && vite build",
+     "preview": "vite preview",
+     "test": "vitest run",
++    "test:e2e": "playwright test",
+     "validate": "node scripts/run.mjs scripts/validate.ts"
+   },
+   "dependencies": {
+@@ -20,6 +21,7 @@
+     "zustand": "^5.0.5"
+   },
+   "devDependencies": {
++    "@playwright/test": "1.61.1",
+     "@types/node": "^22.20.1",
+     "@types/react": "^19.1.0",
+     "@types/react-dom": "^19.1.0",
+diff --git a/playwright.config.ts b/playwright.config.ts
+new file mode 100644
+index 0000000..3dceccc
+--- /dev/null
++++ b/playwright.config.ts
+@@ -0,0 +1,42 @@
++import { defineConfig, devices } from '@playwright/test';
++
++const PORT = 47_931;
++
++/**
++ * E2E config for the T18 fire-layer real-browser smoke only. Runs against
++ * the harness under `e2e/harness/` (a network-free MapLibre host built on
++ * the app's own synthetic providers) served by the Vite dev server —
++ * deliberately separate from `npm test` (see package.json `test:e2e`).
++ */
++export default defineConfig({
++  testDir: './e2e',
++  testMatch: '**/*.spec.ts',
++  timeout: 30_000,
++  fullyParallel: false,
++  retries: 0,
++  reporter: 'list',
++  use: {
++    baseURL: `http://127.0.0.1:${PORT}`,
++    deviceScaleFactor: 1,
++    viewport: { width: 900, height: 700 },
++  },
++  projects: [
++    {
++      name: 'chromium',
++      use: {
++        ...devices['Desktop Chrome'],
++        launchOptions: {
++          // Headless software GL so the fire layer's WebGL2 path renders
++          // deterministically without a real GPU (CI-safe).
++          args: ['--use-gl=angle', '--use-angle=swiftshader', '--ignore-gpu-blocklist', '--enable-webgl'],
++        },
++      },
++    },
++  ],
++  webServer: {
++    command: `npm run dev -- --host 127.0.0.1 --port ${PORT} --strictPort`,
++    port: PORT,
++    reuseExistingServer: !process.env.CI,
++    timeout: 30_000,
++  },
++});
+diff --git a/src/ui/__tests__/fireLayerLifecycle.test.ts b/src/ui/__tests__/fireLayerLifecycle.test.ts
+new file mode 100644
+index 0000000..c9528ad
+--- /dev/null
++++ b/src/ui/__tests__/fireLayerLifecycle.test.ts
+@@ -0,0 +1,384 @@
++import { afterEach, describe, expect, it, vi } from 'vitest';
++import maplibregl from 'maplibre-gl';
++import { SimulationEngine } from '../../engine/engine';
++import { benchmarkDeadFuelMoisture, uniformElevation, uniformFuel } from '../../engine/data/synthetic';
++import { CellState, ConstantEnvironmentField, DEFAULT_ENV, FBFM, type BBox } from '../../engine/types';
++import { FireRasterLayer, projectFireQuad, writeRasterCell } from '../fireLayer';
++
++/**
++ * T18: behavioral coverage for the fire layer's T17-invariant surface —
++ * projection/geo mapping, reset/invalidation, burning→burned lifecycle,
++ * hidden-tab scheduling, and WebGL resource cleanup. Extends the fake-GL
++ * harness pattern established in fireLayer.test.ts (same document/RAF
++ * stubs, mocked GL fns, layer.stats). Upload/texel/ramp mechanics are
++ * T17's own future acceptance criteria and are deliberately not asserted
++ * here beyond a burning-vs-burned family distinction.
++ */
++
++const DEG2RAD = Math.PI / 180;
++
++function engine(rows = 2, cols = 2, bbox: BBox = { west: 0, south: 0, east: 1, north: 1 }): SimulationEngine {
++  return new SimulationEngine({
++    grid: { rows, cols, cellSizeM: 30, seed: 1, bbox },
++    providers: { elevation: uniformElevation(), fuel: uniformFuel(FBFM.GR2), deadFuelMoisture: benchmarkDeadFuelMoisture },
++    factors: [],
++    environmentField: new ConstantEnvironmentField(DEFAULT_ENV),
++  });
++}
++
++/** Full-grid scratch write of `writeRasterCell` for one cell, sized so the index*4 offset lands in range. */
++function cellColor(sim: SimulationEngine, index: number): number[] {
++  const scratch = new Uint8Array(sim.grid.size * 4);
++  writeRasterCell(sim, index, 'base', null, scratch);
++  return [...scratch.slice(index * 4, index * 4 + 4)];
++}
++
++/** Fake GL context covering both the upload path (flush) and the program path (render/onRemove). */
++function createFakeGl() {
++  let uniformLocationId = 0;
++  const calls = {
++    texImage2D: vi.fn(),
++    texSubImage2D: vi.fn(),
++    pixelStorei: vi.fn(),
++    createTexture: vi.fn(() => ({ id: 'tex' })),
++    createBuffer: vi.fn(() => ({ id: 'buf' })),
++    deleteTexture: vi.fn(),
++    deleteBuffer: vi.fn(),
++    bindTexture: vi.fn(),
++    bindBuffer: vi.fn(),
++    texParameteri: vi.fn(),
++    bufferData: vi.fn(),
++    createShader: vi.fn(() => ({ id: 'shader' })),
++    shaderSource: vi.fn(),
++    compileShader: vi.fn(),
++    createProgram: vi.fn(() => ({ id: `program-${uniformLocationId++}` })),
++    attachShader: vi.fn(),
++    linkProgram: vi.fn(),
++    getProgramParameter: vi.fn(() => true),
++    getProgramInfoLog: vi.fn(() => ''),
++    getShaderInfoLog: vi.fn(() => ''),
++    deleteShader: vi.fn(),
++    deleteProgram: vi.fn(),
++    getAttribLocation: vi.fn(() => 0),
++    getUniformLocation: vi.fn((_program: unknown, name: string) => ({ name })),
++    useProgram: vi.fn(),
++    uniformMatrix4fv: vi.fn(),
++    uniform4f: vi.fn(),
++    uniform1f: vi.fn(),
++    uniform1i: vi.fn(),
++    enableVertexAttribArray: vi.fn(),
++    vertexAttribPointer: vi.fn(),
++    activeTexture: vi.fn(),
++    disable: vi.fn(),
++    enable: vi.fn(),
++    blendFuncSeparate: vi.fn(),
++    drawArrays: vi.fn(),
++  };
++  const gl = {
++    ...calls,
++    TEXTURE_2D: 1, RGBA: 2, UNSIGNED_BYTE: 3, NEAREST: 4, CLAMP_TO_EDGE: 5,
++    TEXTURE_MIN_FILTER: 6, TEXTURE_MAG_FILTER: 7, TEXTURE_WRAP_S: 8, TEXTURE_WRAP_T: 9,
++    UNPACK_ALIGNMENT: 10, UNPACK_ROW_LENGTH: 11, UNPACK_SKIP_ROWS: 12,
++    ARRAY_BUFFER: 13, STATIC_DRAW: 14, FLOAT: 15, TEXTURE0: 16,
++    DEPTH_TEST: 17, BLEND: 18, SRC_ALPHA: 19, ONE_MINUS_SRC_ALPHA: 20, ONE: 21,
++    TRIANGLE_STRIP: 22, VERTEX_SHADER: 23, FRAGMENT_SHADER: 24, LINK_STATUS: 25,
++  };
++  return { gl, ...calls };
++}
++
++/** Fake document/RAF/setTimeout harness — mirrors fireLayer.test.ts's stubGlobal pattern. */
++function stubScheduling() {
++  const scheduled: FrameRequestCallback[] = [];
++  const timers: { fn: () => void; ms: number }[] = [];
++  const visibilityHandlers: (() => void)[] = [];
++  const addEventListener = vi.fn((_event: string, cb: () => void) => visibilityHandlers.push(cb));
++  const removeEventListener = vi.fn();
++  const documentRef = { hidden: false, addEventListener, removeEventListener };
++  vi.stubGlobal('document', documentRef);
++  vi.stubGlobal('requestAnimationFrame', vi.fn((callback: FrameRequestCallback) => {
++    scheduled.push(callback);
++    return scheduled.length;
++  }));
++  vi.stubGlobal('window', {
++    setTimeout: vi.fn((fn: () => void, ms: number) => {
++      timers.push({ fn, ms });
++      return timers.length;
++    }),
++  });
++  return { scheduled, timers, visibilityHandlers, addEventListener, removeEventListener, documentRef };
++}
++
++const RENDER_OPTIONS = {
++  shaderData: { variantName: 'default', vertexShaderPrelude: '', define: '' },
++  defaultProjectionData: {
++    mainMatrix: new Float32Array(16),
++    fallbackMatrix: new Float32Array(16),
++    tileMercatorCoords: [0, 0, 1, 1] as [number, number, number, number],
++    clippingPlane: [0, 0, 0, 0] as [number, number, number, number],
++    projectionTransition: 0,
++  },
++} as unknown as maplibregl.CustomRenderMethodInput;
++
++afterEach(() => vi.unstubAllGlobals());
++
++describe('projectFireQuad (pure projection)', () => {
++  const bbox: BBox = { west: -10, south: 5, east: 20, north: 35 };
++
++  it('maps bbox corners to maplibre MercatorCoordinate values in NW/NE/SW/SE TRIANGLE_STRIP order', () => {
++    const nw = maplibregl.MercatorCoordinate.fromLngLat({ lng: bbox.west, lat: bbox.north });
++    const se = maplibregl.MercatorCoordinate.fromLngLat({ lng: bbox.east, lat: bbox.south });
++    const result = projectFireQuad(bbox);
++    expect([...result.quad]).toEqual([nw.x, nw.y, se.x, nw.y, nw.x, se.y, se.x, se.y]);
++    expect(result.mercWest).toBe(nw.x);
++    expect(result.mercEast).toBe(se.x);
++  });
++
++  it('converts latNorth/latSouth to radians from the bbox north/south edges', () => {
++    const result = projectFireQuad(bbox);
++    expect(result.latNorth).toBeCloseTo(bbox.north * DEG2RAD, 12);
++    expect(result.latSouth).toBeCloseTo(bbox.south * DEG2RAD, 12);
++  });
++
++  it('fails a north/south inversion regression: latNorth/latSouth must not be swapped', () => {
++    const result = projectFireQuad(bbox);
++    // The misplaced-raster regression this card exists to catch: if north/south
++    // were swapped, latNorth would equal the SOUTH edge in radians instead.
++    expect(result.latNorth).not.toBeCloseTo(bbox.south * DEG2RAD, 6);
++    expect(result.latSouth).not.toBeCloseTo(bbox.north * DEG2RAD, 6);
++    expect(result.latNorth).toBeGreaterThan(result.latSouth);
++    // Web-mercator y increases southward, so the NW corner (north) must have a
++    // smaller y than the SE corner (south) — a swap would invert this too.
++    expect(result.quad[1]).toBeLessThan(result.quad[5]);
++  });
++
++  it('re-projects to a different bbox on demand (setGrid re-anchoring is behavior-preserving)', () => {
++    const other: BBox = { west: 100, south: -40, east: 101, north: -39 };
++    const a = projectFireQuad(bbox);
++    const b = projectFireQuad(other);
++    expect(b.latNorth).not.toBeCloseTo(a.latNorth, 3);
++    expect(b.mercWest).not.toBeCloseTo(a.mercWest, 3);
++  });
++});
++
++describe('row-to-texture-V orientation (row 0 = north)', () => {
++  it('places grid row 0 cells at the front of the uploaded pixel buffer, matching latNorth', () => {
++    const bbox: BBox = { west: 0, south: -20, east: 1, north: 40 };
++    const sim = engine(3, 2, bbox);
++    const { gl, texImage2D } = createFakeGl();
++    const { scheduled } = stubScheduling();
++    const layer = new FireRasterLayer(() => sim, () => 'base', () => null, () => '1h');
++    layer.onAdd({ triggerRepaint: vi.fn() } as never, gl as never);
++    sim.grid.state[0] = CellState.Burned; // row 0, col 0
++    sim.grid.state[5] = CellState.Burned; // row 2, col 1 (last cell)
++    layer.setGrid(sim.grid);
++    scheduled[0](0);
++
++    const pixels: Uint8Array = texImage2D.mock.calls[0][8];
++    const expected = new Uint8Array(sim.grid.size * 4);
++    for (let i = 0; i < sim.grid.size; i++) writeRasterCell(sim, i, 'base', null, expected);
++    // Row 0 (north, per grid.ts) occupies pixel buffer offset 0; the fragment
++    // shader samples ty=0 at lat=latNorth, so this ties CPU row order to the
++    // projection's north edge without depending on WebGL rendering.
++    expect([...pixels.slice(0, 8)]).toEqual([...expected.slice(0, 8)]);
++    expect([...pixels]).toEqual([...expected]);
++    const projection = projectFireQuad(bbox);
++    expect(projection.latNorth).toBeCloseTo(bbox.north * DEG2RAD, 12);
++  });
++});
++
++describe('reset and invalidation lifecycle', () => {
++  it('full invalidation repaints every cell for a crafted engine state', () => {
++    const sim = engine(3, 3);
++    sim.grid.state[0] = CellState.Burned;
++    sim.grid.state[4] = CellState.Burning;
++    sim.grid.ignitionTick[4] = sim.tick;
++    const { gl, texImage2D } = createFakeGl();
++    const { scheduled } = stubScheduling();
++    const layer = new FireRasterLayer(() => sim, () => 'base', () => null, () => '1h');
++    layer.onAdd({ triggerRepaint: vi.fn() } as never, gl as never);
++    layer.setGrid(sim.grid);
++    scheduled[0](0);
++
++    const pixels: Uint8Array = texImage2D.mock.calls[0][8];
++    const expected = new Uint8Array(sim.grid.size * 4);
++    for (let i = 0; i < sim.grid.size; i++) writeRasterCell(sim, i, 'base', null, expected);
++    expect([...pixels]).toEqual([...expected]);
++    expect(layer.stats.fullUploads).toBe(1);
++  });
++
++  it('setGrid re-anchors geometry AND fully repaints when the grid is replaced', () => {
++    const first = engine(2, 2, { west: 0, south: 0, east: 1, north: 1 });
++    const second = engine(3, 5, { west: 10, south: 10, east: 12, north: 12 });
++    const { gl, texImage2D } = createFakeGl();
++    const { scheduled } = stubScheduling();
++    let current = first;
++    const layer = new FireRasterLayer(() => current, () => 'base', () => null, () => '1h');
++    layer.onAdd({ triggerRepaint: vi.fn() } as never, gl as never);
++    layer.setGrid(first.grid);
++    scheduled[0](0);
++    expect(layer.stats.fullUploads).toBe(1);
++
++    current = second;
++    layer.setGrid(second.grid);
++    scheduled.at(-1)!(16);
++
++    // A dimension change forces a fresh texImage2D allocation (fullUploads
++    // again), never a partial band update — proven by the pixel content
++    // below, independent of which GL call performed the upload.
++    expect(layer.stats.fullUploads).toBe(2);
++    const lastCall = texImage2D.mock.calls.at(-1)!;
++    const pixels: Uint8Array = lastCall[8];
++    const expected = new Uint8Array(second.grid.size * 4);
++    for (let i = 0; i < second.grid.size; i++) writeRasterCell(second, i, 'base', null, expected);
++    expect([...pixels]).toEqual([...expected]);
++
++    const projection = projectFireQuad(second.grid.bbox);
++    expect(projection.latNorth).toBeCloseTo(12 * DEG2RAD, 12);
++  });
++
++  it('paints a subsequent tick incrementally, leaving untouched cells alone', () => {
++    const sim = engine(3, 3);
++    const { gl, texImage2D } = createFakeGl();
++    const { scheduled } = stubScheduling();
++    const layer = new FireRasterLayer(() => sim, () => 'base', () => null, () => '1h');
++    layer.onAdd({ triggerRepaint: vi.fn() } as never, gl as never);
++    layer.setGrid(sim.grid);
++    scheduled[0](0);
++    const pixels: Uint8Array = texImage2D.mock.calls[0][8];
++    const untouchedBefore = [...pixels.slice(8 * 4, 9 * 4)]; // cell 8, never ignited
++
++    expect(sim.ignite(1, 1)).toBe(true); // cell 4, center
++    layer.tickUpdate();
++    scheduled.at(-1)!(32);
++
++    const untouchedAfter = [...pixels.slice(8 * 4, 9 * 4)];
++    expect(untouchedAfter).toEqual(untouchedBefore);
++    const expected = cellColor(sim, 4);
++    expect([...pixels.slice(4 * 4, 5 * 4)]).toEqual(expected);
++  });
++});
++
++describe('burning → burned transitions', () => {
++  it('a cell that burns out between paints renders the burned color afterward; a still-burning cell stays in the burning family', () => {
++    const sim = engine(2, 2);
++    const { gl, texImage2D } = createFakeGl();
++    const { scheduled } = stubScheduling();
++    const layer = new FireRasterLayer(() => sim, () => 'base', () => null, () => '1h');
++    layer.onAdd({ triggerRepaint: vi.fn() } as never, gl as never);
++    layer.setGrid(sim.grid);
++    scheduled[0](0);
++    const pixels: Uint8Array = texImage2D.mock.calls[0][8];
++
++    expect(sim.ignite(0, 0)).toBe(true); // cell 0 — will be forced to burn out
++    expect(sim.ignite(1, 1)).toBe(true); // cell 3 — left to burn normally
++    sim.grid.burnTimer[0] = 1; // crafted: exactly one more step exhausts residence
++    layer.tickUpdate();
++    scheduled.at(-1)!(16);
++
++    const preStep = cellColor(sim, 0);
++    expect([...pixels.slice(0, 4)]).toEqual(preStep);
++    expect(pixels[3]).toBe(255); // burning is always opaque
++
++    sim.step();
++    expect(sim.grid.state[0]).toBe(CellState.Burned);
++    expect(sim.grid.state[3]).toBe(CellState.Burning);
++    layer.tickUpdate();
++    scheduled.at(-1)!(48);
++
++    const burnedExpected = cellColor(sim, 0);
++    const stillBurningExpected = cellColor(sim, 3);
++    expect([...pixels.slice(0, 4)]).toEqual(burnedExpected);
++    expect([...pixels.slice(12, 16)]).toEqual(stillBurningExpected);
++    // Design-agnostic family distinction: burned and burning render differently.
++    expect([...pixels.slice(0, 4)]).not.toEqual([...pixels.slice(12, 16)]);
++  });
++});
++
++describe('hidden-tab scheduling', () => {
++  it('defers upload work while hidden, coalesces missed updates, and flushes exactly once when visible', () => {
++    const sim = engine(4, 3); // 12 cells; rows 1 and 3 used below
++    const { gl, texImage2D, texSubImage2D } = createFakeGl();
++    const { scheduled, timers, visibilityHandlers, documentRef } = stubScheduling();
++    const layer = new FireRasterLayer(() => sim, () => 'base', () => null, () => '1h');
++    layer.onAdd({ triggerRepaint: vi.fn() } as never, gl as never);
++    layer.setGrid(sim.grid);
++    scheduled[0](0); // initial full upload flushes while visible
++    const pixels: Uint8Array = texImage2D.mock.calls[0][8];
++    texImage2D.mockClear();
++    texSubImage2D.mockClear();
++
++    documentRef.hidden = true;
++    expect(sim.ignite(1, 0)).toBe(true); // row 1, index 3
++    layer.tickUpdate();
++    expect(timers).toHaveLength(1); // hidden branch: window.setTimeout, not RAF
++    expect(scheduled).toHaveLength(1); // no new RAF scheduled
++    expect(texImage2D).not.toHaveBeenCalled();
++    expect(texSubImage2D).not.toHaveBeenCalled(); // tickUpdate schedules no upload work while hidden
++
++    expect(sim.ignite(3, 2)).toBe(true); // row 3, index 11
++    layer.tickUpdate();
++    expect(timers).toHaveLength(1); // coalesced: still only the one pending flush
++    expect(texImage2D).not.toHaveBeenCalled();
++    expect(texSubImage2D).not.toHaveBeenCalled();
++
++    documentRef.hidden = false;
++    expect(visibilityHandlers).toHaveLength(1);
++    visibilityHandlers[0](); // visibilitychange -> visible
++    // A flush is already in flight; visibilitychange must not double-schedule.
++    expect(timers).toHaveLength(1);
++    expect(scheduled).toHaveLength(1);
++    expect(texImage2D).not.toHaveBeenCalled();
++    expect(texSubImage2D).not.toHaveBeenCalled();
++
++    timers[0]!.fn(); // the pending hidden-flush timer fires
++    expect(texImage2D.mock.calls.length + texSubImage2D.mock.calls.length).toBe(1); // exactly one flush
++
++    const expected3 = cellColor(sim, 3);
++    const expected11 = cellColor(sim, 11);
++    expect([...pixels.slice(3 * 4, 4 * 4)]).toEqual(expected3); // reflects all missed updates
++    expect([...pixels.slice(11 * 4, 12 * 4)]).toEqual(expected11);
++  });
++});
++
++describe('WebGL resource cleanup and re-add', () => {
++  it('onRemove deletes the texture, position buffer, every cached program, and detaches the visibilitychange listener', () => {
++    const sim = engine();
++    const { gl, deleteTexture, deleteBuffer, deleteProgram } = createFakeGl();
++    const { addEventListener, removeEventListener } = stubScheduling();
++    const layer = new FireRasterLayer(() => sim, () => 'base', () => null, () => '1h');
++    const map = { triggerRepaint: vi.fn() } as never;
++    layer.onAdd(map, gl as never);
++    layer.setGrid(sim.grid);
++    layer.render(gl as never, { ...RENDER_OPTIONS, shaderData: { ...RENDER_OPTIONS.shaderData, variantName: 'a' } });
++    layer.render(gl as never, { ...RENDER_OPTIONS, shaderData: { ...RENDER_OPTIONS.shaderData, variantName: 'b' } });
++    expect(gl.createProgram).toHaveBeenCalledTimes(2);
++    const addedHandler = addEventListener.mock.calls[0][1];
++
++    layer.onRemove(map, gl as never);
++
++    expect(deleteTexture).toHaveBeenCalledWith({ id: 'tex' });
++    expect(deleteBuffer).toHaveBeenCalledWith({ id: 'buf' });
++    expect(deleteProgram).toHaveBeenCalledTimes(2);
++    expect(removeEventListener).toHaveBeenCalledWith('visibilitychange', addedHandler);
++  });
++
++  it('onAdd after onRemove reinitializes and renders without stale handles', () => {
++    const sim = engine();
++    const { gl } = createFakeGl();
++    stubScheduling();
++    const layer = new FireRasterLayer(() => sim, () => 'base', () => null, () => '1h');
++    const map = { triggerRepaint: vi.fn() } as never;
++    layer.onAdd(map, gl as never);
++    layer.setGrid(sim.grid);
++    layer.render(gl as never, RENDER_OPTIONS);
++    layer.onRemove(map, gl as never);
++
++    expect(() => layer.onAdd(map, gl as never)).not.toThrow();
++    expect(gl.createTexture).toHaveBeenCalledTimes(2);
++    expect(gl.createBuffer).toHaveBeenCalledTimes(2);
++    // Grid dimensions are retained across onRemove/onAdd, so a fresh texture
++    // upload is scheduled immediately rather than waiting for another setGrid.
++    expect(() => layer.render(gl as never, RENDER_OPTIONS)).not.toThrow();
++    expect(gl.createProgram).toHaveBeenCalledTimes(2); // program cache was cleared, rebuilt fresh
++  });
++});
+diff --git a/src/ui/fireLayer.ts b/src/ui/fireLayer.ts
+index 20e4811..386c34c 100644
+--- a/src/ui/fireLayer.ts
++++ b/src/ui/fireLayer.ts
+@@ -1,5 +1,5 @@
+ import maplibregl from 'maplibre-gl';
+-import { CellState, FUEL_GROUPS, FUEL_MODELS } from '../engine/types';
++import { CellState, FUEL_GROUPS, FUEL_MODELS, type BBox } from '../engine/types';
+ import type { SimulationEngine } from '../engine/engine';
+ import { CrownClassification } from '../engine/crown';
+ import type { SimGrid } from '../engine/grid';
+@@ -117,6 +117,34 @@ const OPACITY = 0.92;
+ const HIDDEN_FLUSH_MS = 150;
+ const DEG2RAD = Math.PI / 180;
+ 
++/** Mercator quad corners + latitude bounds for a bbox — TRIANGLE_STRIP order NW, NE, SW, SE. */
++export interface FireQuadProjection {
++  readonly quad: readonly [number, number, number, number, number, number, number, number];
++  readonly mercWest: number;
++  readonly mercEast: number;
++  readonly latNorth: number;
++  readonly latSouth: number;
++}
++
++/**
++ * Pure projection of a bbox to the fire layer's screen quad + latitude
++ * bounds. Row 0 of the grid (the NORTH edge, see grid.ts) is what the
++ * fragment shader samples at `latNorth` — swapping north/south here
++ * misplaces the raster onto the mirrored latitude.
++ */
++export function projectFireQuad(bbox: BBox): FireQuadProjection {
++  const { west, south, east, north } = bbox;
++  const nw = maplibregl.MercatorCoordinate.fromLngLat({ lng: west, lat: north });
++  const se = maplibregl.MercatorCoordinate.fromLngLat({ lng: east, lat: south });
++  return {
++    quad: [nw.x, nw.y, se.x, nw.y, nw.x, se.y, se.x, se.y],
++    mercWest: nw.x,
++    mercEast: se.x,
++    latNorth: north * DEG2RAD,
++    latSouth: south * DEG2RAD,
++  };
++}
++
+ const VERTEX_BODY = `
+ in vec2 a_pos;
+ out vec2 v_merc;
+@@ -290,15 +318,12 @@ export class FireRasterLayer implements maplibregl.CustomLayerInterface {
+       this.prevBurning = new Int32Array(grid.size);
+     }
+     this.prevBurningCount = 0;
+-    const { west, south, east, north } = grid.bbox;
+-    const nw = maplibregl.MercatorCoordinate.fromLngLat({ lng: west, lat: north });
+-    const se = maplibregl.MercatorCoordinate.fromLngLat({ lng: east, lat: south });
+-    // TRIANGLE_STRIP: NW, NE, SW, SE
+-    this.quad.set([nw.x, nw.y, se.x, nw.y, nw.x, se.y, se.x, se.y]);
+-    this.mercWest = nw.x;
+-    this.mercEast = se.x;
+-    this.latNorth = north * DEG2RAD;
+-    this.latSouth = south * DEG2RAD;
++    const projection = projectFireQuad(grid.bbox);
++    this.quad.set(projection.quad);
++    this.mercWest = projection.mercWest;
++    this.mercEast = projection.mercEast;
++    this.latNorth = projection.latNorth;
++    this.latSouth = projection.latSouth;
+     this.quadDirty = true;
+     this.invalidate();
+   }
