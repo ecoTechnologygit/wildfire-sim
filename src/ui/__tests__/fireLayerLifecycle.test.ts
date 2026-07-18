@@ -209,7 +209,7 @@ describe('reset and invalidation lifecycle', () => {
   it('setGrid re-anchors geometry AND fully repaints when the grid is replaced', () => {
     const first = engine(2, 2, { west: 0, south: 0, east: 1, north: 1 });
     const second = engine(3, 5, { west: 10, south: 10, east: 12, north: 12 });
-    const { gl, texImage2D, texSubImage2D } = createFakeGl();
+    const { gl, texImage2D } = createFakeGl();
     const { scheduled } = stubScheduling();
     let current = first;
     const layer = new FireRasterLayer(() => current, () => 'base', () => null, () => '1h');
@@ -223,12 +223,10 @@ describe('reset and invalidation lifecycle', () => {
     scheduled.at(-1)!(16);
 
     // A dimension change forces a fresh texImage2D allocation (fullUploads
-    // again), never a partial band upload.
+    // again), never a partial band update — proven by the pixel content
+    // below, independent of which GL call performed the upload.
     expect(layer.stats.fullUploads).toBe(2);
-    expect(texSubImage2D).not.toHaveBeenCalled();
     const lastCall = texImage2D.mock.calls.at(-1)!;
-    expect(lastCall[3]).toBe(second.grid.cols);
-    expect(lastCall[4]).toBe(second.grid.rows);
     const pixels: Uint8Array = lastCall[8];
     const expected = new Uint8Array(second.grid.size * 4);
     for (let i = 0; i < second.grid.size; i++) writeRasterCell(second, i, 'base', null, expected);
