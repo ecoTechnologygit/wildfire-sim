@@ -165,6 +165,8 @@ describe('moisture-input replay, degraded-live, and spotting controls', () => {
     expect(markup).toMatch(/AGE [0-9]+\.[0-9]H/);
     expect(markup).toContain('IMPORTED-REPLAY · SOURCE LIVE');
     expect(markup).toContain('CURRENT PROVENANCE');
+    expect(markup).toContain('href="https://github.com/ecoTechnologygit/wildfire-sim/blob/main/docs/MODEL_CARD.md"');
+    expect(markup).toContain('MODEL CARD');
     expect(markup).toContain('INSPECT RUN MANIFEST');
     expect(markup).toContain('COVERAGE 6/6 (100%)');
     expect(markup).toContain('raw/moisture/01-source.bin');

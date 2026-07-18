@@ -2,6 +2,8 @@ import { useSimStore } from '../../state/store';
 import { Slider } from '../controls/Slider';
 import { FBFM40_ALBINI_APPROXIMATION_DISCLOSURE } from '../../engine/spotting';
 const UNAVAILABLE_SPOTTING = { mode: 'unavailable' as const, detail: 'LF2024 EVT eligibility unavailable', eligibleCells: 0, uncalibratedCells: 0 };
+/** Static pointer to the model card's methodology/disclosures/licensing — no bundled markdown renderer. */
+const MODEL_CARD_URL = 'https://github.com/ecoTechnologygit/wildfire-sim/blob/main/docs/MODEL_CARD.md';
 
 export function SimulationPanel() {
   const mode = useSimStore((s) => s.mode);
@@ -98,6 +100,9 @@ export function SimulationPanel() {
             </span>
             <span className="badge badge-ready">VERIFIED</span>
           </div>
+          <p className="panel-note">
+            Methodology, disclosures, and data-source licensing: <a href={MODEL_CARD_URL} target="_blank" rel="noreferrer">MODEL CARD</a>.
+          </p>
           <details className="manifest-inspector">
             <summary>INSPECT RUN MANIFEST</summary>
             <div className="ctl-row">
