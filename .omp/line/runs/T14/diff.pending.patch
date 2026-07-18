@@ -1,0 +1,1174 @@
+d7ad8db T14: plan/decision/handoff run artifacts
+039f0ac T14: tests for persisted fire outputs, flame length, and UI/store wiring
+30df8a9 T14: FIRE OUTPUTS display mode — raster, legend, hover, export
+02170a6 T14: persist head-fire ROS and Byram intensity on SimGrid, write-once
+
+diff --git a/.omp/line/runs/T14/decision.md b/.omp/line/runs/T14/decision.md
+new file mode 100644
+index 0000000..52c6d77
+--- /dev/null
++++ b/.omp/line/runs/T14/decision.md
+@@ -0,0 +1,85 @@
++# T14 — FIRE OUTPUTS display mode: decisions
++
++## Write-once persistence guard
++Used the NaN value itself as the "not yet evaluated" sentinel (both new
++arrays are `Float32Array(...).fill(NaN)`) rather than a separate boolean/tick
++flag. `resetFires()` NaN-fills them back. Guard: `if
++(Number.isNaN(grid.headFireRosMPerMin[from])) { ...write both... }`. This is
++simpler than mirroring `crownEvaluationTick`'s int32 `-1` sentinel literally
++(crownEvaluationTick is NOT itself write-once — it's overwritten every source
++evaluation, since it's a diagnostic recency marker) — the card's reference to
++that pattern is about the *sentinel-then-check* idiom, not a claim that
++`crownEvaluationTick` itself is write-once. NaN is a cleaner sentinel here
++because the persisted quantity is itself a float and "no data" must be
++distinguishable from any real (including zero) value — NaN does that for
++free and composes correctly through every downstream arithmetic derivation
++(NaN propagates to arrival/flameLength without extra branching).
++
++## FIRE OUTPUTS bypasses fire-state rendering precedence
++`writeRasterCell`'s existing precedence (Burning always ember-colors, Burned
++always the fixed dark tint, *regardless of mode*) would make an 'outputs'
++mode indistinguishable from 'base' — the whole point is to color already-
++burned/burning cells by quantity. Rather than thread a new condition through
++every existing branch, added a single early-return `if (mode === 'outputs')
++{ writeFireOutputsColor(...); return; }` at the top, before the Burning/Burned
++checks. Every other mode's code path is completely untouched (byte-identical
++control flow), which is what the "live behavior unchanged outside the mode"
++acceptance criterion demands and what the existing fireLayer.test.ts/
++fireLayerLifecycle.test.ts suites (unmodified, still green) verify.
++
++## Ramp domains are fixed, documented approximations — not dynamic scans
++Elevation's "local scale" is computed once from a full grid scan because
++elevation is static per generation. Fire-outputs quantities are NOT static —
++they grow as the fire progresses — so a one-time scan at generation-ready
++would be wrong (everything NaN at tick 0) and a per-paint full-grid scan
++would violate the "allocation/cost-free UI painting" pattern established by
++the incremental fireLayer architecture. Instead:
++- Arrival's ceiling is `engine.tick * minutesPerTick` (elapsed sim time) —
++  free, already read every paint call, and always correct (nothing can have
++  arrived later than "now").
++- Intensity/ROS/duration/flameLength use fixed literature-grounded ceilings
++  (NWCG PMS 410-1's highest tabulated class for intensity/flameLength;
++  `ROS_CLASS_M_PER_MIN.EX` — already an in-repo citable constant — for ROS;
++  a generous 60-minute cap for duration) with clip-to-top-color beyond the
++  ceiling, exactly like `MOISTURE_SCALES`'s fixed 85/60/40% domains already
++  do. These are **visualization-only**; hover and export always return exact,
++  un-clipped values regardless of ramp domain choices.
++
++## Legend's `simMinutes` selector is mode-gated to avoid a tick-rate re-render regression
++Naively selecting `state.stats.simMinutes` for the arrival ramp ceiling would
++make `<Legend>` re-render on every simulation tick (stats is a fresh object
++every tick) even outside FIRE OUTPUTS mode — a real, avoidable regression to
++"live behavior unchanged outside the mode." Selector returns `0` (a stable
++value) whenever `displayMode !== 'outputs'`, so zustand's `Object.is` check
++sees no change and skips the re-render outside the new mode.
++
++## Color ramp reuses `elevationLayer.ts`'s Viridis LUT
++No new color table. `elevationLutIndex`/`VIRIDIS_LUT`/`viridisCss` are
++already exported, tested, and byte-quantized; fire-outputs values just map
++through the same 0–255 LUT index with a per-quantity 0..domainMax range.
++
++## GeoJSON export reuses `runManifest.ts`'s `canonicalJson`
++Rather than write a bespoke deterministic serializer, reused the app's one
++existing canonical-JSON function (sorted object keys, non-finite numbers
++rejected) — the same one `canonicalDetectionSnapshot`/`exportEnsembleManifest`
++already use. `canonicalFireOutputsGeoJSON` is a one-line wrapper matching
++`canonicalDetectionSnapshot`'s exact shape (an established, non-tiny-function
++exception: exported name is a stable domain concept, public API used by
++store.ts and tests).
++
++## Export action is store-only, not wired to a UI download button
++`exportEnsembleManifest()`/`exportDetectionSnapshot()` are both, today,
++store-level-only actions with no UI download button anywhere in the
++codebase (verified — no callsite outside store.ts and their tests).
++`exportFireOutputsGeoJSON()` follows the identical precedent: the task card
++requires "export emits a deterministic GeoJSON FeatureCollection," which is
++fully satisfied and tested at the store/pure-function layer. Adding a new UI
++download affordance would be scope beyond both the card and the established
++pattern for the two existing export actions.
++
++## `fireOutputValuesAt` builds an explicit typed literal, not a cast
++Initially wrote `{} as Record<FireOutputQuantity, number>` (mirroring an
++existing `store.ts` pattern at two call sites) but the project's
++`ts-no-inline-cast-access` rule fired on it. Rewrote as an explicit 5-field
++object literal — no cast, every field individually type-checked, and
++arguably clearer than a loop for a fixed 5-quantity record.
+diff --git a/.omp/line/runs/T14/handoff.md b/.omp/line/runs/T14/handoff.md
+new file mode 100644
+index 0000000..c85fb4b
+--- /dev/null
++++ b/.omp/line/runs/T14/handoff.md
+@@ -0,0 +1,25 @@
++# T14 — FIRE OUTPUTS display mode: handoff
++
++- `SimGrid.headFireRosMPerMin`/`firelineIntensityMWPerM` are write-once via a
++  NaN sentinel — never add a second write site in engine.ts Phase 2, and
++  never "helpfully" overwrite them elsewhere; `resetFires()` is the only
++  reset path (NaN-fill).
++- `writeRasterCell(engine, index, mode, ..., fireOutputQuantity)` early-
++  returns for `mode === 'outputs'` *before* the Burning/Burned precedence —
++  that's intentional (outputs must color already-ignited cells regardless of
++  current CellState). Don't move fire-state checks above it.
++- All five quantities' exact-value logic lives in ONE place —
++  `src/ui/fireOutputsLayer.ts`'s `fireOutputValue`/`fireOutputValuesAt`.
++  Raster color, Legend ramp/hover, and GeoJSON export all call through it;
++  don't reimplement the arrival/duration/flameLength derivations elsewhere.
++- Ramp domains (`domainMaxFor`) are visualization-only fixed ceilings with
++  clip-to-top-color beyond them — exact values are always available via
++  hover/export regardless. If a future task wants a dynamic/adaptive domain,
++  it needs a new mechanism (current fireLayer incremental-paint architecture
++  has no per-tick full-grid scan to hang it off).
++- `exportFireOutputsGeoJSON()`/hover actions follow the
++  `exportEnsembleManifest`/`exportDetectionSnapshot` precedent: store-level
++  only, no UI download button exists for any of the three today.
++- T7 (historical replay) is still blocked/unbuilt; this card only guarantees
++  the arrival export is a stable documented contract for it to later
++  consume — no scoring code was touched.
+diff --git a/.omp/line/runs/T14/plan.md b/.omp/line/runs/T14/plan.md
+new file mode 100644
+index 0000000..5c34c0b
+--- /dev/null
++++ b/.omp/line/runs/T14/plan.md
+@@ -0,0 +1,61 @@
++# T14 — FIRE OUTPUTS display mode: plan
++
++## Approach
++Follow the moisture/MoistureClass two-level DisplayMode precedent exactly
++(Legend.tsx MODES + sub-selector, fireLayer.ts writeRasterCell branch,
++store.ts DisplayMode union + gating). Persist two Float32Arrays on SimGrid
++(head-fire ROS, Byram intensity) with a write-once NaN-sentinel guard in
++engine.ts Phase 2 — the same tick/values crown/ember diagnostics already
++compute and trust, so zero new physics and zero new per-tick allocations.
++Derive arrival/flameLength/duration purely at render/export time in a new
++`src/ui/fireOutputsLayer.ts` module (moistureLayer.ts pattern) that the
++raster layer, Legend, hover readout, and GeoJSON export all share.
++
++## Files to touch
++- `src/engine/grid.ts` — two new eager NaN-filled Float32Arrays.
++- `src/engine/engine.ts` — write-once persistence in Phase 2 (NaN sentinel
++  guard, mirrors the crownEvaluationTick == -1 pattern); NaN-reset in
++  `resetFires()`.
++- `src/engine/rothermel.ts` — `flameLengthM(intensityKWPerM)` + Byram (1959)
++  citation constant, adjacent to the existing Byram intensity seam.
++- NEW `src/ui/fireOutputsLayer.ts` — quantity descriptors/units/formulas,
++  `fireOutputValue`/`fireOutputValuesAt` (exact per-cell values, no engine
++  mutation), `writeFireOutputsColor` (Viridis LUT reuse from
++  elevationLayer.ts), `fireOutputLegendTicks`, `fireOutputsFeatureCollection`
++  + `canonicalFireOutputsGeoJSON` (reuses `runManifest.ts`'s `canonicalJson`
++  for deterministic serialization, same as `canonicalDetectionSnapshot`).
++- `src/ui/fireLayer.ts` — `writeRasterCell` gains an early-return 'outputs'
++  branch (bypasses the Burning/Burned fire-state precedence, since outputs
++  must color already-burned cells too); `FireRasterLayer` threads a
++  `fireOutputQuantityRef` getter through to `paintCell`.
++- `src/state/store.ts` — `DisplayMode` gains `'outputs'`; new
++  `fireOutputQuantity`/`hoveredFireOutputCell` state + `setFireOutputQuantity`/
++  `setHoveredFireOutputsAtLngLat`/`clearHoveredFireOutputs`/
++  `exportFireOutputsGeoJSON` actions; `setDisplayMode`'s published-generation
++  gate extended to include `'outputs'` (same clause as elevation/moisture).
++- `src/ui/Legend.tsx` — FIRE OUTPUTS mode radio + quantity sub-selector +
++  ramp/units/citation + hover readout block.
++- `src/ui/MapView.tsx` — `fireOutputQuantity` getter into `FireRasterLayer`;
++  `mousemove`/`mouseout` hover wiring gated on `displayMode === 'outputs'`.
++- `src/styles/global.css` — two small text rules for the formula/hover lines.
++- Tests: `engine.test.ts` (write-once/reset/no-data/final-tick-edge/head-fire
++  vs per-pair distinction), `rothermel.test.ts` (Byram flame-length anchor
++  pins + monotonicity + NaN), NEW `fireOutputsLayer.test.ts` (values, color,
++  legend ticks, GeoJSON shape/determinism/NaN-omission), `Legend.test.ts`
++  (mode switching, sub-selector, citation, hover readout), NEW
++  `storeFireOutputs.test.ts` (store wiring, hover, export, reset).
++
++## Test plan
++- Engine: NaN until first source tick, write-once never overwritten while
++  burning, final-tick edge (ignited-but-unevaluated cell stays NaN),
++  resetFires() NaN-fill, persisted value matches an independently
++  recomputed head-fire ROS/intensity and diverges from an off-axis
++  directional ROS (proves it's the head-fire quantity, not a per-pair one).
++- Rothermel: flame length pinned against 2 published NWCG PMS 410-1 anchor
++  pairs (10% tolerance — the table itself rounds to the nearest foot),
++  strict monotonicity, NaN propagation, and the full Byram ROS→intensity→
++  flame-length composition chain.
++- UI/store: mode+sub-selector switching, legend units/citation per quantity,
++  no-data (alpha 0) vs ramp color (alpha 225), hover exact values with
++  explicit "NO DATA" for NaN, GeoJSON determinism/valid-JSON/NaN-omission/
++  center-point-only-for-ignited-cells, export reflects resetFires().
+diff --git a/src/engine/__tests__/engine.test.ts b/src/engine/__tests__/engine.test.ts
+index fc15baf..c27c782 100644
+--- a/src/engine/__tests__/engine.test.ts
++++ b/src/engine/__tests__/engine.test.ts
+@@ -20,6 +20,7 @@ import {
+   type EnvironmentState,
+   type SimTuning,
+ } from '../types';
++import { byramFirelineIntensityMWPerM, midflameWindSpeedMps, rothermelSpreadRateMPerMin } from '../rothermel';
+ 
+ const SIZE = 48;
+ 
+@@ -379,3 +380,78 @@ describe('fire-state and incremental tick contracts', () => {
+     expect(pinned.tuning.minutesPerTick).toBe(1);
+   });
+ });
++
++describe('T14 persisted fire outputs (head-fire ROS + Byram intensity)', () => {
++  it('is NaN until first source evaluation, then is written exactly once and never overwritten while the cell keeps burning', () => {
++    const sim = makeEngine({ env: { windSpeedMps: 4, windFromDeg: 270 } });
++    const idx = sim.grid.idx(10, 10);
++    expect(Number.isNaN(sim.grid.headFireRosMPerMin[idx])).toBe(true);
++    expect(Number.isNaN(sim.grid.firelineIntensityMWPerM[idx])).toBe(true);
++
++    expect(sim.ignite(10, 10)).toBe(true);
++    // ignite() alone never evaluates a source — only step() Phase 2 does.
++    expect(Number.isNaN(sim.grid.headFireRosMPerMin[idx])).toBe(true);
++    expect(Number.isNaN(sim.grid.firelineIntensityMWPerM[idx])).toBe(true);
++
++    sim.step();
++    const ros = sim.grid.headFireRosMPerMin[idx];
++    const intensity = sim.grid.firelineIntensityMWPerM[idx];
++    expect(ros).toBeGreaterThan(0);
++    expect(intensity).toBeGreaterThan(0);
++
++    const ticks = sim.burnTicksFor(sim.grid.fuel[idx]);
++    for (let t = 1; t < ticks; t++) sim.step();
++    expect(sim.grid.headFireRosMPerMin[idx]).toBe(ros);
++    expect(sim.grid.firelineIntensityMWPerM[idx]).toBe(intensity);
++  });
++
++  it('final-tick edge: a cell ignited on the very last executed tick has arrival (ignitionTick set) but no persisted ROS/intensity yet', () => {
++    const sim = makeEngine({ seed: 11, env: { windSpeedMps: 8, windFromDeg: 270 }, tuning: { spreadScale: 1000, maxSpreadProb: 1 } });
++    igniteBlock(sim, 24, 24);
++    let freshlyIgnited: number | null = null;
++    for (let tick = 0; tick < 40 && freshlyIgnited === null; tick++) {
++      sim.step();
++      for (let i = 0; i < sim.grid.size; i++) {
++        if (sim.grid.ignitionTick[i] === sim.tick - 1 && Number.isNaN(sim.grid.headFireRosMPerMin[i])) {
++          freshlyIgnited = i;
++          break;
++        }
++      }
++    }
++    expect(freshlyIgnited).not.toBeNull();
++    expect(sim.grid.ignitionTick[freshlyIgnited!]).not.toBe(-1);
++    expect(Number.isNaN(sim.grid.headFireRosMPerMin[freshlyIgnited!])).toBe(true);
++    expect(Number.isNaN(sim.grid.firelineIntensityMWPerM[freshlyIgnited!])).toBe(true);
++  });
++
++  it('resetFires() restores NaN no-data for both persisted stores', () => {
++    const sim = makeEngine();
++    const idx = sim.grid.idx(10, 10);
++    sim.ignite(10, 10);
++    sim.step();
++    expect(sim.grid.headFireRosMPerMin[idx]).toBeGreaterThan(0);
++    expect(sim.grid.firelineIntensityMWPerM[idx]).toBeGreaterThan(0);
++    sim.resetFires();
++    expect(Number.isNaN(sim.grid.headFireRosMPerMin[idx])).toBe(true);
++    expect(Number.isNaN(sim.grid.firelineIntensityMWPerM[idx])).toBe(true);
++  });
++
++  it('persists the wind-aligned head-fire ROS/intensity — matches an independent recomputation and diverges from an off-axis directional ROS', () => {
++    const sim = makeEngine({ env: { windSpeedMps: 6, windFromDeg: 270 } }); // wind from west → toward east
++    const idx = sim.grid.idx(10, 10);
++    sim.ignite(10, 10);
++    sim.step();
++
++    const fuel = sim.grid.fuel[idx];
++    const midflame = midflameWindSpeedMps(fuel, 6);
++    const expectedHeadRos = rothermelSpreadRateMPerMin(fuel, 6, 7, 8, midflame, 1, 0, 0, 0, 1, 1, 0);
++    const expectedIntensity = byramFirelineIntensityMWPerM(fuel, 6, 7, 8, expectedHeadRos);
++    expect(sim.grid.headFireRosMPerMin[idx]).toBeCloseTo(expectedHeadRos, 5);
++    expect(sim.grid.firelineIntensityMWPerM[idx]).toBeCloseTo(expectedIntensity, 5);
++
++    // An off-wind-axis (north) directional ROS is the per-pair quantity T14 explicitly does NOT persist.
++    const offAxisRos = rothermelSpreadRateMPerMin(fuel, 6, 7, 8, midflame, 1, 0, 0, 0, 1, 0, 1);
++    expect(offAxisRos).toBeLessThan(expectedHeadRos);
++    expect(sim.grid.headFireRosMPerMin[idx]).not.toBeCloseTo(offAxisRos, 6);
++  });
++});
+diff --git a/src/engine/__tests__/rothermel.test.ts b/src/engine/__tests__/rothermel.test.ts
+index 18794bf..3e9b5f4 100644
+--- a/src/engine/__tests__/rothermel.test.ts
++++ b/src/engine/__tests__/rothermel.test.ts
+@@ -1,5 +1,5 @@
+ import { describe, expect, it } from 'vitest';
+-import { rothermelSpreadRateMPerMin } from '../rothermel';
++import { rothermelSpreadRateMPerMin, flameLengthM, byramFirelineIntensityMWPerM } from '../rothermel';
+ import { FBFM } from '../types';
+ 
+ /**
+@@ -112,3 +112,47 @@ describe('typed dead-fuel moisture weighting', () => {
+     expect(gr2TenHourPenalty).toBe(0);
+   });
+ });
++
++describe('T14 Byram (1959) flame-length relation', () => {
++  /**
++   * Anchor pairs from the NWCG Fireline Handbook Appendix B (PMS 410-1)
++   * fire-behavior interpretation table: I=100 and I=1,000 Btu ft⁻¹ s⁻¹ →
++   * flame length ≈4 ft and ≈11 ft. Converted to SI (1 Btu ft⁻¹ s⁻¹ =
++   * 1.055056/0.3048 kW/m ≈ 3.4615 kW/m; 1 ft = 0.3048 m). The table itself
++   * rounds to the nearest foot, so a 10% relative tolerance is generous but
++   * still catches a wrong exponent, wrong constant, or a unit-boundary bug.
++   */
++  const BTU_FT_S_TO_KW_PER_M = 1.055056 / 0.3048;
++  it.each([
++    [100 * BTU_FT_S_TO_KW_PER_M, 4 * 0.3048],
++    [1_000 * BTU_FT_S_TO_KW_PER_M, 11 * 0.3048],
++  ])('matches the NWCG PMS 410-1 anchor at %d kW/m within 10%%', (intensityKWPerM, expectedM) => {
++    const actual = flameLengthM(intensityKWPerM);
++    expect(Math.abs(actual - expectedM) / expectedM).toBeLessThan(0.10);
++  });
++
++  it('is strictly monotonically increasing in intensity', () => {
++    const low = flameLengthM(100);
++    const mid = flameLengthM(1_000);
++    const high = flameLengthM(3_500);
++    expect(low).toBeLessThan(mid);
++    expect(mid).toBeLessThan(high);
++  });
++
++  it('is explicit NaN no-data for NaN, zero, negative, or infinite intensity', () => {
++    expect(Number.isNaN(flameLengthM(Number.NaN))).toBe(true);
++    expect(Number.isNaN(flameLengthM(0))).toBe(true);
++    expect(Number.isNaN(flameLengthM(-5))).toBe(true);
++    expect(Number.isNaN(flameLengthM(Number.POSITIVE_INFINITY))).toBe(true);
++  });
++
++  it('composes with the Byram I = H·w·R seam: increasing ROS strictly increases intensity, which strictly increases flame length', () => {
++    const rosLow = ros(FBFM.TL3, 6, 7, 8, 2, 1, 0, 0, 0, 1, 1, 0);
++    const rosHigh = ros(FBFM.TL3, 6, 7, 8, 8, 1, 0, 0, 0, 1, 1, 0);
++    expect(rosHigh).toBeGreaterThan(rosLow);
++    const intensityLow = byramFirelineIntensityMWPerM(FBFM.TL3, 6, 7, 8, rosLow);
++    const intensityHigh = byramFirelineIntensityMWPerM(FBFM.TL3, 6, 7, 8, rosHigh);
++    expect(intensityHigh).toBeGreaterThan(intensityLow);
++    expect(flameLengthM(intensityHigh * 1_000)).toBeGreaterThan(flameLengthM(intensityLow * 1_000));
++  });
++});
+diff --git a/src/engine/__tests__/storeFireOutputs.test.ts b/src/engine/__tests__/storeFireOutputs.test.ts
+new file mode 100644
+index 0000000..a8ba0e0
+--- /dev/null
++++ b/src/engine/__tests__/storeFireOutputs.test.ts
+@@ -0,0 +1,74 @@
++import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
++
++vi.mock('../data/usgs3dep', () => ({ usgs3depElevation: (onStatus?: (status: { mode: 'loading' | 'ready' | 'error'; detail: string }) => void) => ({ id: 'elevation-test', source: { name: 'USGS test', mode: 'live' as const }, fill(grid: { elevation: Float32Array }) { onStatus?.({ mode: 'loading', detail: 'loading elevation' }); grid.elevation.fill(500); onStatus?.({ mode: 'ready', detail: '100% coverage' }); } }) }));
++vi.mock('../data/landfire', () => ({ landfireFuel: (onStatus?: (status: { mode: 'loading' | 'live' | 'error'; detail: string }) => void) => ({ id: 'fuel-test', source: { name: 'fuel test', mode: 'live' as const }, fill(grid: { fuel: Uint8Array }) { onStatus?.({ mode: 'loading', detail: 'loading fuel' }); grid.fuel.fill(102); onStatus?.({ mode: 'live', detail: 'fuel complete' }); } }) }));
++vi.mock('../data/liveDeadFuelMoisture', () => ({ liveDeadFuelMoisture: (options?: { onStatus?: (status: unknown) => void }) => ({ id: 'moisture-test', source: { name: 'moisture test', mode: 'live' as const }, fill(grid: { deadFuelMoisture1hPct: Float32Array; deadFuelMoisture10hPct: Float32Array; deadFuelMoisture100hPct: Float32Array }) { grid.deadFuelMoisture1hPct.fill(6); grid.deadFuelMoisture10hPct.fill(7); grid.deadFuelMoisture100hPct.fill(8); options?.onStatus?.({ mode: 'ready', detail: '100% coverage', replay: false, snapshotId: 'test', coveragePct: 100 }); } }) }));
++vi.mock('../data/landfireEvt', () => ({ landfireEvt: (onStatus?: (status: { mode: 'loading' | 'ready' | 'unavailable'; detail: string; eligibleCells: number; uncalibratedCells: number }) => void) => ({ id: 'evt-test', source: { name: 'EVT test', mode: 'live' as const }, fill(grid: { evt: Int16Array }) { onStatus?.({ mode: 'loading', detail: 'loading EVT', eligibleCells: 0, uncalibratedCells: 0 }); grid.evt.fill(7035); onStatus?.({ mode: 'ready', detail: 'EVT complete', eligibleCells: grid.evt.length, uncalibratedCells: 0 }); } }) }));
++vi.mock('../data/landfireCbh', () => ({ landfireCbh: (onStatus?: (status: { mode: 'loading' | 'ready' | 'unavailable'; detail: string; coveredBurnableCells: number }) => void) => ({ id: 'cbh-test', source: { name: 'LF2022 CBH test', mode: 'live' as const }, fill(grid: { canopyBaseHeightM: Float32Array }) { onStatus?.({ mode: 'loading', detail: 'loading CBH', coveredBurnableCells: 0 }); grid.canopyBaseHeightM.fill(5); onStatus?.({ mode: 'ready', detail: 'LF2022 CBH complete', coveredBurnableCells: grid.canopyBaseHeightM.length }); } }) }));
++
++import { getEngine, useSimStore, waitForGeneration } from '../../state/store';
++
++beforeAll(async () => { await getEngine().ready; await waitForGeneration(); }, 20_000);
++afterEach(() => { useSimStore.getState().pause(); useSimStore.getState().resetFires(); useSimStore.getState().setDisplayMode('base'); });
++
++describe('T14 FIRE OUTPUTS store wiring', () => {
++  it('switches into and out of outputs mode and cycles the quantity sub-selector', () => {
++    const state = useSimStore.getState();
++    expect(state.displayMode).not.toBe('outputs');
++    state.setDisplayMode('outputs');
++    expect(useSimStore.getState().displayMode).toBe('outputs');
++    expect(useSimStore.getState().fireOutputQuantity).toBe('arrival');
++    state.setFireOutputQuantity('intensity');
++    expect(useSimStore.getState().fireOutputQuantity).toBe('intensity');
++    state.setDisplayMode('base');
++    expect(useSimStore.getState().displayMode).toBe('base');
++  });
++
++  it('hovers a burned cell to exact values and clears on request', () => {
++    const engine = getEngine();
++    const center = engine.grid.cellCenterLngLat(engine.grid.idx(10, 10));
++    expect(engine.ignite(10, 10)).toBe(true);
++    engine.step();
++
++    useSimStore.getState().setDisplayMode('outputs');
++    useSimStore.getState().setHoveredFireOutputsAtLngLat(center.lng, center.lat);
++    const hovered = useSimStore.getState().hoveredFireOutputCell;
++    expect(hovered).not.toBeNull();
++    expect(hovered!.row).toBe(10);
++    expect(hovered!.col).toBe(10);
++    expect(hovered!.values.arrival).toBe(0);
++    expect(hovered!.values.ros).toBeGreaterThan(0);
++
++    useSimStore.getState().clearHoveredFireOutputs();
++    expect(useSimStore.getState().hoveredFireOutputCell).toBeNull();
++  });
++
++  it('reports no hovered cell for an off-grid coordinate', () => {
++    useSimStore.getState().setHoveredFireOutputsAtLngLat(0, 0);
++    expect(useSimStore.getState().hoveredFireOutputCell).toBeNull();
++  });
++
++  it('exports a deterministic GeoJSON FeatureCollection reflecting the current published run', () => {
++    const engine = getEngine();
++    expect(engine.ignite(5, 5)).toBe(true);
++    engine.step();
++
++    const a = useSimStore.getState().exportFireOutputsGeoJSON();
++    const b = useSimStore.getState().exportFireOutputsGeoJSON();
++    expect(a).not.toBeNull();
++    expect(a).toBe(b);
++    const parsed = JSON.parse(a!);
++    expect(parsed.type).toBe('FeatureCollection');
++    expect(parsed.features).toHaveLength(1);
++    expect(parsed.features[0].properties).toHaveProperty('arrivalMin');
++  });
++
++  it('export reflects resetFires() clearing every ignited cell back to no-data', () => {
++    const engine = getEngine();
++    engine.ignite(6, 6);
++    engine.step();
++    expect(JSON.parse(useSimStore.getState().exportFireOutputsGeoJSON()!).features).toHaveLength(1);
++    useSimStore.getState().resetFires();
++    expect(JSON.parse(useSimStore.getState().exportFireOutputsGeoJSON()!).features).toHaveLength(0);
++  });
++});
+diff --git a/src/engine/engine.ts b/src/engine/engine.ts
+index dc8dada..4d718e4 100644
+--- a/src/engine/engine.ts
++++ b/src/engine/engine.ts
+@@ -489,6 +489,15 @@ export class SimulationEngine {
+         sourceRosMPerMin,
+       );
+       this.sourceByramIntensityMWPerM[from] = intensityMWPerM;
++      // Write-once persistence (T14): the exact wind-aligned head-fire ROS
++      // and Byram intensity crown/ember diagnostics already trust, stored
++      // for the FIRST source tick only. NaN is the "never evaluated" sentinel
++      // (see grid.ts) so a later re-evaluation of an already-burning cell
++      // never overwrites it. RNG-neutral: two typed-array stores, no RNG use.
++      if (Number.isNaN(grid.headFireRosMPerMin[from])) {
++        grid.headFireRosMPerMin[from] = sourceRosMPerMin;
++        grid.firelineIntensityMWPerM[from] = intensityMWPerM;
++      }
+       classifyCrownInitiationInto(
+         this.crownThresholdResult,
+         grid.canopyBaseHeightM[from],
+@@ -619,6 +628,8 @@ export class SimulationEngine {
+     this.grid.ignitionAttribution.fill(0);
+     this.grid.emberSourceCell.fill(-1);
+     this.grid.localSourceCell.fill(-1);
++    this.grid.headFireRosMPerMin.fill(Number.NaN);
++    this.grid.firelineIntensityMWPerM.fill(Number.NaN);
+     this.emberEvents.clear();
+     this.grid.crownClassification.fill(0);
+     this.grid.crownDiagnosticReason.fill(0);
+diff --git a/src/engine/grid.ts b/src/engine/grid.ts
+index a9f3c9f..afc3437 100644
+--- a/src/engine/grid.ts
++++ b/src/engine/grid.ts
+@@ -72,6 +72,16 @@ export class SimGrid {
+   readonly burnTimer: Uint16Array;
+   /** Tick at which the cell ignited (-1 = never). Used for rendering fire age. */
+   readonly ignitionTick: Int32Array;
++  /**
++   * Head-fire (wind-aligned) Rothermel ROS, m/min, and Byram fireline
++   * intensity, MW/m — written ONCE per cell at its first tick as a frozen-
++   * frontier source (the exact Phase-2 values crown/ember diagnostics use;
++   * see engine.ts). NaN means never evaluated as a source: either the cell
++   * never ignited, or it ignited too late in the run for a source tick to
++   * follow (final-tick edge case) — distinguishable from a real zero.
++   */
++  readonly headFireRosMPerMin: Float32Array;
++  readonly firelineIntensityMWPerM: Float32Array;
+ 
+   /** Precomputed geometry for the 8 neighbor directions. */
+   readonly dirs: readonly DirEntry[];
+@@ -102,6 +112,8 @@ export class SimGrid {
+     this.ignitionAttribution = new Uint8Array(this.size);
+     this.emberSourceCell = new Int32Array(this.size).fill(-1);
+     this.localSourceCell = new Int32Array(this.size).fill(-1);
++    this.headFireRosMPerMin = new Float32Array(this.size).fill(Number.NaN);
++    this.firelineIntensityMWPerM = new Float32Array(this.size).fill(Number.NaN);
+ 
+     const dirs: DirEntry[] = [];
+     for (let dr = -1; dr <= 1; dr++) {
+diff --git a/src/engine/rothermel.ts b/src/engine/rothermel.ts
+index ed52cda..323fd19 100644
+--- a/src/engine/rothermel.ts
++++ b/src/engine/rothermel.ts
+@@ -393,6 +393,23 @@ export function byramFirelineIntensityMWPerM(
+   return Math.max(0, heatPerAreaBtuFt2 * (spreadRateMPerMin / FT_TO_M) * BTU_PER_FT_MIN_TO_MW_PER_M);
+ }
+ 
++/**
++ * Byram (1959) flame-length relation in its standard metric form —
++ * L(m) = 0.0775 × I(kW/m)^0.46 — as reproduced by Rothermel (1983, USDA
++ * Forest Service GTR-INT-143, "How to Predict the Spread and Intensity of
++ * Forest and Range Fires") and the NWCG Fireline Handbook Appendix B
++ * fire-behavior interpretation table (PMS 410-1). Pinned in rothermel.test.ts
++ * against that table's I=100 and I=1,000 Btu ft⁻¹ s⁻¹ rows.
++ */
++export const BYRAM_1959_FLAME_LENGTH_CITATION =
++  'Byram (1959) flame length L(m) = 0.0775 × I(kW/m)^0.46, via Rothermel (1983, GTR-INT-143) / NWCG Fireline Handbook (PMS 410-1)' as const;
++
++/** Takes the kW/m unit already used at the Van Wagner crown boundary (crown.ts `byramIntensityKWPerM`). NaN/non-positive intensity is explicit no-data. */
++export function flameLengthM(intensityKWPerM: number): number {
++  if (!(intensityKWPerM > 0) || !Number.isFinite(intensityKWPerM)) return Number.NaN;
++  return 0.0775 * Math.pow(intensityKWPerM, 0.46);
++}
++
+ /** Typed Byram result for the once-per-source spotting phase. */
+ export function rothermelResult(
+   fuelCode: number,
+diff --git a/src/state/store.ts b/src/state/store.ts
+index d5da1de..0ff5443 100644
+--- a/src/state/store.ts
++++ b/src/state/store.ts
+@@ -22,6 +22,7 @@ import { ConstantEnvironmentField, DEFAULT_ENV, REFERENCE_CELL_M, CellState, FUE
+ import type { BBox, EnvironmentField, EnvironmentState, GridConfig, TickStats } from '../engine/types';
+ import { buildElevationColorScale, type ElevationColorScale } from '../ui/elevationLayer';
+ import type { MoistureClass } from '../ui/moistureLayer';
++import { canonicalFireOutputsGeoJSON, fireOutputValuesAt, type FireOutputQuantity } from '../ui/fireOutputsLayer';
+ import { simEvents } from './events';
+ import { aggregateEnsembleMembers } from '../engine/ensemble/aggregate';
+ import { horizonPresetAvailability, horizonTicksFor, weatherCoverageMinutes, DEFAULT_HORIZON_MINUTES, DEFAULT_MEMBER_COUNT, MEMBER_COUNT_PRESETS, type HorizonPresetAvailability } from '../engine/ensemble/horizon';
+@@ -42,7 +43,7 @@ export type WeatherStatus = 'idle' | 'loading' | 'live' | 'error';
+ /** `superseded` retains a prior visual run but blocks every state-advancing action. */
+ export type EngineStatus = 'loading' | 'ready' | 'error' | 'superseded';
+ export type InputProfileMode = 'live' | 'offline-fallback' | 'imported-replay';
+-export type DisplayMode = 'base' | 'fuel' | 'elevation' | 'moisture';
++export type DisplayMode = 'base' | 'fuel' | 'elevation' | 'moisture' | 'outputs';
+ export interface ManifestInputIdentity {
+   readonly id: 'usgs-3dep-bare-earth' | 'landfire-lf2024-fbfm40' | 'gridmet-nbm-nelson' | 'landfire-lf2024-evt' | 'manual-environment' | 'open-meteo-forecast' | 'captured-environment';
+   readonly mode: 'live' | 'captured' | 'manual';
+@@ -71,6 +72,9 @@ export interface SimStore {
+   factors: FactorView[]; gridInfo: GridInfo; spreadScale: number; fuelData: FuelDataStatus; elevationData: ElevationDataStatus;
+   engineStatus: EngineStatus; engineDetail: string; inputProfile: InputProfileMode; runManifest: RunManifest | null;
+   elevationScale: ElevationColorScale | null; minutesPerTick: number; displayMode: DisplayMode; moistureClass: MoistureClass;
++  /** FIRE OUTPUTS mode (T14): active quantity sub-selector + the currently-hovered cell's exact values (null outside the mode / off-grid). */
++  fireOutputQuantity: FireOutputQuantity;
++  hoveredFireOutputCell: { row: number; col: number; values: Readonly<Record<FireOutputQuantity, number>> } | null;
+   moistureData: MoistureDataStatus; moistureLivePolicy: MoistureLivePolicy; moistureSnapshots: readonly MoistureManifest[];
+   completeProfiles: readonly CompleteProfileManifest[]; captureStatus: 'idle' | 'saving' | 'saved' | 'error'; captureDetail: string;
+   archiveStatus: 'idle' | 'exporting' | 'exported' | 'importing' | 'imported' | 'error'; archiveDetail: string;
+@@ -111,6 +115,9 @@ export interface SimStore {
+   setEnvField(patch: Partial<EnvironmentState>): void; fetchLiveWeather(): Promise<void>; setFactorEnabled(id: string, enabled: boolean): void;
+   setFactorWeight(id: string, weight: number): void; setSpreadScale(scale: number): void; setDisplayMode(mode: DisplayMode): void;
+   setMoistureClass(moistureClass: MoistureClass): void; setSpottingEnabled(enabled: boolean): void; refreshMoistureSnapshots(): Promise<void>;
++  setFireOutputQuantity(quantity: FireOutputQuantity): void;
++  setHoveredFireOutputsAtLngLat(lng: number, lat: number): void; clearHoveredFireOutputs(): void;
++  exportFireOutputsGeoJSON(): string | null;
+   replayMoistureSnapshot(id: string): void; setMoistureLivePolicy(policy: MoistureLivePolicy): void; deleteMoistureSnapshot(id: string): Promise<void>;
+   refreshCompleteProfiles(): Promise<void>; saveCompleteOfflineProfile(): Promise<void>; retryLive(): void; retryOfflineFallback(profileId: string): void; cancelReplacement(): void;
+   exportRunBundle(): Promise<Uint8Array | null>; importRunBundle(bytes: ArrayBuffer | Uint8Array): Promise<void>;
+@@ -634,6 +641,7 @@ function publishState(generation: Generation): Partial<SimStore> {
+     runManifest: generation.manifest,
+     elevationScale: buildElevationColorScale(engine.grid.elevation),
+     minutesPerTick: engine.tuning.minutesPerTick,
++    hoveredFireOutputCell: null,
+     spottingEnabled: engine.spottingEnabled,
+     spottingAlbiniApproximationDisclosure: engine.spottingAlbiniApproximationDisclosure,
+     emberEvents: engine.emberEvents.entries(),
+@@ -768,7 +776,7 @@ export const useSimStore = create<SimStore>()((set, get) => {
+     }
+   };
+   return {
+-    running: false, speedTps: 10, stats: initial.engine.stats(), env: { ...initial.engine.env }, risk: computeRisk(initial.engine.env), environmentMode: 'manual', weatherStatus: 'idle', weatherError: null, weatherSampleLabel: 'GRID CENTER', factors: factorViews(initial.engine, 'manual'), gridInfo: gridInfoOf(initial.engine), spreadScale: initial.engine.tuning.spreadScale, fuelData: initial.fuel, elevationData: initial.elevation, engineStatus: 'loading', engineDetail: statusDetail('loading'), inputProfile: 'live', runManifest: null, elevationScale: null, minutesPerTick: initial.engine.tuning.minutesPerTick, displayMode: 'fuel', moistureClass: '1h', moistureData: initial.moisture, moistureLivePolicy, moistureSnapshots: [], completeProfiles: [], captureStatus: 'idle', captureDetail: '', viewBbox: initial.engine.grid.bbox, spottingEnabled: initial.engine.spottingEnabled, spottingData: initial.spotting, spottingTransportDisclosure: initial.engine.spottingDisclosure, spottingAlbiniApproximationDisclosure: initial.engine.spottingAlbiniApproximationDisclosure, emberEvents: initial.engine.emberEvents.entries(),
++    running: false, speedTps: 10, stats: initial.engine.stats(), env: { ...initial.engine.env }, risk: computeRisk(initial.engine.env), environmentMode: 'manual', weatherStatus: 'idle', weatherError: null, weatherSampleLabel: 'GRID CENTER', factors: factorViews(initial.engine, 'manual'), gridInfo: gridInfoOf(initial.engine), spreadScale: initial.engine.tuning.spreadScale, fuelData: initial.fuel, elevationData: initial.elevation, engineStatus: 'loading', engineDetail: statusDetail('loading'), inputProfile: 'live', runManifest: null, elevationScale: null, minutesPerTick: initial.engine.tuning.minutesPerTick, displayMode: 'fuel', moistureClass: '1h', fireOutputQuantity: 'arrival', hoveredFireOutputCell: null, moistureData: initial.moisture, moistureLivePolicy, moistureSnapshots: [], completeProfiles: [], captureStatus: 'idle', captureDetail: '', viewBbox: initial.engine.grid.bbox, spottingEnabled: initial.engine.spottingEnabled, spottingData: initial.spotting, spottingTransportDisclosure: initial.engine.spottingDisclosure, spottingAlbiniApproximationDisclosure: initial.engine.spottingAlbiniApproximationDisclosure, emberEvents: initial.engine.emberEvents.entries(),
+     windFieldStatus: 'unavailable',
+     windFieldDetail: 'No validated NBM capture selected; terrain-solved mode requires a complete trusted decoded capture.',
+     archiveStatus: 'idle',
+@@ -850,8 +858,19 @@ export const useSimStore = create<SimStore>()((set, get) => {
+     setFactorEnabled(id, enabled) { if (!interactive() || !published) return; const overrides = factorOverrides(published.engine); if (!overrides[id]) return; overrides[id] = { ...overrides[id], enabled }; rebuild({ ...published.spec.grid, bbox: { ...published.spec.grid.bbox } }, { factorOverrides: overrides }); },
+     setFactorWeight(id, weight) { if (!interactive() || !published) return; const overrides = factorOverrides(published.engine); if (!overrides[id]) return; overrides[id] = { ...overrides[id], weight }; rebuild({ ...published.spec.grid, bbox: { ...published.spec.grid.bbox } }, { factorOverrides: overrides }); },
+     setSpreadScale(scale) { if (!interactive() || !published) return; rebuild({ ...published.spec.grid, bbox: { ...published.spec.grid.bbox } }, { tuning: { spreadScale: scale, maxSpreadProb: published.engine.tuning.maxSpreadProb } }); },
+-    setDisplayMode(mode) { if ((mode === 'elevation' || mode === 'moisture') && !published && get().displayMode !== mode) return; if (mode === get().displayMode) return; set({ displayMode: mode }); simEvents.emit('invalidate'); },
++    setDisplayMode(mode) { if ((mode === 'elevation' || mode === 'moisture' || mode === 'outputs') && !published && get().displayMode !== mode) return; if (mode === get().displayMode) return; if (mode !== 'outputs') set({ hoveredFireOutputCell: null }); set({ displayMode: mode }); simEvents.emit('invalidate'); },
+     setMoistureClass(moistureClass) { if (moistureClass !== get().moistureClass) { set({ moistureClass }); simEvents.emit('invalidate'); } },
++    setFireOutputQuantity(quantity) { if (quantity !== get().fireOutputQuantity) { set({ fireOutputQuantity: quantity }); simEvents.emit('invalidate'); } },
++    setHoveredFireOutputsAtLngLat(lng, lat) {
++      if (!published) { set({ hoveredFireOutputCell: null }); return; }
++      const { grid } = published.engine;
++      const cellRC = grid.lngLatToCell(lng, lat);
++      if (!cellRC) { set({ hoveredFireOutputCell: null }); return; }
++      const values = fireOutputValuesAt(published.engine, grid.idx(cellRC.row, cellRC.col));
++      set({ hoveredFireOutputCell: { row: cellRC.row, col: cellRC.col, values } });
++    },
++    clearHoveredFireOutputs() { set({ hoveredFireOutputCell: null }); },
++    exportFireOutputsGeoJSON() { return published ? canonicalFireOutputsGeoJSON(published.engine) : null; },
+     setMoistureLivePolicy(policy) { if (policy === moistureLivePolicy) return; moistureLivePolicy = policy; set({ moistureLivePolicy: policy }); const base = published ?? failed ?? preparing; if (base) rebuild({ ...base.spec.grid, bbox: { ...base.spec.grid.bbox } }); },
+     setSpottingEnabled(enabled) { if (!interactive() || !published) return; rebuild({ ...published.spec.grid, bbox: { ...published.spec.grid.bbox } }, { spottingEnabled: enabled }); },
+     async refreshMoistureSnapshots() { try { set({ moistureSnapshots: await moistureStorage.list() }); } catch { set({ moistureSnapshots: [] }); } },
+diff --git a/src/styles/global.css b/src/styles/global.css
+index 7734332..c462597 100644
+--- a/src/styles/global.css
++++ b/src/styles/global.css
+@@ -1088,6 +1088,18 @@ input[type='range']::-moz-range-thumb {
+ 
+ .elevation-blocked { color: var(--ember-hi); }
+ 
++.fire-outputs-formula {
++  color: var(--txt-faint);
++  font-size: 8px;
++  letter-spacing: 0.04em;
++}
++
++.fire-outputs-hover {
++  color: var(--ember-hi);
++  font-size: 8.5px;
++  letter-spacing: 0.06em;
++}
++
+ .retry-inputs {
+   border: 1px solid var(--ember);
+   background: transparent;
+diff --git a/src/ui/Legend.tsx b/src/ui/Legend.tsx
+index f1a4c20..ccfcd8a 100644
+--- a/src/ui/Legend.tsx
++++ b/src/ui/Legend.tsx
+@@ -2,6 +2,7 @@ import { useSimStore, type DisplayMode } from '../state/store';
+ import { FUEL_GROUPS } from '../engine/types';
+ import { elevationLegendTicks } from './elevationLayer';
+ import { MOISTURE_SCALES, type MoistureClass } from './moistureLayer';
++import { FIRE_OUTPUT_QUANTITIES, fireOutputLegendTicks } from './fireOutputsLayer';
+ import { FBFM40_ALBINI_APPROXIMATION_DISCLOSURE } from '../engine/spotting';
+ import { CROWN_INITIATION_DISCLOSURE, CROWN_MIXED_VINTAGE_PROVENANCE } from '../engine/crown';
+ 
+@@ -14,8 +15,11 @@ const MODES: readonly { value: DisplayMode; label: string }[] = [
+   { value: 'fuel', label: 'FUELS' },
+   { value: 'elevation', label: 'ELEVATION' },
+   { value: 'moisture', label: 'DEAD-FUEL MOISTURE' },
++  { value: 'outputs', label: 'FIRE OUTPUTS' },
+ ];
+ 
++const ENGINE_DEPENDENT_MODES: Partial<Record<DisplayMode, true>> = { elevation: true, moisture: true, outputs: true };
++
+ export function Legend() {
+   const appMode = useSimStore((state) => state.mode);
+   const ensembleLayer = useSimStore((state) => state.ensembleLayer);
+@@ -29,6 +33,10 @@ export function Legend() {
+   const moistureClass = useSimStore((state) => state.moistureClass);
+   const setMoistureClass = useSimStore((state) => state.setMoistureClass);
+   const moistureData = useSimStore((state) => state.moistureData);
++  const fireOutputQuantity = useSimStore((state) => state.fireOutputQuantity);
++  const setFireOutputQuantity = useSimStore((state) => state.setFireOutputQuantity);
++  const hoveredFireOutputCell = useSimStore((state) => state.hoveredFireOutputCell);
++  const simMinutes = useSimStore((state) => (state.displayMode === 'outputs' ? state.stats.simMinutes : 0));
+   const spottingEnabled = useSimStore((state) => state.spottingEnabled);
+   const spottingData = useSimStore((state) => state.spottingData);
+   const spottingTransportDisclosure = useSimStore((state) => state.spottingTransportDisclosure);
+@@ -36,6 +44,8 @@ export function Legend() {
+   const elevationSelectedButBlocked = displayMode === 'elevation' && engineStatus !== 'ready';
+   const showElevation = displayMode === 'elevation' && engineStatus === 'ready' && elevationScale;
+   const showMoisture = displayMode === 'moisture' && engineStatus === 'ready' && moistureData?.mode === 'ready';
++  const showOutputs = displayMode === 'outputs' && engineStatus === 'ready';
++  const activeQuantity = FIRE_OUTPUT_QUANTITIES.find((q) => q.value === fireOutputQuantity) ?? FIRE_OUTPUT_QUANTITIES[0];
+   const selectedProvenance = moistureClass === '1h' ? moistureData?.provenance?.oneHour : moistureClass === '10h' ? moistureData?.provenance?.tenHour : moistureData?.provenance?.hundredHour;
+ 
+   return (
+@@ -44,7 +54,7 @@ export function Legend() {
+         <span className="legend-title">LEGEND</span>
+         <div className="display-modes" role="radiogroup" aria-label="Base data display">
+           {MODES.map((mode) => {
+-            const disabled = (mode.value === 'elevation' || mode.value === 'moisture') && engineStatus !== 'ready' && displayMode !== mode.value;
++            const disabled = ENGINE_DEPENDENT_MODES[mode.value] && engineStatus !== 'ready' && displayMode !== mode.value;
+             return (
+               <button
+                 key={mode.value}
+@@ -154,6 +164,40 @@ export function Legend() {
+           {moistureData.replay && <strong>REPLAY · {moistureData.snapshotId} · ORIGINAL {moistureData.livePolicy?.toUpperCase() ?? 'VERIFIED'} LIVE POLICY</strong>}
+         </div>
+       )}
++      {showOutputs && (
++        <div className="fire-outputs-legend" aria-label="Fire outputs quantity scale">
++          <div className="moisture-classes" role="radiogroup" aria-label="Fire outputs quantity">
++            {FIRE_OUTPUT_QUANTITIES.map((quantity) => (
++              <button
++                type="button"
++                role="radio"
++                aria-checked={fireOutputQuantity === quantity.value}
++                key={quantity.value}
++                onClick={() => setFireOutputQuantity(quantity.value)}
++              >
++                {quantity.label}
++              </button>
++            ))}
++          </div>
++          <span className="elevation-legend-title">{activeQuantity.label} · {activeQuantity.unit.toUpperCase()}</span>
++          <div className="elevation-ticks">
++            {fireOutputLegendTicks(fireOutputQuantity, simMinutes).map((tick) => (
++              <span className="lg-chip" key={tick.value}>
++                <span className="lg-swatch" style={{ background: tick.color }} />{tick.label} {activeQuantity.unit}
++              </span>
++            ))}
++          </div>
++          <div className="fire-outputs-formula">{activeQuantity.formula}</div>
++          <div className="fire-outputs-hover" role="status" aria-label="Hovered fire outputs cell">
++            {hoveredFireOutputCell
++              ? FIRE_OUTPUT_QUANTITIES.map((quantity) => {
++                const value = hoveredFireOutputCell.values[quantity.value];
++                return `${quantity.label} ${Number.isFinite(value) ? `${value.toFixed(2)} ${quantity.unit}` : 'NO DATA'}`;
++              }).join(' · ')
++              : 'HOVER A BURNED CELL FOR EXACT VALUES'}
++          </div>
++        </div>
++      )}
+       {elevationSelectedButBlocked && (
+         <div className="elevation-blocked" role="status">
+           ELEVATION {engineStatus.toUpperCase()} · BASE MAP SHOWN UNTIL CURRENT GRID IS READY
+diff --git a/src/ui/MapView.tsx b/src/ui/MapView.tsx
+index 6b64d22..03eaf57 100644
+--- a/src/ui/MapView.tsx
++++ b/src/ui/MapView.tsx
+@@ -76,6 +76,7 @@ export function MapView() {
+       () => useSimStore.getState().displayMode,
+       () => useSimStore.getState().elevationScale,
+       () => useSimStore.getState().moistureClass,
++      () => useSimStore.getState().fireOutputQuantity,
+     );
+     if (import.meta.env.DEV) {
+       (window as unknown as Record<string, unknown>).__fireLayer = fireLayer;
+@@ -138,6 +139,11 @@ export function MapView() {
+       if (store.mode === 'ensemble') store.toggleEnsembleIgnitionAtLngLat(e.lngLat.lng, e.lngLat.lat);
+       else if (store.mode === 'live') store.igniteAtLngLat(e.lngLat.lng, e.lngLat.lat);
+     });
++    map.on('mousemove', (e) => {
++      const store = useSimStore.getState();
++      if (store.displayMode === 'outputs') store.setHoveredFireOutputsAtLngLat(e.lngLat.lng, e.lngLat.lat);
++    });
++    map.on('mouseout', () => { if (useSimStore.getState().displayMode === 'outputs') useSimStore.getState().clearHoveredFireOutputs(); });
+     const syncViewBbox = () => {
+       const b = map.getBounds();
+       useSimStore.getState().setViewBbox({
+diff --git a/src/ui/__tests__/Legend.test.ts b/src/ui/__tests__/Legend.test.ts
+index 547f3fa..a00297c 100644
+--- a/src/ui/__tests__/Legend.test.ts
++++ b/src/ui/__tests__/Legend.test.ts
+@@ -9,17 +9,21 @@ const view = vi.hoisted(() => ({
+     ensembleArrivalQuantile: 'p50' as 'p10' | 'p50' | 'p90',
+     ensembleAggregate: null as null | { memberCount: number; supportThreshold: number },
+     ensembleManifest: null as null | { memberCount: number; supportThreshold: number },
+-    displayMode: 'base' as 'base' | 'fuel' | 'elevation' | 'moisture',
++    displayMode: 'base' as 'base' | 'fuel' | 'elevation' | 'moisture' | 'outputs',
+     engineStatus: 'loading' as 'loading' | 'ready' | 'error',
+     elevationScale: null as null | { minM: number; maxM: number },
+     moistureClass: '1h' as '1h' | '10h' | '100h',
+     moistureData: { mode: 'ready' as 'loading' | 'ready' | 'error' | 'replay-unavailable', replay: false, snapshotId: 'snapshot-a', nbmValidHourMs: Date.UTC(2026, 5, 1, 12), gridMetValidDayMs: Date.UTC(2026, 5, 1), provenance: { oneHour: { kind: 'derived' as const, source: 'PREPARED NBM + PINNED NFDRS4', validTimeMs: Date.UTC(2026, 5, 1, 12), ageMs: 0 }, tenHour: { kind: 'derived' as const, source: 'PREPARED NBM + PINNED NFDRS4', validTimeMs: Date.UTC(2026, 5, 1, 12), ageMs: 0 }, hundredHour: { kind: 'direct' as const, source: 'PREPARED GRIDMET DIRECT', validTimeMs: Date.UTC(2026, 5, 1), ageMs: 0 } } },
++    fireOutputQuantity: 'arrival' as 'arrival' | 'intensity' | 'flameLength' | 'ros' | 'duration',
++    hoveredFireOutputCell: null as null | { row: number; col: number; values: Record<string, number> },
++    stats: { simMinutes: 42 },
+     spottingEnabled: true,
+     spottingData: { mode: 'ready' as const },
+     spottingTransportDisclosure: 'RESEARCH-ONLY · SPHERICAL-PROXY' as const,
+     spottingAlbiniApproximationDisclosure: 'FBFM40→ALBINI APPROXIMATION · NOT AN OPERATIONAL SPOTTING PREDICTION' as const,
+     setDisplayMode: vi.fn(),
+     setMoistureClass: vi.fn(),
++    setFireOutputQuantity: vi.fn(),
+   },
+ }));
+ 
+@@ -32,6 +36,7 @@ import { Legend } from '../Legend';
+ beforeEach(() => {
+   view.state.setDisplayMode.mockReset();
+   view.state.setMoistureClass.mockReset();
++  view.state.setFireOutputQuantity.mockReset();
+   view.state.moistureClass = '1h';
+   view.state.moistureData.replay = false;
+   view.state.mode = 'live';
+@@ -39,6 +44,9 @@ beforeEach(() => {
+   view.state.ensembleArrivalQuantile = 'p50';
+   view.state.ensembleAggregate = null;
+   view.state.ensembleManifest = null;
++  view.state.fireOutputQuantity = 'arrival';
++  view.state.hoveredFireOutputCell = null;
++  view.state.stats = { simMinutes: 42 };
+ });
+ 
+ describe('exclusive base data legend', () => {
+@@ -145,3 +153,39 @@ describe('detections mode legend', () => {
+     expect(markup).not.toContain('ACTIVE FIRE');
+   });
+ });
++
++describe('fire outputs mode legend', () => {
++  it('disables the mode while loading and switches quantities with correct units and citation', () => {
++    view.state.displayMode = 'base';
++    view.state.engineStatus = 'loading';
++    let markup = renderToStaticMarkup(createElement(Legend));
++    expect(markup).toContain('FIRE OUTPUTS');
++    expect(markup).toMatch(/disabled=""[^>]*>FIRE OUTPUTS/);
++
++    view.state.displayMode = 'outputs';
++    view.state.engineStatus = 'ready';
++    markup = renderToStaticMarkup(createElement(Legend));
++    expect(markup).toContain('ARRIVAL TIME · MIN');
++    expect(markup).toContain('ignitionTick × minutesPerTick');
++    expect(markup).toContain('HOVER A BURNED CELL FOR EXACT VALUES');
++
++    view.state.fireOutputQuantity = 'flameLength';
++    markup = renderToStaticMarkup(createElement(Legend));
++    expect(markup).toContain('FLAME LENGTH · M');
++    expect(markup).toContain('Byram (1959)');
++  });
++
++  it('shows exact hovered-cell values with no-data made explicit', () => {
++    view.state.displayMode = 'outputs';
++    view.state.engineStatus = 'ready';
++    view.state.hoveredFireOutputCell = {
++      row: 3,
++      col: 4,
++      values: { arrival: 12, intensity: Number.NaN, flameLength: Number.NaN, ros: Number.NaN, duration: 6 },
++    };
++    const markup = renderToStaticMarkup(createElement(Legend));
++    expect(markup).toContain('ARRIVAL TIME 12.00 min');
++    expect(markup).toContain('FIRELINE INTENSITY NO DATA');
++    expect(markup).toContain('BURN DURATION 6.00 min');
++  });
++});
+diff --git a/src/ui/__tests__/fireOutputsLayer.test.ts b/src/ui/__tests__/fireOutputsLayer.test.ts
+new file mode 100644
+index 0000000..1f96189
+--- /dev/null
++++ b/src/ui/__tests__/fireOutputsLayer.test.ts
+@@ -0,0 +1,151 @@
++import { describe, expect, it } from 'vitest';
++import { SimulationEngine } from '../../engine/engine';
++import { benchmarkDeadFuelMoisture, uniformElevation, uniformFuel } from '../../engine/data/synthetic';
++import { ConstantEnvironmentField, DEFAULT_ENV, FBFM } from '../../engine/types';
++import {
++  FIRE_OUTPUT_QUANTITIES,
++  canonicalFireOutputsGeoJSON,
++  fireOutputLegendTicks,
++  fireOutputValue,
++  fireOutputValuesAt,
++  fireOutputsFeatureCollection,
++  writeFireOutputsColor,
++} from '../fireOutputsLayer';
++
++function engine(): SimulationEngine {
++  return new SimulationEngine({
++    grid: { rows: 4, cols: 4, cellSizeM: 30, seed: 1, bbox: { west: -121, east: -120, south: 39, north: 40 } },
++    providers: { elevation: uniformElevation(), fuel: uniformFuel(FBFM.GR2), deadFuelMoisture: benchmarkDeadFuelMoisture },
++    factors: [],
++    environmentField: new ConstantEnvironmentField({ ...DEFAULT_ENV, windSpeedMps: 4, windFromDeg: 270 }),
++  });
++}
++
++describe('fireOutputValue', () => {
++  it('is NaN for a never-ignited cell across every quantity', () => {
++    const sim = engine();
++    for (const quantity of FIRE_OUTPUT_QUANTITIES) expect(Number.isNaN(fireOutputValue(sim, 0, quantity.value))).toBe(true);
++  });
++
++  it('defines arrival and duration immediately on ignition, but leaves intensity/ROS/flameLength NaN until the first source tick', () => {
++    const sim = engine();
++    expect(sim.ignite(1, 1)).toBe(true);
++    const idx = sim.grid.idx(1, 1);
++    expect(fireOutputValue(sim, idx, 'arrival')).toBe(0);
++    expect(fireOutputValue(sim, idx, 'duration')).toBeGreaterThan(0);
++    expect(Number.isNaN(fireOutputValue(sim, idx, 'intensity'))).toBe(true);
++    expect(Number.isNaN(fireOutputValue(sim, idx, 'ros'))).toBe(true);
++    expect(Number.isNaN(fireOutputValue(sim, idx, 'flameLength'))).toBe(true);
++
++    sim.step();
++    expect(fireOutputValue(sim, idx, 'intensity')).toBeGreaterThan(0);
++    expect(fireOutputValue(sim, idx, 'ros')).toBeGreaterThan(0);
++    expect(fireOutputValue(sim, idx, 'flameLength')).toBeGreaterThan(0);
++  });
++
++  it('flameLength derives from the persisted intensity through the cited Byram relation', () => {
++    const sim = engine();
++    sim.ignite(1, 1);
++    sim.step();
++    const idx = sim.grid.idx(1, 1);
++    const intensity = fireOutputValue(sim, idx, 'intensity');
++    const flameLength = fireOutputValue(sim, idx, 'flameLength');
++    expect(flameLength).toBeCloseTo(0.0775 * Math.pow(intensity, 0.46), 10);
++  });
++});
++
++describe('fireOutputValuesAt', () => {
++  it('returns all five quantities keyed by name for the hover/export contract', () => {
++    const sim = engine();
++    sim.ignite(1, 1);
++    sim.step();
++    const idx = sim.grid.idx(1, 1);
++    const values = fireOutputValuesAt(sim, idx);
++    expect(Object.keys(values).sort()).toEqual(['arrival', 'duration', 'flameLength', 'intensity', 'ros'].sort());
++    expect(values.arrival).toBe(fireOutputValue(sim, idx, 'arrival'));
++    expect(values.ros).toBe(fireOutputValue(sim, idx, 'ros'));
++  });
++});
++
++describe('writeFireOutputsColor', () => {
++  it('is fully transparent (alpha 0) for no-data, distinct from any ramp color', () => {
++    const sim = engine();
++    const pixels = new Uint8Array(4);
++    writeFireOutputsColor(sim, 0, 'arrival', pixels);
++    expect(pixels[3]).toBe(0);
++  });
++
++  it('is opaque with a ramp color for a defined value', () => {
++    const sim = engine();
++    sim.ignite(1, 1);
++    const idx = sim.grid.idx(1, 1);
++    const pixels = new Uint8Array(sim.grid.size * 4);
++    writeFireOutputsColor(sim, idx, 'arrival', pixels);
++    expect(pixels[idx * 4 + 3]).toBe(225);
++  });
++});
++
++describe('fireOutputLegendTicks', () => {
++  it('produces five strictly increasing ticks from zero to the domain ceiling', () => {
++    const ticks = fireOutputLegendTicks('ros', 10);
++    expect(ticks).toHaveLength(5);
++    expect(ticks[0].value).toBe(0);
++    for (let i = 1; i < ticks.length; i++) expect(ticks[i].value).toBeGreaterThan(ticks[i - 1].value);
++  });
++
++  it('uses elapsed sim minutes as the arrival domain ceiling', () => {
++    const ticks = fireOutputLegendTicks('arrival', 40);
++    expect(ticks.at(-1)!.value).toBe(40);
++  });
++});
++
++describe('GeoJSON export (T14 decided contract)', () => {
++  it('includes only ignited (burned-or-burning) cell center points, WGS84 [lng, lat]', () => {
++    const sim = engine();
++    sim.ignite(1, 1);
++    sim.step();
++    const fc = fireOutputsFeatureCollection(sim);
++    expect(fc.type).toBe('FeatureCollection');
++    expect(fc.features).toHaveLength(1);
++    const [feature] = fc.features;
++    expect(feature.geometry.type).toBe('Point');
++    if (feature.geometry.type !== 'Point') throw new Error('expected a Point geometry');
++    const [lng, lat] = feature.geometry.coordinates;
++    expect(lng).toBeGreaterThanOrEqual(sim.grid.bbox.west);
++    expect(lng).toBeLessThanOrEqual(sim.grid.bbox.east);
++    expect(lat).toBeGreaterThanOrEqual(sim.grid.bbox.south);
++    expect(lat).toBeLessThanOrEqual(sim.grid.bbox.north);
++  });
++
++  it('omits NaN properties (final-tick edge) rather than serializing null/NaN', () => {
++    const sim = engine();
++    sim.ignite(1, 1); // never stepped: intensity/ros/flameLength stay NaN; arrival+duration are defined
++    const fc = fireOutputsFeatureCollection(sim);
++    expect(fc.features).toHaveLength(1);
++    const props = fc.features[0].properties ?? {};
++    expect(props).toHaveProperty('arrivalMin');
++    expect(props).toHaveProperty('durationMin');
++    expect(props).not.toHaveProperty('intensityKWPerM');
++    expect(props).not.toHaveProperty('headRosMPerMin');
++    expect(props).not.toHaveProperty('flameLengthM');
++  });
++
++  it('is byte-identical across repeat exports of the same run and parses as valid JSON', () => {
++    const sim = engine();
++    sim.ignite(1, 1);
++    sim.ignite(2, 2);
++    sim.step();
++    const a = canonicalFireOutputsGeoJSON(sim);
++    const b = canonicalFireOutputsGeoJSON(sim);
++    expect(a).toBe(b);
++    expect(() => JSON.parse(a)).not.toThrow();
++  });
++
++  it('excludes never-ignited cells entirely', () => {
++    const sim = engine();
++    sim.ignite(1, 1);
++    const fc = fireOutputsFeatureCollection(sim);
++    expect(fc.features).toHaveLength(1);
++    expect(sim.grid.size).toBeGreaterThan(1);
++  });
++});
+diff --git a/src/ui/fireLayer.ts b/src/ui/fireLayer.ts
+index 386c34c..92aae14 100644
+--- a/src/ui/fireLayer.ts
++++ b/src/ui/fireLayer.ts
+@@ -6,6 +6,7 @@ import type { SimGrid } from '../engine/grid';
+ import type { DisplayMode } from '../state/store';
+ import type { ElevationColorScale } from './elevationLayer';
+ import { writeMoistureColor, type MoistureClass } from './moistureLayer';
++import { writeFireOutputsColor, type FireOutputQuantity } from './fireOutputsLayer';
+ 
+ /**
+  * Custom WebGL layer rendering the fire/fuel raster.
+@@ -61,7 +62,16 @@ export function writeRasterCell(
+   elevation: ElevationColorScale | null,
+   output: Uint8Array,
+   moistureClass: MoistureClass = '1h',
++  fireOutputQuantity: FireOutputQuantity = 'arrival',
+ ): void {
++  // FIRE OUTPUTS bypasses the fire/burn-state precedence below: it colors
++  // every ignited cell (burning or burned) by its persisted/derived
++  // quantity, not by ember age or the fixed burned-out tint. Every other
++  // mode falls through unchanged — this is the sole T14 touch point here.
++  if (mode === 'outputs') {
++    writeFireOutputsColor(engine, index, fireOutputQuantity, output);
++    return;
++  }
+   const grid = engine.grid;
+   const offset = index * 4;
+   const state = grid.state[index];
+@@ -229,6 +239,7 @@ export class FireRasterLayer implements maplibregl.CustomLayerInterface {
+     private readonly displayModeRef: () => DisplayMode,
+     private readonly elevationScaleRef: () => ElevationColorScale | null,
+     private readonly moistureClassRef: () => MoistureClass = () => '1h',
++    private readonly fireOutputQuantityRef: () => FireOutputQuantity = () => 'arrival',
+   ) {}
+ 
+   private readonly onVisibility = () => {
+@@ -365,7 +376,7 @@ export class FireRasterLayer implements maplibregl.CustomLayerInterface {
+   /* ── Internals ────────────────────────────────────────────────────────── */
+ 
+   private paintCell(engine: SimulationEngine, i: number): void {
+-    writeRasterCell(engine, i, this.displayModeRef(), this.elevationScaleRef(), this.pixels, this.moistureClassRef());
++    writeRasterCell(engine, i, this.displayModeRef(), this.elevationScaleRef(), this.pixels, this.moistureClassRef(), this.fireOutputQuantityRef());
+     const row = (i / this.cols) | 0;
+     if (row < this.dirtyMinRow) this.dirtyMinRow = row;
+     if (row > this.dirtyMaxRow) this.dirtyMaxRow = row;
+diff --git a/src/ui/fireOutputsLayer.ts b/src/ui/fireOutputsLayer.ts
+new file mode 100644
+index 0000000..5bc841f
+--- /dev/null
++++ b/src/ui/fireOutputsLayer.ts
+@@ -0,0 +1,149 @@
++import type { Feature, FeatureCollection } from 'geojson';
++import { VIRIDIS_LUT, elevationLutIndex, viridisCss } from './elevationLayer';
++import { flameLengthM, BYRAM_1959_FLAME_LENGTH_CITATION } from '../engine/rothermel';
++import { byramIntensityKWPerM } from '../engine/crown';
++import { ROS_CLASS_M_PER_MIN } from '../engine/types';
++import type { SimulationEngine } from '../engine/engine';
++import { canonicalJson } from '../engine/data/runManifest';
++
++/**
++ * FIRE OUTPUTS quantities (T14): two persisted per-cell stores
++ * (`SimGrid.headFireRosMPerMin`, `SimGrid.firelineIntensityMWPerM`) plus
++ * three values derived at render/export time. No engine involvement — every
++ * function here only reads already-persisted/derived arrays.
++ */
++export type FireOutputQuantity = 'arrival' | 'intensity' | 'flameLength' | 'ros' | 'duration';
++
++export interface FireOutputDescriptor {
++  readonly value: FireOutputQuantity;
++  /** GeoJSON export property name. */
++  readonly property: string;
++  readonly label: string;
++  readonly unit: string;
++  readonly formula: string;
++}
++
++export const FIRE_OUTPUT_QUANTITIES: readonly FireOutputDescriptor[] = [
++  { value: 'arrival', property: 'arrivalMin', label: 'ARRIVAL TIME', unit: 'min', formula: 'ignitionTick × minutesPerTick' },
++  { value: 'intensity', property: 'intensityKWPerM', label: 'FIRELINE INTENSITY', unit: 'kW/m', formula: 'Byram (1959) I = H·w·R · Rothermel (1972) head-fire ROS, first source tick' },
++  { value: 'flameLength', property: 'flameLengthM', label: 'FLAME LENGTH', unit: 'm', formula: BYRAM_1959_FLAME_LENGTH_CITATION },
++  { value: 'ros', property: 'headRosMPerMin', label: 'HEAD-FIRE ROS', unit: 'm/min', formula: 'Rothermel (1972) wind-aligned head-fire spread rate, first source tick' },
++  { value: 'duration', property: 'durationMin', label: 'BURN DURATION', unit: 'min', formula: 'burnTicksFor(fuel) × minutesPerTick — residence calibration (engine.ts), not a physical burnout model' },
++] as const;
++
++/** Visualization-only ramp ceilings; exact values are always available via hover/export regardless of these bounds (values beyond the ceiling clip to the top ramp color, like the moisture legend). */
++const INTENSITY_DOMAIN_MAX_KW_PER_M = 3_500; // NWCG Fireline Handbook (PMS 410-1) highest tabulated class, ~1,000 Btu ft⁻¹ s⁻¹ ≈ 3,461 kW/m.
++const ROS_DOMAIN_MAX_M_PER_MIN = Math.ceil(ROS_CLASS_M_PER_MIN.EX); // Scott & Burgan "extreme" spread-rate class ceiling (types.ts).
++const DURATION_DOMAIN_MAX_MIN = 60;
++const FLAME_LENGTH_DOMAIN_MAX_M = flameLengthM(INTENSITY_DOMAIN_MAX_KW_PER_M);
++
++/** Exact per-cell value for one quantity. NaN is explicit no-data (never ignited, or ignited but not yet evaluated as a source). */
++export function fireOutputValue(engine: SimulationEngine, index: number, quantity: FireOutputQuantity): number {
++  const grid = engine.grid;
++  const ignitionTick = grid.ignitionTick[index];
++  if (ignitionTick === -1) return Number.NaN;
++  switch (quantity) {
++    case 'arrival':
++      return ignitionTick * engine.tuning.minutesPerTick;
++    case 'intensity':
++      return byramIntensityKWPerM(grid.firelineIntensityMWPerM[index]);
++    case 'flameLength':
++      return flameLengthM(byramIntensityKWPerM(grid.firelineIntensityMWPerM[index]));
++    case 'ros':
++      return grid.headFireRosMPerMin[index];
++    case 'duration':
++      return engine.burnTicksFor(grid.fuel[index]) * engine.tuning.minutesPerTick;
++    default:
++      return Number.NaN;
++  }
++}
++
++/** All five exact values for one cell, keyed by quantity — the hover-readout and export contract. */
++export function fireOutputValuesAt(engine: SimulationEngine, index: number): Record<FireOutputQuantity, number> {
++  return {
++    arrival: fireOutputValue(engine, index, 'arrival'),
++    intensity: fireOutputValue(engine, index, 'intensity'),
++    flameLength: fireOutputValue(engine, index, 'flameLength'),
++    ros: fireOutputValue(engine, index, 'ros'),
++    duration: fireOutputValue(engine, index, 'duration'),
++  };
++}
++
++function domainMaxFor(quantity: FireOutputQuantity, nowMinutes: number): number {
++  switch (quantity) {
++    case 'arrival':
++      return Math.max(nowMinutes, 1);
++    case 'intensity':
++      return INTENSITY_DOMAIN_MAX_KW_PER_M;
++    case 'flameLength':
++      return FLAME_LENGTH_DOMAIN_MAX_M;
++    case 'ros':
++      return ROS_DOMAIN_MAX_M_PER_MIN;
++    case 'duration':
++      return DURATION_DOMAIN_MAX_MIN;
++    default:
++      return 1;
++  }
++}
++
++/** Allocation-free CPU composition: no-data is fully transparent, distinct from any ramp color. Reuses the elevation Viridis LUT. */
++export function writeFireOutputsColor(engine: SimulationEngine, index: number, quantity: FireOutputQuantity, output: Uint8Array): void {
++  const offset = index * 4;
++  const value = fireOutputValue(engine, index, quantity);
++  if (!Number.isFinite(value)) {
++    output[offset + 3] = 0;
++    return;
++  }
++  const nowMinutes = engine.tick * engine.tuning.minutesPerTick;
++  const lut = elevationLutIndex(value, 0, domainMaxFor(quantity, nowMinutes)) * 3;
++  output[offset] = VIRIDIS_LUT[lut];
++  output[offset + 1] = VIRIDIS_LUT[lut + 1];
++  output[offset + 2] = VIRIDIS_LUT[lut + 2];
++  output[offset + 3] = 225;
++}
++
++export interface FireOutputLegendTick {
++  readonly value: number;
++  readonly label: string;
++  readonly color: string;
++}
++
++/**
++ * Five ramp ticks (min → max) for the Legend, matching `elevationLegendTicks`'s
++ * shape. `nowMinutes` (elapsed sim time, `stats.tick * minutesPerTick`) is the
++ * only live input the arrival ramp needs — no engine reference required.
++ */
++export function fireOutputLegendTicks(quantity: FireOutputQuantity, nowMinutes: number): readonly FireOutputLegendTick[] {
++  const max = domainMaxFor(quantity, nowMinutes);
++  return Array.from({ length: 5 }, (_, i) => {
++    const value = (max * i) / 4;
++    return { value, label: value.toFixed(value < 10 ? 2 : 0), color: viridisCss((i * 255) / 4) };
++  });
++}
++
++/**
++ * Deterministic GeoJSON FeatureCollection of burned-cell CENTER POINTS
++ * (cells with `ignitionTick !== -1`, per T14's decided export contract).
++ * Coordinates are WGS84 [lng, lat]. A NaN quantity is an OMITTED property,
++ * not a serialized `null`/`NaN` — GeoJSON has no NaN literal.
++ */
++export function fireOutputsFeatureCollection(engine: SimulationEngine): FeatureCollection {
++  const grid = engine.grid;
++  const features: Feature[] = [];
++  for (let index = 0; index < grid.size; index++) {
++    if (grid.ignitionTick[index] === -1) continue;
++    const { lng, lat } = grid.cellCenterLngLat(index);
++    const properties: Record<string, number> = {};
++    for (const descriptor of FIRE_OUTPUT_QUANTITIES) {
++      const value = fireOutputValue(engine, index, descriptor.value);
++      if (Number.isFinite(value)) properties[descriptor.property] = value;
++    }
++    features.push({ type: 'Feature', properties, geometry: { type: 'Point', coordinates: [lng, lat] } });
++  }
++  return { type: 'FeatureCollection', features };
++}
++
++/** Canonical (sorted-key, no whitespace) serialization — byte-identical across repeat exports of the same run. */
++export function canonicalFireOutputsGeoJSON(engine: SimulationEngine): string {
++  return canonicalJson(fireOutputsFeatureCollection(engine));
++}
