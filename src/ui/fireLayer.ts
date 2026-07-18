@@ -6,6 +6,7 @@ import type { SimGrid } from '../engine/grid';
 import type { DisplayMode } from '../state/store';
 import type { ElevationColorScale } from './elevationLayer';
 import { writeMoistureColor, type MoistureClass } from './moistureLayer';
+import { writeFireOutputsColor, type FireOutputQuantity } from './fireOutputsLayer';
 
 /**
  * Custom WebGL layer rendering the fire/fuel raster.
@@ -61,7 +62,16 @@ export function writeRasterCell(
   elevation: ElevationColorScale | null,
   output: Uint8Array,
   moistureClass: MoistureClass = '1h',
+  fireOutputQuantity: FireOutputQuantity = 'arrival',
 ): void {
+  // FIRE OUTPUTS bypasses the fire/burn-state precedence below: it colors
+  // every ignited cell (burning or burned) by its persisted/derived
+  // quantity, not by ember age or the fixed burned-out tint. Every other
+  // mode falls through unchanged — this is the sole T14 touch point here.
+  if (mode === 'outputs') {
+    writeFireOutputsColor(engine, index, fireOutputQuantity, output);
+    return;
+  }
   const grid = engine.grid;
   const offset = index * 4;
   const state = grid.state[index];
@@ -229,6 +239,7 @@ export class FireRasterLayer implements maplibregl.CustomLayerInterface {
     private readonly displayModeRef: () => DisplayMode,
     private readonly elevationScaleRef: () => ElevationColorScale | null,
     private readonly moistureClassRef: () => MoistureClass = () => '1h',
+    private readonly fireOutputQuantityRef: () => FireOutputQuantity = () => 'arrival',
   ) {}
 
   private readonly onVisibility = () => {
@@ -365,7 +376,7 @@ export class FireRasterLayer implements maplibregl.CustomLayerInterface {
   /* ── Internals ────────────────────────────────────────────────────────── */
 
   private paintCell(engine: SimulationEngine, i: number): void {
-    writeRasterCell(engine, i, this.displayModeRef(), this.elevationScaleRef(), this.pixels, this.moistureClassRef());
+    writeRasterCell(engine, i, this.displayModeRef(), this.elevationScaleRef(), this.pixels, this.moistureClassRef(), this.fireOutputQuantityRef());
     const row = (i / this.cols) | 0;
     if (row < this.dirtyMinRow) this.dirtyMinRow = row;
     if (row > this.dirtyMaxRow) this.dirtyMaxRow = row;

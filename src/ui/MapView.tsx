@@ -76,6 +76,7 @@ export function MapView() {
       () => useSimStore.getState().displayMode,
       () => useSimStore.getState().elevationScale,
       () => useSimStore.getState().moistureClass,
+      () => useSimStore.getState().fireOutputQuantity,
     );
     if (import.meta.env.DEV) {
       (window as unknown as Record<string, unknown>).__fireLayer = fireLayer;
@@ -138,6 +139,11 @@ export function MapView() {
       if (store.mode === 'ensemble') store.toggleEnsembleIgnitionAtLngLat(e.lngLat.lng, e.lngLat.lat);
       else if (store.mode === 'live') store.igniteAtLngLat(e.lngLat.lng, e.lngLat.lat);
     });
+    map.on('mousemove', (e) => {
+      const store = useSimStore.getState();
+      if (store.displayMode === 'outputs') store.setHoveredFireOutputsAtLngLat(e.lngLat.lng, e.lngLat.lat);
+    });
+    map.on('mouseout', () => { if (useSimStore.getState().displayMode === 'outputs') useSimStore.getState().clearHoveredFireOutputs(); });
     const syncViewBbox = () => {
       const b = map.getBounds();
       useSimStore.getState().setViewBbox({

@@ -2,6 +2,7 @@ import { useSimStore, type DisplayMode } from '../state/store';
 import { FUEL_GROUPS } from '../engine/types';
 import { elevationLegendTicks } from './elevationLayer';
 import { MOISTURE_SCALES, type MoistureClass } from './moistureLayer';
+import { FIRE_OUTPUT_QUANTITIES, fireOutputLegendTicks } from './fireOutputsLayer';
 import { FBFM40_ALBINI_APPROXIMATION_DISCLOSURE } from '../engine/spotting';
 import { CROWN_INITIATION_DISCLOSURE, CROWN_MIXED_VINTAGE_PROVENANCE } from '../engine/crown';
 
@@ -14,7 +15,10 @@ const MODES: readonly { value: DisplayMode; label: string }[] = [
   { value: 'fuel', label: 'FUELS' },
   { value: 'elevation', label: 'ELEVATION' },
   { value: 'moisture', label: 'DEAD-FUEL MOISTURE' },
+  { value: 'outputs', label: 'FIRE OUTPUTS' },
 ];
+
+const ENGINE_DEPENDENT_MODES: Partial<Record<DisplayMode, true>> = { elevation: true, moisture: true, outputs: true };
 
 export function Legend() {
   const appMode = useSimStore((state) => state.mode);
@@ -29,6 +33,10 @@ export function Legend() {
   const moistureClass = useSimStore((state) => state.moistureClass);
   const setMoistureClass = useSimStore((state) => state.setMoistureClass);
   const moistureData = useSimStore((state) => state.moistureData);
+  const fireOutputQuantity = useSimStore((state) => state.fireOutputQuantity);
+  const setFireOutputQuantity = useSimStore((state) => state.setFireOutputQuantity);
+  const hoveredFireOutputCell = useSimStore((state) => state.hoveredFireOutputCell);
+  const simMinutes = useSimStore((state) => (state.displayMode === 'outputs' ? state.stats.simMinutes : 0));
   const spottingEnabled = useSimStore((state) => state.spottingEnabled);
   const spottingData = useSimStore((state) => state.spottingData);
   const spottingTransportDisclosure = useSimStore((state) => state.spottingTransportDisclosure);
@@ -36,6 +44,8 @@ export function Legend() {
   const elevationSelectedButBlocked = displayMode === 'elevation' && engineStatus !== 'ready';
   const showElevation = displayMode === 'elevation' && engineStatus === 'ready' && elevationScale;
   const showMoisture = displayMode === 'moisture' && engineStatus === 'ready' && moistureData?.mode === 'ready';
+  const showOutputs = displayMode === 'outputs' && engineStatus === 'ready';
+  const activeQuantity = FIRE_OUTPUT_QUANTITIES.find((q) => q.value === fireOutputQuantity) ?? FIRE_OUTPUT_QUANTITIES[0];
   const selectedProvenance = moistureClass === '1h' ? moistureData?.provenance?.oneHour : moistureClass === '10h' ? moistureData?.provenance?.tenHour : moistureData?.provenance?.hundredHour;
 
   return (
@@ -44,7 +54,7 @@ export function Legend() {
         <span className="legend-title">LEGEND</span>
         <div className="display-modes" role="radiogroup" aria-label="Base data display">
           {MODES.map((mode) => {
-            const disabled = (mode.value === 'elevation' || mode.value === 'moisture') && engineStatus !== 'ready' && displayMode !== mode.value;
+            const disabled = ENGINE_DEPENDENT_MODES[mode.value] && engineStatus !== 'ready' && displayMode !== mode.value;
             return (
               <button
                 key={mode.value}
@@ -152,6 +162,40 @@ export function Legend() {
           </div>
           {moistureData.livePolicy === 'degraded' && !moistureData.replay && <strong>DEGRADED LIVE · 100H GRIDMET ≤72H · NOT FOR OPERATIONAL DECISIONS</strong>}
           {moistureData.replay && <strong>REPLAY · {moistureData.snapshotId} · ORIGINAL {moistureData.livePolicy?.toUpperCase() ?? 'VERIFIED'} LIVE POLICY</strong>}
+        </div>
+      )}
+      {showOutputs && (
+        <div className="fire-outputs-legend" aria-label="Fire outputs quantity scale">
+          <div className="moisture-classes" role="radiogroup" aria-label="Fire outputs quantity">
+            {FIRE_OUTPUT_QUANTITIES.map((quantity) => (
+              <button
+                type="button"
+                role="radio"
+                aria-checked={fireOutputQuantity === quantity.value}
+                key={quantity.value}
+                onClick={() => setFireOutputQuantity(quantity.value)}
+              >
+                {quantity.label}
+              </button>
+            ))}
+          </div>
+          <span className="elevation-legend-title">{activeQuantity.label} · {activeQuantity.unit.toUpperCase()}</span>
+          <div className="elevation-ticks">
+            {fireOutputLegendTicks(fireOutputQuantity, simMinutes).map((tick) => (
+              <span className="lg-chip" key={tick.value}>
+                <span className="lg-swatch" style={{ background: tick.color }} />{tick.label} {activeQuantity.unit}
+              </span>
+            ))}
+          </div>
+          <div className="fire-outputs-formula">{activeQuantity.formula}</div>
+          <div className="fire-outputs-hover" role="status" aria-label="Hovered fire outputs cell">
+            {hoveredFireOutputCell
+              ? FIRE_OUTPUT_QUANTITIES.map((quantity) => {
+                const value = hoveredFireOutputCell.values[quantity.value];
+                return `${quantity.label} ${Number.isFinite(value) ? `${value.toFixed(2)} ${quantity.unit}` : 'NO DATA'}`;
+              }).join(' · ')
+              : 'HOVER A BURNED CELL FOR EXACT VALUES'}
+          </div>
         </div>
       )}
       {elevationSelectedButBlocked && (

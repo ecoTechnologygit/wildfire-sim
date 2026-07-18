@@ -22,6 +22,7 @@ import { ConstantEnvironmentField, DEFAULT_ENV, REFERENCE_CELL_M, CellState, FUE
 import type { BBox, EnvironmentField, EnvironmentState, GridConfig, TickStats } from '../engine/types';
 import { buildElevationColorScale, type ElevationColorScale } from '../ui/elevationLayer';
 import type { MoistureClass } from '../ui/moistureLayer';
+import { canonicalFireOutputsGeoJSON, fireOutputValuesAt, type FireOutputQuantity } from '../ui/fireOutputsLayer';
 import { simEvents } from './events';
 import { aggregateEnsembleMembers } from '../engine/ensemble/aggregate';
 import { horizonPresetAvailability, horizonTicksFor, weatherCoverageMinutes, DEFAULT_HORIZON_MINUTES, DEFAULT_MEMBER_COUNT, MEMBER_COUNT_PRESETS, type HorizonPresetAvailability } from '../engine/ensemble/horizon';
@@ -42,7 +43,7 @@ export type WeatherStatus = 'idle' | 'loading' | 'live' | 'error';
 /** `superseded` retains a prior visual run but blocks every state-advancing action. */
 export type EngineStatus = 'loading' | 'ready' | 'error' | 'superseded';
 export type InputProfileMode = 'live' | 'offline-fallback' | 'imported-replay';
-export type DisplayMode = 'base' | 'fuel' | 'elevation' | 'moisture';
+export type DisplayMode = 'base' | 'fuel' | 'elevation' | 'moisture' | 'outputs';
 export interface ManifestInputIdentity {
   readonly id: 'usgs-3dep-bare-earth' | 'landfire-lf2024-fbfm40' | 'gridmet-nbm-nelson' | 'landfire-lf2024-evt' | 'manual-environment' | 'open-meteo-forecast' | 'captured-environment';
   readonly mode: 'live' | 'captured' | 'manual';
@@ -71,6 +72,9 @@ export interface SimStore {
   factors: FactorView[]; gridInfo: GridInfo; spreadScale: number; fuelData: FuelDataStatus; elevationData: ElevationDataStatus;
   engineStatus: EngineStatus; engineDetail: string; inputProfile: InputProfileMode; runManifest: RunManifest | null;
   elevationScale: ElevationColorScale | null; minutesPerTick: number; displayMode: DisplayMode; moistureClass: MoistureClass;
+  /** FIRE OUTPUTS mode (T14): active quantity sub-selector + the currently-hovered cell's exact values (null outside the mode / off-grid). */
+  fireOutputQuantity: FireOutputQuantity;
+  hoveredFireOutputCell: { row: number; col: number; values: Readonly<Record<FireOutputQuantity, number>> } | null;
   moistureData: MoistureDataStatus; moistureLivePolicy: MoistureLivePolicy; moistureSnapshots: readonly MoistureManifest[];
   completeProfiles: readonly CompleteProfileManifest[]; captureStatus: 'idle' | 'saving' | 'saved' | 'error'; captureDetail: string;
   archiveStatus: 'idle' | 'exporting' | 'exported' | 'importing' | 'imported' | 'error'; archiveDetail: string;
@@ -111,6 +115,9 @@ export interface SimStore {
   setEnvField(patch: Partial<EnvironmentState>): void; fetchLiveWeather(): Promise<void>; setFactorEnabled(id: string, enabled: boolean): void;
   setFactorWeight(id: string, weight: number): void; setSpreadScale(scale: number): void; setDisplayMode(mode: DisplayMode): void;
   setMoistureClass(moistureClass: MoistureClass): void; setSpottingEnabled(enabled: boolean): void; refreshMoistureSnapshots(): Promise<void>;
+  setFireOutputQuantity(quantity: FireOutputQuantity): void;
+  setHoveredFireOutputsAtLngLat(lng: number, lat: number): void; clearHoveredFireOutputs(): void;
+  exportFireOutputsGeoJSON(): string | null;
   replayMoistureSnapshot(id: string): void; setMoistureLivePolicy(policy: MoistureLivePolicy): void; deleteMoistureSnapshot(id: string): Promise<void>;
   refreshCompleteProfiles(): Promise<void>; saveCompleteOfflineProfile(): Promise<void>; retryLive(): void; retryOfflineFallback(profileId: string): void; cancelReplacement(): void;
   exportRunBundle(): Promise<Uint8Array | null>; importRunBundle(bytes: ArrayBuffer | Uint8Array): Promise<void>;
@@ -634,6 +641,7 @@ function publishState(generation: Generation): Partial<SimStore> {
     runManifest: generation.manifest,
     elevationScale: buildElevationColorScale(engine.grid.elevation),
     minutesPerTick: engine.tuning.minutesPerTick,
+    hoveredFireOutputCell: null,
     spottingEnabled: engine.spottingEnabled,
     spottingAlbiniApproximationDisclosure: engine.spottingAlbiniApproximationDisclosure,
     emberEvents: engine.emberEvents.entries(),
@@ -768,7 +776,7 @@ export const useSimStore = create<SimStore>()((set, get) => {
     }
   };
   return {
-    running: false, speedTps: 10, stats: initial.engine.stats(), env: { ...initial.engine.env }, risk: computeRisk(initial.engine.env), environmentMode: 'manual', weatherStatus: 'idle', weatherError: null, weatherSampleLabel: 'GRID CENTER', factors: factorViews(initial.engine, 'manual'), gridInfo: gridInfoOf(initial.engine), spreadScale: initial.engine.tuning.spreadScale, fuelData: initial.fuel, elevationData: initial.elevation, engineStatus: 'loading', engineDetail: statusDetail('loading'), inputProfile: 'live', runManifest: null, elevationScale: null, minutesPerTick: initial.engine.tuning.minutesPerTick, displayMode: 'fuel', moistureClass: '1h', moistureData: initial.moisture, moistureLivePolicy, moistureSnapshots: [], completeProfiles: [], captureStatus: 'idle', captureDetail: '', viewBbox: initial.engine.grid.bbox, spottingEnabled: initial.engine.spottingEnabled, spottingData: initial.spotting, spottingTransportDisclosure: initial.engine.spottingDisclosure, spottingAlbiniApproximationDisclosure: initial.engine.spottingAlbiniApproximationDisclosure, emberEvents: initial.engine.emberEvents.entries(),
+    running: false, speedTps: 10, stats: initial.engine.stats(), env: { ...initial.engine.env }, risk: computeRisk(initial.engine.env), environmentMode: 'manual', weatherStatus: 'idle', weatherError: null, weatherSampleLabel: 'GRID CENTER', factors: factorViews(initial.engine, 'manual'), gridInfo: gridInfoOf(initial.engine), spreadScale: initial.engine.tuning.spreadScale, fuelData: initial.fuel, elevationData: initial.elevation, engineStatus: 'loading', engineDetail: statusDetail('loading'), inputProfile: 'live', runManifest: null, elevationScale: null, minutesPerTick: initial.engine.tuning.minutesPerTick, displayMode: 'fuel', moistureClass: '1h', fireOutputQuantity: 'arrival', hoveredFireOutputCell: null, moistureData: initial.moisture, moistureLivePolicy, moistureSnapshots: [], completeProfiles: [], captureStatus: 'idle', captureDetail: '', viewBbox: initial.engine.grid.bbox, spottingEnabled: initial.engine.spottingEnabled, spottingData: initial.spotting, spottingTransportDisclosure: initial.engine.spottingDisclosure, spottingAlbiniApproximationDisclosure: initial.engine.spottingAlbiniApproximationDisclosure, emberEvents: initial.engine.emberEvents.entries(),
     windFieldStatus: 'unavailable',
     windFieldDetail: 'No validated NBM capture selected; terrain-solved mode requires a complete trusted decoded capture.',
     archiveStatus: 'idle',
@@ -850,8 +858,19 @@ export const useSimStore = create<SimStore>()((set, get) => {
     setFactorEnabled(id, enabled) { if (!interactive() || !published) return; const overrides = factorOverrides(published.engine); if (!overrides[id]) return; overrides[id] = { ...overrides[id], enabled }; rebuild({ ...published.spec.grid, bbox: { ...published.spec.grid.bbox } }, { factorOverrides: overrides }); },
     setFactorWeight(id, weight) { if (!interactive() || !published) return; const overrides = factorOverrides(published.engine); if (!overrides[id]) return; overrides[id] = { ...overrides[id], weight }; rebuild({ ...published.spec.grid, bbox: { ...published.spec.grid.bbox } }, { factorOverrides: overrides }); },
     setSpreadScale(scale) { if (!interactive() || !published) return; rebuild({ ...published.spec.grid, bbox: { ...published.spec.grid.bbox } }, { tuning: { spreadScale: scale, maxSpreadProb: published.engine.tuning.maxSpreadProb } }); },
-    setDisplayMode(mode) { if ((mode === 'elevation' || mode === 'moisture') && !published && get().displayMode !== mode) return; if (mode === get().displayMode) return; set({ displayMode: mode }); simEvents.emit('invalidate'); },
+    setDisplayMode(mode) { if ((mode === 'elevation' || mode === 'moisture' || mode === 'outputs') && !published && get().displayMode !== mode) return; if (mode === get().displayMode) return; if (mode !== 'outputs') set({ hoveredFireOutputCell: null }); set({ displayMode: mode }); simEvents.emit('invalidate'); },
     setMoistureClass(moistureClass) { if (moistureClass !== get().moistureClass) { set({ moistureClass }); simEvents.emit('invalidate'); } },
+    setFireOutputQuantity(quantity) { if (quantity !== get().fireOutputQuantity) { set({ fireOutputQuantity: quantity }); simEvents.emit('invalidate'); } },
+    setHoveredFireOutputsAtLngLat(lng, lat) {
+      if (!published) { set({ hoveredFireOutputCell: null }); return; }
+      const { grid } = published.engine;
+      const cellRC = grid.lngLatToCell(lng, lat);
+      if (!cellRC) { set({ hoveredFireOutputCell: null }); return; }
+      const values = fireOutputValuesAt(published.engine, grid.idx(cellRC.row, cellRC.col));
+      set({ hoveredFireOutputCell: { row: cellRC.row, col: cellRC.col, values } });
+    },
+    clearHoveredFireOutputs() { set({ hoveredFireOutputCell: null }); },
+    exportFireOutputsGeoJSON() { return published ? canonicalFireOutputsGeoJSON(published.engine) : null; },
     setMoistureLivePolicy(policy) { if (policy === moistureLivePolicy) return; moistureLivePolicy = policy; set({ moistureLivePolicy: policy }); const base = published ?? failed ?? preparing; if (base) rebuild({ ...base.spec.grid, bbox: { ...base.spec.grid.bbox } }); },
     setSpottingEnabled(enabled) { if (!interactive() || !published) return; rebuild({ ...published.spec.grid, bbox: { ...published.spec.grid.bbox } }, { spottingEnabled: enabled }); },
     async refreshMoistureSnapshots() { try { set({ moistureSnapshots: await moistureStorage.list() }); } catch { set({ moistureSnapshots: [] }); } },
