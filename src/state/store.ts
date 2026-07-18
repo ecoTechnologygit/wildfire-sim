@@ -18,7 +18,7 @@ import { FBFM40_ALBINI_APPROXIMATION_DISCLOSURE, type EmberEvent } from '../engi
 import { CROWN_INITIATION_DISCLOSURE, CROWN_MIXED_VINTAGE_PROVENANCE, type CrownThresholdEvent } from '../engine/crown';
 import { TerrainWindEnvironmentField, type WindFieldMesh, type WindFieldSeries } from '../engine/data/windField';
 import { preparedWindFieldProvider, WIND_FIELD_PROVIDER_ID, type TerrainWindCaptureInputs, type WindFieldProviderInput } from '../engine/data/windFieldProvider';
-import { ConstantEnvironmentField, DEFAULT_ENV, REFERENCE_CELL_M, CellState, FUEL_BURNABLE } from '../engine/types';
+import { ConstantEnvironmentField, DEFAULT_ENV, DEFAULT_TUNING, REFERENCE_CELL_M, CellState, FUEL_BURNABLE } from '../engine/types';
 import type { BBox, EnvironmentField, EnvironmentState, GridConfig, TickStats } from '../engine/types';
 import { buildElevationColorScale, type ElevationColorScale } from '../ui/elevationLayer';
 import type { MoistureClass } from '../ui/moistureLayer';
@@ -35,9 +35,11 @@ import {
   canonicalDetectionSnapshot, confirmDetections as resolveDetectionConfirm, filterFirmsRows, parseDetectionSnapshot, parseFirmsCsv,
   type DetectionCandidate, type DetectionFilters, type DetectionSnapshot, type DetectionUnburnableMarker, type FirmsDetectionRow, type FirmsMalformedRow,
 } from '../engine/data/firmsDetections';
+import { ADOPTED_CALIBRATION_MANIFEST } from '../engine/calibration/adoptedManifest';
+import { LITERATURE_ORIGIN, MANUAL_ORIGIN, type ParameterOrigin } from '../engine/calibration/provenance';
 
 export interface GridInfo { rows: number; cols: number; cellSizeM: number; seed: number; bbox: BBox }
-export interface FactorView { id: string; label: string; description: string; sourceName: string; sourceMode: SourceMode | EngineStatus; enabled: boolean; weight: number }
+export interface FactorView { id: string; label: string; description: string; sourceName: string; sourceMode: SourceMode | EngineStatus; enabled: boolean; weight: number; origin: ParameterOrigin }
 export type EnvironmentMode = 'manual' | 'live';
 export type WeatherStatus = 'idle' | 'loading' | 'live' | 'error';
 /** `superseded` retains a prior visual run but blocks every state-advancing action. */
@@ -69,7 +71,7 @@ export type AppMode = 'live' | 'ensemble' | 'detections';
 export interface SimStore {
   running: boolean; speedTps: number; stats: TickStats; env: EnvironmentState; risk: RiskIndex;
   environmentMode: EnvironmentMode; weatherStatus: WeatherStatus; weatherError: string | null; weatherSampleLabel: 'ACTIVE-FRONT MAX' | 'GRID CENTER'; windFieldStatus: 'unavailable' | 'terrain-solved' | 'error'; windFieldDetail: string;
-  factors: FactorView[]; gridInfo: GridInfo; spreadScale: number; fuelData: FuelDataStatus; elevationData: ElevationDataStatus;
+  factors: FactorView[]; gridInfo: GridInfo; spreadScale: number; spreadScaleOrigin: ParameterOrigin; factorOrigins: Readonly<Record<string, ParameterOrigin>>; fuelData: FuelDataStatus; elevationData: ElevationDataStatus;
   engineStatus: EngineStatus; engineDetail: string; inputProfile: InputProfileMode; runManifest: RunManifest | null;
   elevationScale: ElevationColorScale | null; minutesPerTick: number; displayMode: DisplayMode; moistureClass: MoistureClass;
   /** FIRE OUTPUTS mode (T14): active quantity sub-selector + the currently-hovered cell's exact values (null outside the mode / off-grid). */
@@ -171,7 +173,17 @@ const profileStorage = new IndexedDbCompleteProfileStore();
 
 function stopTimer(): void { if (timer !== null) { window.clearInterval(timer); timer = null; } }
 function gridInfoOf(engine: SimulationEngine): GridInfo { const { grid } = engine; return { rows: grid.rows, cols: grid.cols, cellSizeM: grid.cellSizeM, seed: grid.seed, bbox: grid.bbox }; }
-function factorViews(engine: SimulationEngine, environmentMode: EnvironmentMode): FactorView[] { return engine.registry.list().map((slot) => ({ id: slot.factor.id, label: slot.factor.label, description: slot.factor.description, sourceName: slot.factor.source.name, sourceMode: slot.factor.id === 'wind' || slot.factor.id === 'moisture' ? environmentMode : slot.factor.id === 'slope' && engine.readiness !== 'ready' ? engine.readiness : slot.factor.source.mode, enabled: slot.enabled, weight: slot.weight })); }
+function factorViews(engine: SimulationEngine, environmentMode: EnvironmentMode, factorOrigins: Readonly<Record<string, ParameterOrigin>>): FactorView[] { return engine.registry.list().map((slot) => ({ id: slot.factor.id, label: slot.factor.label, description: slot.factor.description, sourceName: slot.factor.source.name, sourceMode: slot.factor.id === 'wind' || slot.factor.id === 'moisture' ? environmentMode : slot.factor.id === 'slope' && engine.readiness !== 'ready' ? engine.readiness : slot.factor.source.mode, enabled: slot.enabled, weight: slot.weight, origin: factorOrigins[slot.factor.id] ?? LITERATURE_ORIGIN })); }
+/** Initial parameter provenance derived from the single T15 adoption constant — literature/empty when nothing is adopted. */
+function initialParameterOrigins(): { spreadScaleOrigin: ParameterOrigin; factorOrigins: Record<string, ParameterOrigin> } {
+  if (!ADOPTED_CALIBRATION_MANIFEST) return { spreadScaleOrigin: LITERATURE_ORIGIN, factorOrigins: {} };
+  const fitted: ParameterOrigin = { kind: 'fitted', manifestId: ADOPTED_CALIBRATION_MANIFEST.id };
+  const factorOrigins: Record<string, ParameterOrigin> = {};
+  for (const key of Object.keys(ADOPTED_CALIBRATION_MANIFEST.candidate)) {
+    if (key.startsWith('factorWeight:')) factorOrigins[key.slice('factorWeight:'.length)] = fitted;
+  }
+  return { spreadScaleOrigin: 'spreadScale' in ADOPTED_CALIBRATION_MANIFEST.candidate ? fitted : LITERATURE_ORIGIN, factorOrigins };
+}
 function factorOverrides(engine: SimulationEngine): Record<string, { enabled: boolean; weight: number }> { return Object.fromEntries(engine.registry.list().map((slot) => [slot.factor.id, { enabled: slot.enabled, weight: slot.weight }])); }
 function configuration(spec: GenerationSpec, engine: SimulationEngine): CompleteProfileConfiguration { return { seed: engine.grid.seed, rows: engine.grid.rows, cols: engine.grid.cols, cellSizeM: engine.grid.cellSizeM, bbox: { ...engine.grid.bbox }, crs: 'EPSG:4326', environment: { ...spec.env }, tuning: { spreadScale: engine.tuning.spreadScale, maxSpreadProb: engine.tuning.maxSpreadProb, minutesPerTick: engine.tuning.minutesPerTick }, factorOverrides: spec.factorOverrides, spottingEnabled: spec.spottingEnabled }; }
 function expectedProfileConfiguration(spec: GenerationSpec): CompleteProfileConfiguration { return { seed: spec.grid.seed, rows: spec.grid.rows, cols: spec.grid.cols, cellSizeM: spec.grid.cellSizeM, bbox: { ...spec.grid.bbox }, crs: 'EPSG:4326', environment: { ...spec.env }, tuning: { ...spec.tuning }, factorOverrides: spec.factorOverrides, spottingEnabled: spec.spottingEnabled }; }
@@ -253,7 +265,7 @@ function makeSpec(grid: GridConfig, base?: Generation, patch?: GenerationPatch):
   const env = { ...(patch?.env ?? base?.spec.env ?? engine?.env ?? DEFAULT_ENV) };
   /** An explicit `terrainWind: null` patch is a clear; only an absent key inherits the base selection. */
   const terrainWind = patch !== undefined && 'terrainWind' in patch ? patch.terrainWind ?? null : base?.spec.terrainWind ?? null;
-  return { grid, env, weather: patch?.weather ?? base?.spec.weather ?? manualWeather(env), terrainWind, tuning: { spreadScale: patch?.tuning?.spreadScale ?? base?.spec.tuning.spreadScale ?? engine?.tuning.spreadScale ?? 1, maxSpreadProb: patch?.tuning?.maxSpreadProb ?? base?.spec.tuning.maxSpreadProb ?? engine?.tuning.maxSpreadProb ?? 1, minutesPerTick: patch?.tuning?.minutesPerTick ?? base?.spec.tuning.minutesPerTick ?? engine?.tuning.minutesPerTick ?? grid.cellSizeM / REFERENCE_CELL_M }, factorOverrides: patch?.factorOverrides ?? (engine ? factorOverrides(engine) : {}), spottingEnabled: patch?.spottingEnabled ?? base?.spec.spottingEnabled ?? engine?.spottingEnabled ?? false, profile: 'live', profileId: null, importedBundle: null };
+  return { grid, env, weather: patch?.weather ?? base?.spec.weather ?? manualWeather(env), terrainWind, tuning: { spreadScale: patch?.tuning?.spreadScale ?? base?.spec.tuning.spreadScale ?? engine?.tuning.spreadScale ?? ADOPTED_CALIBRATION_MANIFEST?.candidate.spreadScale ?? DEFAULT_TUNING.spreadScale, maxSpreadProb: patch?.tuning?.maxSpreadProb ?? base?.spec.tuning.maxSpreadProb ?? engine?.tuning.maxSpreadProb ?? 1, minutesPerTick: patch?.tuning?.minutesPerTick ?? base?.spec.tuning.minutesPerTick ?? engine?.tuning.minutesPerTick ?? grid.cellSizeM / REFERENCE_CELL_M }, factorOverrides: patch?.factorOverrides ?? (engine ? factorOverrides(engine) : {}), spottingEnabled: patch?.spottingEnabled ?? base?.spec.spottingEnabled ?? engine?.spottingEnabled ?? false, profile: 'live', profileId: null, importedBundle: null };
 }
 function updatePending(generation: Generation): void {
   if (!storeCreated || preparing !== generation) return;
@@ -623,7 +635,7 @@ function publishState(generation: Generation): Partial<SimStore> {
     windFieldDetail: generation.resolvedTerrainWind ? `WFIELD-1.1 3-D terrain-solved 10 m · ${generation.resolvedTerrainWind.series.frames.length} frames · exact replay` : 'No validated NBM capture selected; ordinary weather is not labelled as raw NBM.',
     env,
     risk: computeRisk(env),
-    factors: factorViews(engine, environmentMode),
+    factors: factorViews(engine, environmentMode, useSimStore.getState().factorOrigins),
     stats: engine.stats(),
     gridInfo: gridInfoOf(engine),
     environmentMode,
@@ -775,8 +787,9 @@ export const useSimStore = create<SimStore>()((set, get) => {
       set({ running: false, windFieldStatus: 'error', windFieldDetail: error instanceof Error ? error.message : String(error) });
     }
   };
+  const { spreadScaleOrigin: initialSpreadScaleOrigin, factorOrigins: initialFactorOrigins } = initialParameterOrigins();
   return {
-    running: false, speedTps: 10, stats: initial.engine.stats(), env: { ...initial.engine.env }, risk: computeRisk(initial.engine.env), environmentMode: 'manual', weatherStatus: 'idle', weatherError: null, weatherSampleLabel: 'GRID CENTER', factors: factorViews(initial.engine, 'manual'), gridInfo: gridInfoOf(initial.engine), spreadScale: initial.engine.tuning.spreadScale, fuelData: initial.fuel, elevationData: initial.elevation, engineStatus: 'loading', engineDetail: statusDetail('loading'), inputProfile: 'live', runManifest: null, elevationScale: null, minutesPerTick: initial.engine.tuning.minutesPerTick, displayMode: 'fuel', moistureClass: '1h', fireOutputQuantity: 'arrival', hoveredFireOutputCell: null, moistureData: initial.moisture, moistureLivePolicy, moistureSnapshots: [], completeProfiles: [], captureStatus: 'idle', captureDetail: '', viewBbox: initial.engine.grid.bbox, spottingEnabled: initial.engine.spottingEnabled, spottingData: initial.spotting, spottingTransportDisclosure: initial.engine.spottingDisclosure, spottingAlbiniApproximationDisclosure: initial.engine.spottingAlbiniApproximationDisclosure, emberEvents: initial.engine.emberEvents.entries(),
+    running: false, speedTps: 10, stats: initial.engine.stats(), env: { ...initial.engine.env }, risk: computeRisk(initial.engine.env), environmentMode: 'manual', weatherStatus: 'idle', weatherError: null, weatherSampleLabel: 'GRID CENTER', factors: factorViews(initial.engine, 'manual', initialFactorOrigins), gridInfo: gridInfoOf(initial.engine), spreadScale: initial.engine.tuning.spreadScale, spreadScaleOrigin: initialSpreadScaleOrigin, factorOrigins: initialFactorOrigins, fuelData: initial.fuel, elevationData: initial.elevation, engineStatus: 'loading', engineDetail: statusDetail('loading'), inputProfile: 'live', runManifest: null, elevationScale: null, minutesPerTick: initial.engine.tuning.minutesPerTick, displayMode: 'fuel', moistureClass: '1h', fireOutputQuantity: 'arrival', hoveredFireOutputCell: null, moistureData: initial.moisture, moistureLivePolicy, moistureSnapshots: [], completeProfiles: [], captureStatus: 'idle', captureDetail: '', viewBbox: initial.engine.grid.bbox, spottingEnabled: initial.engine.spottingEnabled, spottingData: initial.spotting, spottingTransportDisclosure: initial.engine.spottingDisclosure, spottingAlbiniApproximationDisclosure: initial.engine.spottingAlbiniApproximationDisclosure, emberEvents: initial.engine.emberEvents.entries(),
     windFieldStatus: 'unavailable',
     windFieldDetail: 'No validated NBM capture selected; terrain-solved mode requires a complete trusted decoded capture.',
     archiveStatus: 'idle',
@@ -856,8 +869,8 @@ export const useSimStore = create<SimStore>()((set, get) => {
       }
     },
     setFactorEnabled(id, enabled) { if (!interactive() || !published) return; const overrides = factorOverrides(published.engine); if (!overrides[id]) return; overrides[id] = { ...overrides[id], enabled }; rebuild({ ...published.spec.grid, bbox: { ...published.spec.grid.bbox } }, { factorOverrides: overrides }); },
-    setFactorWeight(id, weight) { if (!interactive() || !published) return; const overrides = factorOverrides(published.engine); if (!overrides[id]) return; overrides[id] = { ...overrides[id], weight }; rebuild({ ...published.spec.grid, bbox: { ...published.spec.grid.bbox } }, { factorOverrides: overrides }); },
-    setSpreadScale(scale) { if (!interactive() || !published) return; rebuild({ ...published.spec.grid, bbox: { ...published.spec.grid.bbox } }, { tuning: { spreadScale: scale, maxSpreadProb: published.engine.tuning.maxSpreadProb } }); },
+    setFactorWeight(id, weight) { if (!interactive() || !published) return; const overrides = factorOverrides(published.engine); if (!overrides[id]) return; overrides[id] = { ...overrides[id], weight }; set((state) => ({ factorOrigins: { ...state.factorOrigins, [id]: MANUAL_ORIGIN } })); rebuild({ ...published.spec.grid, bbox: { ...published.spec.grid.bbox } }, { factorOverrides: overrides }); },
+    setSpreadScale(scale) { if (!interactive() || !published) return; set({ spreadScaleOrigin: MANUAL_ORIGIN }); rebuild({ ...published.spec.grid, bbox: { ...published.spec.grid.bbox } }, { tuning: { spreadScale: scale, maxSpreadProb: published.engine.tuning.maxSpreadProb } }); },
     setDisplayMode(mode) { if ((mode === 'elevation' || mode === 'moisture' || mode === 'outputs') && !published && get().displayMode !== mode) return; if (mode === get().displayMode) return; if (mode !== 'outputs') set({ hoveredFireOutputCell: null }); set({ displayMode: mode }); simEvents.emit('invalidate'); },
     setMoistureClass(moistureClass) { if (moistureClass !== get().moistureClass) { set({ moistureClass }); simEvents.emit('invalidate'); } },
     setFireOutputQuantity(quantity) { if (quantity !== get().fireOutputQuantity) { set({ fireOutputQuantity: quantity }); simEvents.emit('invalidate'); } },

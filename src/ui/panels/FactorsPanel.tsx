@@ -1,5 +1,6 @@
 import { useSimStore } from '../../state/store';
 import { PUBLIC_SOURCES } from '../../engine/data/sources';
+import { originBadgeClass, originBadgeText, originBadgeTooltip } from '../../engine/calibration/provenance';
 import { Slider } from '../controls/Slider';
 import { Toggle } from '../controls/Toggle';
 
@@ -44,6 +45,7 @@ export function FactorsPanel() {
                 step={0.05}
                 display={f.weight.toFixed(2)}
                 disabled={!f.enabled}
+                badge={{ text: originBadgeText(f.origin), className: originBadgeClass(f.origin), title: originBadgeTooltip(f.origin) }}
                 onChange={(w) => setFactorWeight(f.id, w)}
               />
             </div>

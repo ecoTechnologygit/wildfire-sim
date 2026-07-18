@@ -1,6 +1,7 @@
 import { useSimStore } from '../../state/store';
 import { Slider } from '../controls/Slider';
 import { FBFM40_ALBINI_APPROXIMATION_DISCLOSURE } from '../../engine/spotting';
+import { LITERATURE_ORIGIN, originBadgeClass, originBadgeText, originBadgeTooltip } from '../../engine/calibration/provenance';
 const UNAVAILABLE_SPOTTING = { mode: 'unavailable' as const, detail: 'LF2024 EVT eligibility unavailable', eligibleCells: 0, uncalibratedCells: 0 };
 /** Static pointer to the model card's methodology/disclosures/licensing — no bundled markdown renderer. */
 const MODEL_CARD_URL = 'https://github.com/ecoTechnologygit/wildfire-sim/blob/main/docs/MODEL_CARD.md';
@@ -11,6 +12,7 @@ export function SimulationPanel() {
   const detectionCandidateCount = useSimStore((s) => s.detectionCandidates?.length ?? 0);
   const gridInfo = useSimStore((s) => s.gridInfo);
   const spreadScale = useSimStore((s) => s.spreadScale);
+  const spreadScaleOrigin = useSimStore((s) => s.spreadScaleOrigin ?? LITERATURE_ORIGIN);
   const fuelData = useSimStore((s) => s.fuelData);
   const elevationData = useSimStore((s) => s.elevationData);
   const moistureData = useSimStore((s) => s.moistureData);
@@ -257,6 +259,7 @@ export function SimulationPanel() {
         max={3}
         step={0.05}
         display={`×${spreadScale.toFixed(2)}`}
+        badge={{ text: originBadgeText(spreadScaleOrigin), className: originBadgeClass(spreadScaleOrigin), title: originBadgeTooltip(spreadScaleOrigin) }}
         onChange={setSpreadScale}
       />
 

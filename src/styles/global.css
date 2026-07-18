@@ -545,6 +545,16 @@ input[type='range']::-moz-range-thumb {
   border-color: rgba(143, 182, 217, 0.4);
 }
 
+.badge-literature {
+  color: var(--ok);
+  border-color: rgba(55, 201, 119, 0.5);
+}
+
+.badge-fitted {
+  color: var(--ember-hi);
+  border-color: rgba(255, 179, 71, 0.45);
+}
+
 .badge-live {
   color: var(--ok);
   border-color: rgba(55, 201, 119, 0.5);
