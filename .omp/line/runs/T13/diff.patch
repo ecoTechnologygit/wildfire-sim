@@ -1,0 +1,2277 @@
+bebe673 T13: rework #1 - mutual mode exclusion, Detections rail note, wire unburnable markers
+97c852b T13: add run plan/decision/handoff notes
+5a0464b T13: Detections mode UI chrome, map layers, and legend
+5f83111 T13: wire Detections mode into the store (T12 mode pattern)
+c9aa485 T13: add FIRMS detections CSV parse/filter/confirm/snapshot pipeline
+
+diff --git a/.omp/line/runs/T13/decision.md b/.omp/line/runs/T13/decision.md
+new file mode 100644
+index 0000000..bd667b3
+--- /dev/null
++++ b/.omp/line/runs/T13/decision.md
+@@ -0,0 +1,65 @@
++# T13 — Detections mode: decisions
++
++## Rework #1 — three must-fix gaps closed
++
++### 1. Mode cross-navigation left the sibling mode's in-flight state dangling
++`enterEnsembleMode()` now calls `get().exitDetectionsMode()` first (unconditionally —
++idempotent when not in Detections mode); `enterDetectionsMode()` now calls
++`get().exitEnsembleMode()` first (same idempotency). This is the same
++"sibling's exit function first" pattern `importDetectionSnapshot()` already
++used for the Ensemble/Detections conflict, now applied at both mode-entry
++points rather than only at the snapshot-replay callsite. `exitEnsembleMode()`
++already aborted `ensembleAbort` and reset all ensemble* state; that abort now
++reliably fires the instant an operator (or a StatusBar click) enters
++Detections mid-run, rather than leaving a background ensemble computation
++mutating `ensembleAggregate`/`ensembleStatus` after the UI moved on. Chose
++"call sibling's exit first" over "disable cross-navigation" because it fixes
++the defect at the actual mutation site (store actions), not just the button —
++the store methods are called directly in tests and could be invoked from
++anywhere, so gating only the StatusBar `disabled` attribute would have left
++programmatic/keyboard-driven entry unprotected.
++
++### 2. SimulationPanel had no Detections-mode read-only note
++Added the mirror of the existing Ensemble note (verified only SimulationPanel
++has `rerollSeed`/`captureViewArea` controls among the rail panels — the other
++three panels, FactorsPanel/CrownDiagnosticsPanel/EnvironmentPanel, have no
++Ensemble note either and needed no change). New note surfaces a live pending-
++candidate count (`detectionCandidates.length`, mirroring
++`ensembleIgnitionCells.length`) and explicitly states the reroll/capture
++invalidation risk.
++
++### 3. `excludedUnburnableMarkers` computed then discarded — resolved by WIRING, not deleting
++Chose to wire (not remove) because `detectionsLayer.ts`'s
++`setDetectionUnburnableMarkers` + its dedicated MapLibre source/layer were
++purpose-built for this, and the T13 decision log already states "the
++exclusion and its count/markers only materialize when the operator commits"
++— markers were always meant to reach the map, not just a text count.
++- Added `detectionUnburnableMarkers` to `SimStore`, populated from
++  `result.excludedUnburnableMarkers` in `confirmDetections()`.
++- `MapView.syncDetections()` now renders the unburnable-marker layer whenever
++  either the operator is still in Detections mode OR
++  `detectionUnburnableMarkers.length > 0` — since `confirmDetections()`
++  switches `mode` back to `'live'` in the same action, gating purely on
++  `mode === 'detections'` would have removed the layer in the same tick it
++  was populated. This delivers the "brief post-confirm map callout" the
++  review suggested: the markers persist on the map after return-to-live until
++  the operator re-enters Detections mode or imports a new CSV, at which point
++  they're cleared (`enterDetectionsMode`/`exitDetectionsMode`/
++  `importDetectionsCsv` all reset `detectionUnburnableMarkers: []`).
++- Extracted `DetectionUnburnableMarker` as a named exported type in
++  `firmsDetections.ts` (was three separately-written identical inline
++  `{ lat, lng }` shapes across `firmsDetections.ts`, `detectionsLayer.ts`,
++  `store.ts`) — reused everywhere instead of triplicated anonymous types.
++
++## Alternatives rejected (rework)
++- **Disabling ENSEMBLE/DETECTIONS StatusBar buttons based on the sibling's
++  status** (e.g. `disabled={... || ensembleStatus === 'running'}`): rejected
++  because it only protects the button, not the store action itself, and the
++  LIVE button already established the "abort/exit sibling silently, no
++  confirmation dialog" UX precedent — matching that is more consistent than
++  inventing a new blocked/disabled interaction.
++- **Deleting `excludedUnburnableMarkers`/`setDetectionUnburnableMarkers`**:
++  rejected per the decision log's explicit "count + markers surfaced" intent
++  and because the map-layer plumbing was already fully built and tested at
++  the display-primitive level — removing it would be reverting completed,
++  correct work rather than fixing an omission.
+diff --git a/.omp/line/runs/T13/handoff.md b/.omp/line/runs/T13/handoff.md
+new file mode 100644
+index 0000000..5884dfd
+--- /dev/null
++++ b/.omp/line/runs/T13/handoff.md
+@@ -0,0 +1,26 @@
++# T13 — Detections mode: handoff (post-rework #1)
++
++- `enterEnsembleMode()`/`enterDetectionsMode()` each unconditionally call the
++  sibling's `exit*Mode()` first — a fourth dedicated mode MUST do the same for
++  every existing sibling, or a future mode reintroduces the same stale-state
++  defect this rework fixed.
++- `detectionUnburnableMarkers` (SimStore) is populated only by
++  `confirmDetections()` and cleared by `enterDetectionsMode`/
++  `exitDetectionsMode`/`importDetectionsCsv`. It deliberately outlives the
++  `mode → 'live'` transition that `confirmDetections()` performs — `MapView`
++  renders the marker layer when `mode === 'detections' OR
++  detectionUnburnableMarkers.length > 0`. Don't "simplify" that condition to
++  `mode === 'detections'` only; that would silently drop the post-confirm map
++  callout again.
++- `DetectionUnburnableMarker` (exported from `firmsDetections.ts`) is the one
++  shared shape for `{ lat, lng }` unburnable-exclusion positions — reuse it,
++  don't reintroduce an inline anonymous type.
++- SimulationPanel is the only rail panel with mode-invalidating controls
++  (`rerollSeed`/`captureViewArea`); it's also the only one carrying the
++  Ensemble/Detections read-only notes. A future dedicated mode with its own
++  invalidating rail control needs the same panel-note treatment; a mode
++  without one doesn't.
++- Everything from the original T13 handoff (AppMode union, `firmsDetections.ts`
++  as the pure engine-side seam, `resolveDetectionConfirm` aliasing, unwired
++  snapshot export/import UI, unvirtualized candidate list) still applies
++  unchanged.
+diff --git a/.omp/line/runs/T13/plan.md b/.omp/line/runs/T13/plan.md
+new file mode 100644
+index 0000000..59d367b
+--- /dev/null
++++ b/.omp/line/runs/T13/plan.md
+@@ -0,0 +1,45 @@
++# T13 — Detections mode: plan
++
++## Approach
++Follow the T12 Ensemble mode pattern exactly (per conventions.md): a dedicated
++`AppMode` value, StatusBar toggle, PlaybackBar-slot bar, suspended global
++hotkeys, generation-scoped module state that self-invalidates on a published
++generation swap.
++
++## Files to touch
++- NEW `src/engine/data/firmsDetections.ts` — CSV parse/validate (never throws
++  mid-file except on header mismatch), candidate filtering (cutoff → confidence
++  → bounds), confirm (unburnable exclusion + center-cell dedupe), footprint
++  ellipse geometry (display-only), DetectionSnapshot parse/canonicalize/build
++  (mirrors `ensemble/manifest.ts`'s exactKeys + sha256-id conventions).
++- `src/engine/data/sources.ts` — FIRMS entry: 'planned' → 'wired', keyless
++  file-import wording, no "map key" language.
++- `src/state/store.ts` — `AppMode` gains `'detections'`; new state slice +
++  actions (`enterDetectionsMode`, `exitDetectionsMode`, `importDetectionsCsv`,
++  `setDetectionCutoffMs`, `setDetectionIncludeLowConfidence`,
++  `toggleDetectionCandidate`, `confirmDetections`, `exportDetectionSnapshot`,
++  `importDetectionSnapshot`); generation-swap invalidation hook in `watch()`.
++- `src/App.tsx` — mode-aware chrome + hotkey suspension (`mode !== 'live'`).
++- `src/ui/StatusBar.tsx` — DETECTIONS toggle button beside ENSEMBLE.
++- NEW `src/ui/DetectionsBar.tsx` — file-import, cutoff/confidence controls,
++  candidate list with per-row accept/reject, confirm/exit, error surface.
++- NEW `src/ui/detectionsLayer.ts` — MapLibre candidate markers + footprint
++  ellipses + unburnable markers (mirrors `ensembleLayer.ts`).
++- `src/ui/MapView.tsx` — wire `syncDetections()`, candidate-marker click
++  toggle, suppress live ignite clicks while in Detections mode.
++- `src/ui/Legend.tsx` — candidate/excluded marker legend row.
++- Tests: `firmsDetections.test.ts` (pure pipeline), `storeDetections.test.ts`
++  (store wiring, mirrors `storeEnsemble.test.ts`), `DetectionsBar.test.ts`
++  (UI inspection flow), `StatusBar.test.ts`/`Legend.test.ts` extended.
++
++## Test plan
++- Unit: CSV header/row validation (malformed never throws), cutoff boundary
++  (inclusive), confidence toggle, OOB exclusion, unburnable exclusion +
++  dedupe, exact-records audit, footprint ellipse sanity, DetectionSnapshot
++  round-trip + generation-mismatch rejection.
++- Store integration: mode toggle, import → filter → candidates, reject flow,
++  confirm → tick-0 ignitions + resetFires, unburnable exclusion at confirm,
++  generation-swap invalidation, snapshot export/replay determinism, mismatched
++  generation rejection.
++- UI: DetectionsBar renders import/filters/candidates/confirm/exit and
++  surfaces errors; StatusBar/Legend mode chrome.
+diff --git a/src/App.tsx b/src/App.tsx
+index 5fde546..e8655e5 100644
+--- a/src/App.tsx
++++ b/src/App.tsx
+@@ -3,6 +3,7 @@ import { MapView } from './ui/MapView';
+ import { StatusBar } from './ui/StatusBar';
+ import { PlaybackBar } from './ui/PlaybackBar';
+ import { EnsembleBar } from './ui/EnsembleBar';
++import { DetectionsBar } from './ui/DetectionsBar';
+ import { Legend } from './ui/Legend';
+ import { SimulationPanel } from './ui/panels/SimulationPanel';
+ import { EnvironmentPanel } from './ui/panels/EnvironmentPanel';
+@@ -16,6 +17,7 @@ export function App() {
+   const engineDetail = useSimStore((s) => s.engineDetail);
+   const mode = useSimStore((s) => s.mode);
+   const ensembleIgnitionCount = useSimStore((s) => s.ensembleIgnitionCells.length);
++  const detectionCandidateCount = useSimStore((s) => s.detectionCandidates.length);
+ 
+   useEffect(() => {
+     const onKey = (e: KeyboardEvent) => {
+@@ -23,8 +25,8 @@ export function App() {
+       const tag = target?.tagName ?? '';
+       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON') return;
+       const st = useSimStore.getState();
+-      // Live hotkeys are app-global but must not fire while a scenario/run is being composed in Ensemble mode.
+-      if (st.mode === 'ensemble') return;
++      // Live hotkeys are app-global but must not fire while a dedicated mode (Ensemble/Detections) is active.
++      if (st.mode !== 'live') return;
+       if (e.code === 'Space') {
+         e.preventDefault();
+         st.toggleRun();
+@@ -39,7 +41,7 @@ export function App() {
+   }, []);
+ 
+   return (
+-    <div className={`app${mode === 'ensemble' ? ' app-ensemble' : ''}`}>
++    <div className={`app${mode === 'live' ? '' : ` app-${mode}`}`}>
+       <StatusBar />
+       <div className="app-body">
+         <div className="map-stage">
+@@ -56,7 +58,13 @@ export function App() {
+               <span className="hint-sub">SET HORIZON &amp; MEMBERS · THEN RUN</span>
+             </div>
+           )}
+-          {mode === 'ensemble' ? <EnsembleBar /> : <PlaybackBar />}
++          {mode === 'detections' && detectionCandidateCount === 0 && (
++            <div className="hint">
++              <span className="hint-key">IMPORT A FIRMS ACTIVE-FIRE CSV</span>
++              <span className="hint-sub">KEYLESS FILE-IMPORT · REVIEW &amp; CONFIRM TICK-0 IGNITIONS</span>
++            </div>
++          )}
++          {mode === 'ensemble' ? <EnsembleBar /> : mode === 'detections' ? <DetectionsBar /> : <PlaybackBar />}
+           <Legend />
+         </div>
+         <aside className="rail">
+diff --git a/src/engine/__tests__/firmsDetections.test.ts b/src/engine/__tests__/firmsDetections.test.ts
+new file mode 100644
+index 0000000..0f45cf9
+--- /dev/null
++++ b/src/engine/__tests__/firmsDetections.test.ts
+@@ -0,0 +1,358 @@
++import { describe, expect, it } from 'vitest';
++import {
++  assertDetectionReplayGeneration,
++  assertDetectionSnapshotCsvIntegrity,
++  buildDetectionSnapshot,
++  confirmDetections,
++  DetectionSnapshotError,
++  FirmsCsvError,
++  filterFirmsRows,
++  footprintEllipseRing,
++  parseDetectionSnapshot,
++  parseFirmsCsv,
++} from '../data/firmsDetections';
++import { canonicalJson, finalizeRunManifest, type RunArtifactIdentity, type RunManifestDraft, type RunProviderProvenance } from '../data/runManifest';
++import { sha256 } from '../data/moistureStorage';
++import { bboxFromCenter, gridConfigFromBBox, SimGrid } from '../grid';
++import { CellState, FBFM } from '../types';
++
++const HEADER = 'latitude,longitude,bright_ti4,scan,track,acq_date,acq_time,satellite,confidence,version,bright_ti5,frp,daynight';
++
++function csvRow(fields: {
++  lat?: string; lng?: string; ti4?: string; scan?: string; track?: string; date?: string; time?: string;
++  sat?: string; confidence?: string; version?: string; ti5?: string; frp?: string; daynight?: string;
++} = {}): string {
++  return [
++    fields.lat ?? '39.76', fields.lng ?? '-121.60', fields.ti4 ?? '330.5', fields.scan ?? '0.38', fields.track ?? '0.36',
++    fields.date ?? '2026-07-16', fields.time ?? '905', fields.sat ?? 'N', fields.confidence ?? 'n', fields.version ?? '2.0NRT',
++    fields.ti5 ?? '295.1', fields.frp ?? '12.4', fields.daynight ?? 'D',
++  ].join(',');
++}
++
++const ROLES = ['elevation', 'fuel', 'moisture', 'evt', 'weather'] as const;
++const NORMALIZED = ['elevation', 'fuel', 'moisture1h', 'moisture10h', 'moisture100h', 'evt', 'weather'] as const;
++const CAPTURED_AT = 1_700_000_001_000;
++const FIXTURE_GRID = gridConfigFromBBox(bboxFromCenter(39.76, -121.6, 8 * 60), 1, 8);
++const CELLS = FIXTURE_GRID.rows * FIXTURE_GRID.cols;
++const encoder = new TextEncoder();
++
++/** A minimal, fully-valid live RunManifest fixture (mirrors ensembleManifest.test.ts's pattern). */
++async function fixtureRunManifest(seed: number) {
++  const bbox = FIXTURE_GRID.bbox;
++  const rawBytes: Record<string, ArrayBuffer> = {};
++  const providers: Record<string, RunProviderProvenance> = {};
++  const bundleArtifacts: RunArtifactIdentity[] = [];
++  for (const [index, role] of ROLES.entries()) {
++    const providerId = role === 'elevation' ? 'usgs-3dep-bare-earth' : role === 'fuel' ? 'landfire-lf2024-fbfm40' : role === 'moisture' ? 'gridmet-nbm-nelson' : role === 'evt' ? 'landfire-lf2024-evt' : 'manual-environment';
++    const path = `raw/${role}/01-source.bin`;
++    const bytes = encoder.encode(`${role}-raw-provider-response-${seed}`).buffer as ArrayBuffer;
++    const sourceUrl = `https://example.test/${role}`;
++    rawBytes[path] = bytes;
++    providers[role] = {
++      role,
++      providerId,
++      providerVersion: `${role}-v1`,
++      source: { name: `${role} source`, mode: role === 'weather' ? 'manual' : 'live', urls: [sourceUrl] },
++      requestedAtMs: CAPTURED_AT - 1_000 + index,
++      retrievedAtMs: CAPTURED_AT - 500 + index,
++      validTimesMs: role === 'moisture' ? [CAPTURED_AT - 172_800_000, CAPTURED_AT - 1_000] : [],
++      coverage: { coveredCells: CELLS, totalCells: CELLS, percent: 100 },
++      resolution: { x: 30, y: 30, unit: 'm' },
++      nodata: { count: 0, value: null },
++      normalization: { decision: 'none', affectedCells: 0, replacementValue: null },
++      configurationIdentity: `${role}-request-v1`,
++    };
++    bundleArtifacts.push({
++      role: 'raw', name: 'source', path, sha256: await sha256(bytes), byteLength: bytes.byteLength, contentType: 'application/octet-stream', sourceUrl,
++      sourceRelationship: { providerId, sourceRole: role, derivedFromPaths: [] },
++    });
++  }
++  const payloads: Record<typeof NORMALIZED[number], ArrayBuffer> = {
++    elevation: new Float32Array(CELLS).fill(500).buffer,
++    fuel: new Uint8Array(CELLS).fill(102).buffer,
++    moisture1h: new Float32Array(CELLS).fill(6).buffer,
++    moisture10h: new Float32Array(CELLS).fill(7).buffer,
++    moisture100h: new Float32Array(CELLS).fill(8).buffer,
++    evt: new Int16Array(CELLS).fill(-9999).buffer,
++    weather: encoder.encode(canonicalJson({ seed, kind: 'manual' })).buffer as ArrayBuffer,
++  };
++  const sourceRole = { elevation: 'elevation', fuel: 'fuel', moisture1h: 'moisture', moisture10h: 'moisture', moisture100h: 'moisture', evt: 'evt', weather: 'weather' } as const;
++  const paths = { elevation: 'normalized/elevation.bin', fuel: 'normalized/fuel.bin', moisture1h: 'normalized/moisture1h.bin', moisture10h: 'normalized/moisture10h.bin', moisture100h: 'normalized/moisture100h.bin', evt: 'normalized/evt.bin', weather: 'normalized/weather.json' } as const;
++  const contentTypes = { elevation: 'application/vnd.emberline.float32-array', fuel: 'application/vnd.emberline.uint8-array', moisture1h: 'application/vnd.emberline.float32-array', moisture10h: 'application/vnd.emberline.float32-array', moisture100h: 'application/vnd.emberline.float32-array', evt: 'application/vnd.emberline.int16-array', weather: 'application/vnd.emberline.weather+json' } as const;
++  const artifacts = {} as Record<typeof NORMALIZED[number], { sha256: string; byteLength: number }>;
++  for (const name of NORMALIZED) {
++    const hash = await sha256(payloads[name]);
++    const role = sourceRole[name];
++    artifacts[name] = { sha256: hash, byteLength: payloads[name].byteLength };
++    bundleArtifacts.push({
++      role: 'normalized', name, path: paths[name], sha256: hash, byteLength: payloads[name].byteLength, contentType: contentTypes[name], sourceUrl: null,
++      sourceRelationship: { providerId: providers[role].providerId, sourceRole: role, derivedFromPaths: [`raw/${role}/01-source.bin`] },
++    });
++  }
++  const draft: RunManifestDraft = {
++    schemaVersion: 1,
++    generationId: 1,
++    createdMs: CAPTURED_AT,
++    capturedAtMs: CAPTURED_AT,
++    inputProfile: 'live',
++    selectedProfileId: null,
++    sourcePolicy: 'live-only:verified',
++    fallbackDecision: 'none',
++    engine: { name: 'emberline', version: '0.1.0', modelVersion: 'rothermel-1972+albini-spotting-research-v1' },
++    configuration: {
++      seed, rows: FIXTURE_GRID.rows, cols: FIXTURE_GRID.cols, cellSizeM: FIXTURE_GRID.cellSizeM, bbox, crs: 'EPSG:4326',
++      environment: { windSpeedMps: 6, windFromDeg: 240, relHumidityPct: 28, airTempC: 31 },
++      tuning: { spreadScale: 1, maxSpreadProb: 0.9, minutesPerTick: 1 }, factorOverrides: {}, spottingEnabled: false,
++    },
++    providers,
++    inputs: {
++      elevation: { id: providers.elevation.providerId, mode: 'live', validTimesMs: [] },
++      fuel: { id: providers.fuel.providerId, mode: 'live', validTimesMs: [] },
++      moisture: { id: providers.moisture.providerId, mode: 'live', validTimesMs: [...providers.moisture.validTimesMs] },
++      evt: { id: providers.evt.providerId, mode: 'live', validTimesMs: [] },
++      weather: { id: providers.weather.providerId, mode: 'manual', validTimesMs: [] },
++    },
++    weatherTimeline: { currentTimeMs: null, validTimesMs: [] },
++    freshnessPolicy: {
++      currentAgeExemptOnReplay: true,
++      sources: {
++        elevation: { providerId: providers.elevation.providerId, basis: 'none', validTimeMs: null, maxAgeMs: null },
++        fuel: { providerId: providers.fuel.providerId, basis: 'none', validTimeMs: null, maxAgeMs: null },
++        moisture: { providerId: providers.moisture.providerId, basis: 'valid-time', validTimeMs: CAPTURED_AT - 172_800_000, maxAgeMs: 172_800_000 },
++        evt: { providerId: providers.evt.providerId, basis: 'none', validTimeMs: null, maxAgeMs: null },
++        weather: { providerId: providers.weather.providerId, basis: 'none', validTimeMs: null, maxAgeMs: null },
++      },
++    },
++    artifacts,
++    bundleArtifacts,
++  };
++  return finalizeRunManifest(draft);
++}
++
++function fixtureGrid(): SimGrid {
++  return new SimGrid(FIXTURE_GRID);
++}
++
++describe('T13 parseFirmsCsv', () => {
++  it('parses valid rows against the official column schema', () => {
++    const text = `${HEADER}\n${csvRow()}\n`;
++    const { rows, malformed } = parseFirmsCsv(text);
++    expect(malformed).toHaveLength(0);
++    expect(rows).toHaveLength(1);
++    expect(rows[0]).toMatchObject({ lat: 39.76, lng: -121.6, confidence: 'nominal', daynight: 'D', satellite: 'N' });
++    expect(rows[0]!.acqMs).toBe(Date.UTC(2026, 6, 16, 9, 5));
++  });
++
++  it('rejects a file whose header does not match the official FIRMS schema', () => {
++    expect(() => parseFirmsCsv('lat,lon,confidence\n39.76,-121.6,n\n')).toThrow(FirmsCsvError);
++  });
++
++  it('tolerates column reordering as long as every official column is present exactly once', () => {
++    const reordered = 'longitude,latitude,bright_ti4,scan,track,acq_date,acq_time,satellite,confidence,version,bright_ti5,frp,daynight';
++    const row = '-121.60,39.76,330.5,0.38,0.36,2026-07-16,0905,N,n,2.0NRT,295.1,12.4,D';
++    const { rows, malformed } = parseFirmsCsv(`${reordered}\n${row}\n`);
++    expect(malformed).toHaveLength(0);
++    expect(rows[0]).toMatchObject({ lat: 39.76, lng: -121.6 });
++  });
++
++  it('a header-only file (zero detections) yields an empty candidate state, not an error', () => {
++    const { rows, malformed } = parseFirmsCsv(`${HEADER}\n`);
++    expect(rows).toHaveLength(0);
++    expect(malformed).toHaveLength(0);
++  });
++
++  it('records malformed rows with a per-row reason instead of throwing mid-import', () => {
++    const text = [
++      HEADER,
++      csvRow({ confidence: 'medium' }),
++      csvRow({ lat: 'not-a-number' }),
++      csvRow({ scan: '-1' }),
++      csvRow({ daynight: 'X' }),
++      csvRow(), // one valid row keeps the import from being all-malformed
++    ].join('\n');
++    const { rows, malformed } = parseFirmsCsv(text);
++    expect(rows).toHaveLength(1);
++    expect(malformed).toHaveLength(4);
++    expect(malformed.map((m) => m.reason).join(' ')).toMatch(/confidence/);
++    expect(malformed.map((m) => m.reason).join(' ')).toMatch(/latitude/);
++    expect(malformed.map((m) => m.reason).join(' ')).toMatch(/scan/);
++    expect(malformed.map((m) => m.reason).join(' ')).toMatch(/daynight/);
++    // rowIndex is stable and 0-based against data rows (excludes the header).
++    expect(malformed[0]!.rowIndex).toBe(0);
++    expect(rows[0]!.rowIndex).toBe(4);
++  });
++});
++
++describe('T13 temporal cutoff filtering', () => {
++  it('includes acq == cutoff (inclusive boundary) and excludes acq > cutoff', () => {
++    const grid = fixtureGrid();
++    const cutoffMs = Date.UTC(2026, 6, 16, 9, 5);
++    const { rows } = parseFirmsCsv([
++      HEADER,
++      csvRow({ time: '905' }), // exactly at cutoff
++      csvRow({ time: '906' }), // one minute after cutoff
++    ].join('\n'));
++    const { candidates, excludedCutoff } = filterFirmsRows(rows, grid, { cutoffMs, includeLowConfidence: true });
++    expect(candidates.map((c) => c.rowIndex)).toEqual([0]);
++    expect(excludedCutoff).toEqual([1]);
++  });
++});
++
++describe('T13 confidence filtering', () => {
++  it('excludes low confidence by default and includes it when toggled', () => {
++    const grid = fixtureGrid();
++    const { rows } = parseFirmsCsv([HEADER, csvRow({ confidence: 'l' }), csvRow({ confidence: 'h' })].join('\n'));
++    const filters = { cutoffMs: Date.UTC(2100, 0, 1), includeLowConfidence: false };
++    const excluded = filterFirmsRows(rows, grid, filters);
++    expect(excluded.candidates.map((c) => c.rowIndex)).toEqual([1]);
++    expect(excluded.excludedLowConfidence).toEqual([0]);
++
++    const included = filterFirmsRows(rows, grid, { ...filters, includeLowConfidence: true });
++    expect(included.candidates.map((c) => c.rowIndex)).toEqual([0, 1]);
++    expect(included.excludedLowConfidence).toEqual([]);
++  });
++});
++
++describe('T13 out-of-bounds detections', () => {
++  it('excludes out-of-bounds rows without throwing and surfaces a count', () => {
++    const grid = fixtureGrid();
++    const { rows } = parseFirmsCsv([HEADER, csvRow({ lat: '89.9', lng: '10' }), csvRow()].join('\n'));
++    const result = filterFirmsRows(rows, grid, { cutoffMs: Date.UTC(2100, 0, 1), includeLowConfidence: true });
++    expect(result.excludedOob).toEqual([0]);
++    expect(result.candidates.map((c) => c.rowIndex)).toEqual([1]);
++  });
++});
++
++describe('T13 confirmDetections: dedupe, unburnable exclusion, rejection', () => {
++  it('produces exactly one ignition when multiple accepted detections map to the same cell', () => {
++    const grid = fixtureGrid();
++    const center = grid.cellCenterLngLat(grid.idx(grid.rows >> 1, grid.cols >> 1));
++    grid.fuel.fill(FBFM.GR2);
++    const { rows } = parseFirmsCsv([
++      HEADER,
++      csvRow({ lat: String(center.lat), lng: String(center.lng) }),
++      csvRow({ lat: String(center.lat + 0.000005), lng: String(center.lng + 0.000005) }),
++    ].join('\n'));
++    const filtered = filterFirmsRows(rows, grid, { cutoffMs: Date.UTC(2100, 0, 1), includeLowConfidence: true });
++    expect(filtered.candidates).toHaveLength(2);
++    const result = confirmDetections({
++      totalRows: rows.length, malformed: [], excludedCutoff: filtered.excludedCutoff, excludedLowConfidence: filtered.excludedLowConfidence,
++      excludedOob: filtered.excludedOob, candidates: filtered.candidates, rejectedRowIndexes: new Set(), grid,
++    });
++    expect(result.acceptedCells).toHaveLength(1);
++    expect(result.rowOutcomes.filter((r) => r.outcome === 'accepted')).toHaveLength(2);
++  });
++
++  it('excludes unburnable cells at confirm with a surfaced count and markers, never reaching the engine', () => {
++    const grid = fixtureGrid(); // default fuel code 0 is unburnable everywhere
++    const { rows } = parseFirmsCsv(`${HEADER}\n${csvRow()}\n`);
++    const filtered = filterFirmsRows(rows, grid, { cutoffMs: Date.UTC(2100, 0, 1), includeLowConfidence: true });
++    const result = confirmDetections({
++      totalRows: rows.length, malformed: [], excludedCutoff: [], excludedLowConfidence: [], excludedOob: filtered.excludedOob,
++      candidates: filtered.candidates, rejectedRowIndexes: new Set(), grid,
++    });
++    expect(result.acceptedCells).toEqual([]);
++    expect(result.excludedUnburnableCount).toBe(1);
++    expect(result.excludedUnburnableMarkers).toHaveLength(1);
++    expect(result.rowOutcomes[0]).toMatchObject({ outcome: 'excluded-unburnable' });
++  });
++
++  it('every candidate is individually rejectable and rejection is recorded', () => {
++    const grid = fixtureGrid();
++    grid.fuel.fill(FBFM.GR2);
++    const { rows } = parseFirmsCsv(`${HEADER}\n${csvRow()}\n`);
++    const filtered = filterFirmsRows(rows, grid, { cutoffMs: Date.UTC(2100, 0, 1), includeLowConfidence: true });
++    const result = confirmDetections({
++      totalRows: rows.length, malformed: [], excludedCutoff: [], excludedLowConfidence: [], excludedOob: [],
++      candidates: filtered.candidates, rejectedRowIndexes: new Set([0]), grid,
++    });
++    expect(result.acceptedCells).toEqual([]);
++    expect(result.rowOutcomes).toEqual([{ rowIndex: 0, outcome: 'rejected' }]);
++  });
++
++  it('records every original row exactly once across the full exclusion taxonomy (exact-records audit)', () => {
++    const grid = fixtureGrid();
++    grid.fuel.fill(FBFM.GR2);
++    const result = confirmDetections({
++      totalRows: 5,
++      malformed: [{ rowIndex: 0, reason: 'bad row' }],
++      excludedCutoff: [1],
++      excludedLowConfidence: [2],
++      excludedOob: [3],
++      candidates: [{ rowIndex: 4, lat: 39.76, lng: -121.6, acqMs: 0, confidence: 'high', scanKm: 0.4, trackKm: 0.4, satellite: 'N', frp: 1, daynight: 'D', cell: grid.idx(grid.rows >> 1, grid.cols >> 1) }],
++      rejectedRowIndexes: new Set(),
++      grid,
++    });
++    expect(result.rowOutcomes.map((r) => r.outcome)).toEqual(['malformed', 'excluded-cutoff', 'excluded-low-confidence', 'excluded-oob', 'accepted']);
++  });
++});
++
++describe('T13 footprintEllipseRing', () => {
++  it('is a closed ring symmetric around the detection center (display-only, never used for ignition)', () => {
++    const ring = footprintEllipseRing(39.76, -121.6, 0.4, 0.36, 8);
++    expect(ring).toHaveLength(9);
++    expect(ring[0]).toEqual(ring[8]);
++    const lngs = ring.map(([lng]) => lng);
++    const lats = ring.map(([, lat]) => lat);
++    expect(Math.max(...lngs) - (-121.6)).toBeCloseTo(-121.6 - Math.min(...lngs), 5);
++    expect(Math.max(...lats) - 39.76).toBeCloseTo(39.76 - Math.min(...lats), 5);
++  });
++});
++
++describe('T13 DetectionSnapshot: round trip and deterministic replay', () => {
++  it('round-trips through canonicalize/parse with identical accepted cells', async () => {
++    const runManifest = await fixtureRunManifest(1);
++    const snapshot = await buildDetectionSnapshot({
++      runManifest,
++      csvText: `${HEADER}\n${csvRow()}\n`,
++      filters: { cutoffMs: Date.UTC(2100, 0, 1), includeLowConfidence: false },
++      rowOutcomes: [{ rowIndex: 0, outcome: 'accepted', cell: 5 }],
++      acceptedCells: [5],
++      createdMs: 9_000,
++    });
++    expect(snapshot.id).toMatch(/^ds1-[a-f0-9]{24}$/);
++    const reparsed = parseDetectionSnapshot(JSON.parse(canonicalJson(snapshot)));
++    expect(reparsed).toEqual(snapshot);
++    await expect(assertDetectionSnapshotCsvIntegrity(snapshot)).resolves.toBeUndefined();
++  });
++
++  it('rejects a snapshot whose acceptedCells disagree with its own accepted-row cells', () => {
++    expect(() => parseDetectionSnapshot({
++      schemaVersion: 1, id: 'ds1-000000000000000000000000', createdMs: 0, runManifestId: 'x', runManifestSha256: 'a'.repeat(64),
++      csv: { sha256: 'b'.repeat(64), byteLength: 0, text: '' }, filters: { cutoffMs: 0, includeLowConfidence: false },
++      rows: [{ rowIndex: 0, outcome: 'accepted', cell: 5 }], acceptedCells: [6],
++    })).toThrow(DetectionSnapshotError);
++  });
++
++  it('replays the identical ignition cell set against the matching generation, offline, without re-applying operator decisions', async () => {
++    const runManifest = await fixtureRunManifest(2);
++    const snapshot = await buildDetectionSnapshot({
++      runManifest,
++      csvText: `${HEADER}\n${csvRow()}\n${csvRow({ confidence: 'l' })}\n`,
++      filters: { cutoffMs: Date.UTC(2100, 0, 1), includeLowConfidence: false },
++      rowOutcomes: [{ rowIndex: 0, outcome: 'accepted', cell: 12 }, { rowIndex: 1, outcome: 'excluded-low-confidence' }],
++      acceptedCells: [12],
++    });
++    await expect(assertDetectionReplayGeneration(snapshot, runManifest)).resolves.toBeUndefined();
++    expect(snapshot.acceptedCells).toEqual([12]);
++  });
++
++  it('rejects replay against a mismatched generation with a clear error', async () => {
++    const runManifestA = await fixtureRunManifest(3);
++    const runManifestB = await fixtureRunManifest(4);
++    const snapshot = await buildDetectionSnapshot({
++      runManifest: runManifestA,
++      csvText: `${HEADER}\n${csvRow()}\n`,
++      filters: { cutoffMs: Date.UTC(2100, 0, 1), includeLowConfidence: false },
++      rowOutcomes: [{ rowIndex: 0, outcome: 'accepted', cell: 1 }],
++      acceptedCells: [1],
++    });
++    await expect(assertDetectionReplayGeneration(snapshot, runManifestB)).rejects.toThrow(/current generation/);
++  });
++});
++
++describe('T13 unused import guard', () => {
++  it('keeps CellState reachable for the fixture (grid default state is Fuel)', () => {
++    expect(fixtureGrid().state[0]).toBe(CellState.Fuel);
++  });
++});
+diff --git a/src/engine/__tests__/storeDetections.test.ts b/src/engine/__tests__/storeDetections.test.ts
+new file mode 100644
+index 0000000..c9ecbb4
+--- /dev/null
++++ b/src/engine/__tests__/storeDetections.test.ts
+@@ -0,0 +1,202 @@
++import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
++
++const TEST_VIEW_BBOX = { west: -121.61, south: 39.75, east: -121.60, north: 39.7501 };
++
++vi.mock('../data/usgs3dep', () => ({ usgs3depElevation: (onStatus?: (status: { mode: 'loading' | 'ready' | 'error'; detail: string }) => void) => ({ id: 'elevation-test', source: { name: 'USGS test', mode: 'live' as const }, fill(grid: { elevation: Float32Array }) { onStatus?.({ mode: 'loading', detail: 'loading elevation' }); grid.elevation.fill(500); onStatus?.({ mode: 'ready', detail: '100% coverage' }); } }) }));
++vi.mock('../data/landfire', () => ({ landfireFuel: (onStatus?: (status: { mode: 'loading' | 'live' | 'error'; detail: string }) => void) => ({ id: 'fuel-test', source: { name: 'fuel test', mode: 'live' as const }, fill(grid: { fuel: Uint8Array }) { onStatus?.({ mode: 'loading', detail: 'loading fuel' }); grid.fuel.fill(102); onStatus?.({ mode: 'live', detail: 'fuel complete' }); } }) }));
++vi.mock('../data/liveDeadFuelMoisture', () => ({ liveDeadFuelMoisture: (options?: { onStatus?: (status: unknown) => void }) => ({ id: 'moisture-test', source: { name: 'moisture test', mode: 'live' as const }, fill(grid: { deadFuelMoisture1hPct: Float32Array; deadFuelMoisture10hPct: Float32Array; deadFuelMoisture100hPct: Float32Array }) { grid.deadFuelMoisture1hPct.fill(6); grid.deadFuelMoisture10hPct.fill(7); grid.deadFuelMoisture100hPct.fill(8); options?.onStatus?.({ mode: 'ready', detail: '100% coverage', replay: false, snapshotId: 'test', coveragePct: 100 }); } }) }));
++vi.mock('../data/landfireEvt', () => ({ landfireEvt: (onStatus?: (status: { mode: 'loading' | 'ready' | 'unavailable'; detail: string; eligibleCells: number; uncalibratedCells: number }) => void) => ({ id: 'evt-test', source: { name: 'EVT test', mode: 'live' as const }, fill(grid: { evt: Int16Array }) { onStatus?.({ mode: 'loading', detail: 'loading EVT', eligibleCells: 0, uncalibratedCells: 0 }); grid.evt.fill(7035); onStatus?.({ mode: 'ready', detail: 'EVT complete', eligibleCells: grid.evt.length, uncalibratedCells: 0 }); } }) }));
++vi.mock('../data/landfireCbh', () => ({ landfireCbh: (onStatus?: (status: { mode: 'loading' | 'ready' | 'unavailable'; detail: string; coveredBurnableCells: number }) => void) => ({ id: 'cbh-test', source: { name: 'LF2022 CBH test', mode: 'live' as const }, fill(grid: { canopyBaseHeightM: Float32Array }) { onStatus?.({ mode: 'loading', detail: 'loading CBH', coveredBurnableCells: 0 }); grid.canopyBaseHeightM.fill(5); onStatus?.({ mode: 'ready', detail: 'LF2022 CBH complete', coveredBurnableCells: grid.canopyBaseHeightM.length }); } }) }));
++
++import { getEngine, useSimStore, waitForGeneration } from '../../state/store';
++import { FBFM } from '../types';
++
++const HEADER = 'latitude,longitude,bright_ti4,scan,track,acq_date,acq_time,satellite,confidence,version,bright_ti5,frp,daynight';
++
++function csvRow(lat: number, lng: number, opts: { confidence?: string; time?: string } = {}): string {
++  return [lat, lng, 330.5, 0.38, 0.36, '2026-07-16', opts.time ?? '905', 'N', opts.confidence ?? 'n', '2.0NRT', 295.1, 12.4, 'D'].join(',');
++}
++
++function encode(text: string): ArrayBuffer {
++  return new TextEncoder().encode(text).buffer as ArrayBuffer;
++}
++
++beforeAll(async () => {
++  await getEngine().ready;
++  await waitForGeneration();
++  useSimStore.getState().setViewBbox(TEST_VIEW_BBOX);
++  useSimStore.getState().captureViewArea();
++  await waitForGeneration();
++}, 20_000);
++
++beforeEach(() => { useSimStore.getState().cancelReplacement(); });
++afterEach(() => { useSimStore.getState().pause(); useSimStore.getState().exitDetectionsMode(); useSimStore.getState().exitEnsembleMode(); });
++
++describe('T13 Detections mode store wiring', () => {
++  it('toggles mode from a dedicated action and returns to live untouched on cancel', () => {
++    const liveStats = useSimStore.getState().stats;
++    const liveManifest = useSimStore.getState().runManifest;
++    expect(useSimStore.getState().mode).toBe('live');
++    useSimStore.getState().enterDetectionsMode();
++    expect(useSimStore.getState().mode).toBe('detections');
++    useSimStore.getState().exitDetectionsMode();
++    expect(useSimStore.getState().mode).toBe('live');
++    expect(useSimStore.getState().stats).toBe(liveStats);
++    expect(useSimStore.getState().runManifest).toBe(liveManifest);
++  });
++
++  it('entering Detections mode mid-Ensemble-run cleanly aborts and exits Ensemble', async () => {
++    useSimStore.getState().enterEnsembleMode();
++    useSimStore.getState().setEnsembleMemberCount(16);
++    const engine = getEngine();
++    const bbox = engine.grid.bbox;
++    useSimStore.getState().toggleEnsembleIgnitionAtLngLat((bbox.west + bbox.east) / 2, (bbox.north + bbox.south) / 2);
++    useSimStore.getState().setEnsembleHorizonMinutes(60);
++    const run = useSimStore.getState().runEnsemble();
++    expect(useSimStore.getState().ensembleStatus).toBe('running');
++
++    useSimStore.getState().enterDetectionsMode();
++    expect(useSimStore.getState().mode).toBe('detections');
++    await run;
++    // The aborted run must never overwrite state after Detections mode took over.
++    expect(useSimStore.getState().mode).toBe('detections');
++    expect(useSimStore.getState().ensembleStatus).toBe('idle');
++    expect(useSimStore.getState().ensembleAggregate).toBeNull();
++    expect(useSimStore.getState().ensembleIgnitionCells).toHaveLength(0);
++  }, 20_000);
++
++  it('entering Ensemble mode mid-Detections cleanly exits Detections and clears its candidate set', async () => {
++    useSimStore.getState().enterDetectionsMode();
++    const engine = getEngine();
++    const center = engine.grid.cellCenterLngLat(engine.grid.idx(engine.grid.rows >> 1, engine.grid.cols >> 1));
++    await useSimStore.getState().importDetectionsCsv(encode([HEADER, csvRow(center.lat, center.lng)].join('\n')));
++    expect(useSimStore.getState().detectionCandidates).toHaveLength(1);
++
++    useSimStore.getState().enterEnsembleMode();
++    expect(useSimStore.getState().mode).toBe('ensemble');
++    expect(useSimStore.getState().detectionCandidates).toHaveLength(0);
++    expect(useSimStore.getState().detectionStatus).toBe('idle');
++
++    // Detections mode is fully exited (not just superficially navigated away from): re-importing requires re-entering it.
++    await useSimStore.getState().importDetectionsCsv(encode([HEADER, csvRow(center.lat, center.lng)].join('\n')));
++    expect(useSimStore.getState().detectionError).toContain('Enter Detections mode');
++  });
++
++  it('imports a CSV, filters by cutoff/confidence, and exposes candidates with exclusion counts', async () => {
++    useSimStore.getState().enterDetectionsMode();
++    const engine = getEngine();
++    const center = engine.grid.cellCenterLngLat(engine.grid.idx(engine.grid.rows >> 1, engine.grid.cols >> 1));
++    const csv = [HEADER, csvRow(center.lat, center.lng), csvRow(center.lat, center.lng, { confidence: 'l' }), 'not,a,valid,row'].join('\n');
++    await useSimStore.getState().importDetectionsCsv(encode(csv));
++    expect(useSimStore.getState().detectionStatus).toBe('ready');
++    expect(useSimStore.getState().detectionMalformedCount).toBe(1);
++    // low confidence excluded by default
++    expect(useSimStore.getState().detectionCandidates).toHaveLength(1);
++    expect(useSimStore.getState().detectionExcludedLowConfidenceCount).toBe(1);
++
++    useSimStore.getState().setDetectionIncludeLowConfidence(true);
++    expect(useSimStore.getState().detectionCandidates).toHaveLength(2);
++    expect(useSimStore.getState().detectionExcludedLowConfidenceCount).toBe(0);
++  });
++
++  it('cutoff is inclusive at the boundary and excludes strictly-later detections', async () => {
++    useSimStore.getState().enterDetectionsMode();
++    const engine = getEngine();
++    const center = engine.grid.cellCenterLngLat(engine.grid.idx(engine.grid.rows >> 1, engine.grid.cols >> 1));
++    const csv = [HEADER, csvRow(center.lat, center.lng, { time: '905' }), csvRow(center.lat, center.lng, { time: '906' })].join('\n');
++    await useSimStore.getState().importDetectionsCsv(encode(csv));
++    useSimStore.getState().setDetectionCutoffMs(Date.UTC(2026, 6, 16, 9, 5));
++    expect(useSimStore.getState().detectionCandidates).toHaveLength(1);
++    expect(useSimStore.getState().detectionExcludedCutoffCount).toBe(1);
++  });
++
++  it('every candidate is individually rejectable, and confirming dedupes accepted detections into one ignition per cell', async () => {
++    useSimStore.getState().enterDetectionsMode();
++    const engine = getEngine();
++    const center = engine.grid.cellCenterLngLat(engine.grid.idx(engine.grid.rows >> 1, engine.grid.cols >> 1));
++    const csv = [HEADER, csvRow(center.lat, center.lng), csvRow(center.lat, center.lng)].join('\n');
++    await useSimStore.getState().importDetectionsCsv(encode(csv));
++    expect(useSimStore.getState().detectionCandidates).toHaveLength(2);
++    const rowIndex = useSimStore.getState().detectionCandidates[1]!.rowIndex;
++    useSimStore.getState().toggleDetectionCandidate(rowIndex);
++    expect(useSimStore.getState().detectionRejectedRows).toEqual([rowIndex]);
++
++    await useSimStore.getState().confirmDetections();
++    expect(useSimStore.getState().mode).toBe('live');
++    expect(engine.grid.state[engine.grid.idx(engine.grid.rows >> 1, engine.grid.cols >> 1)]).toBe(1); // CellState.Burning
++    expect(engine.burningCells).toHaveLength(1);
++    expect(useSimStore.getState().detectionConfirmSummary).toContain('Applied 1 ignition');
++    expect(useSimStore.getState().detectionSnapshot).not.toBeNull();
++    expect(useSimStore.getState().detectionSnapshot!.acceptedCells).toEqual([engine.grid.idx(engine.grid.rows >> 1, engine.grid.cols >> 1)]);
++    const acceptedOutcomes = useSimStore.getState().detectionSnapshot!.rows.filter((r) => r.outcome === 'accepted');
++    const rejectedOutcomes = useSimStore.getState().detectionSnapshot!.rows.filter((r) => r.outcome === 'rejected');
++    expect(acceptedOutcomes).toHaveLength(1);
++    expect(rejectedOutcomes).toHaveLength(1);
++  });
++
++  it('excludes unburnable cells at confirm, surfaces the count, and never ignites them', async () => {
++    useSimStore.getState().enterDetectionsMode();
++    const engine = getEngine();
++    const cell = engine.grid.idx(engine.grid.rows >> 1, engine.grid.cols >> 1);
++    engine.grid.fuel[cell] = 0; // NB/unburnable at this one cell only
++    const center = engine.grid.cellCenterLngLat(cell);
++    await useSimStore.getState().importDetectionsCsv(encode([HEADER, csvRow(center.lat, center.lng)].join('\n')));
++    expect(useSimStore.getState().detectionCandidates).toHaveLength(1);
++
++    await useSimStore.getState().confirmDetections();
++    expect(useSimStore.getState().mode).toBe('live');
++    expect(useSimStore.getState().detectionConfirmSummary).toContain('excluded 1 unburnable');
++    expect(useSimStore.getState().detectionSnapshot!.acceptedCells).toEqual([]);
++    expect(engine.burningCells).toHaveLength(0);
++    // #3: the count is surfaced in text AND the exact marker position is surfaced to the map layer, not discarded.
++    expect(useSimStore.getState().detectionUnburnableMarkers).toEqual([{ lat: center.lat, lng: center.lng }]);
++    useSimStore.getState().enterDetectionsMode();
++    expect(useSimStore.getState().detectionUnburnableMarkers).toEqual([]);
++    engine.grid.fuel[cell] = FBFM.GR2; // restore for later tests in this file
++  });
++
++  it('a generation swap while in-mode exits Detections mode and clears the candidate set', async () => {
++    useSimStore.getState().enterDetectionsMode();
++    const engine = getEngine();
++    const center = engine.grid.cellCenterLngLat(engine.grid.idx(engine.grid.rows >> 1, engine.grid.cols >> 1));
++    await useSimStore.getState().importDetectionsCsv(encode([HEADER, csvRow(center.lat, center.lng)].join('\n')));
++    expect(useSimStore.getState().detectionCandidates).toHaveLength(1);
++    useSimStore.getState().rerollSeed();
++    await waitForGeneration();
++    expect(useSimStore.getState().mode).toBe('live');
++    expect(useSimStore.getState().detectionCandidates).toHaveLength(0);
++  }, 20_000);
++
++  it('exports a snapshot after confirm and replays it deterministically against the matching generation, offline', async () => {
++    useSimStore.getState().enterDetectionsMode();
++    const engine = getEngine();
++    const cell = engine.grid.idx(2, 2);
++    const center = engine.grid.cellCenterLngLat(cell);
++    await useSimStore.getState().importDetectionsCsv(encode([HEADER, csvRow(center.lat, center.lng)].join('\n')));
++    await useSimStore.getState().confirmDetections();
++    const exported = useSimStore.getState().exportDetectionSnapshot();
++    expect(exported).not.toBeNull();
++
++    // Simulate offline replay: reset fires, then re-apply the exported snapshot directly.
++    useSimStore.getState().resetFires();
++    expect(engine.burningCells).toHaveLength(0);
++    await useSimStore.getState().importDetectionSnapshot(encode(exported!));
++    expect(useSimStore.getState().mode).toBe('live');
++    expect(engine.burningCells).toEqual([cell]);
++    expect(useSimStore.getState().detectionError).toBeNull();
++  });
++
++  it('rejects replay against a mismatched generation with a clear error', async () => {
++    useSimStore.getState().enterDetectionsMode();
++    const engine = getEngine();
++    const center = engine.grid.cellCenterLngLat(engine.grid.idx(3, 3));
++    await useSimStore.getState().importDetectionsCsv(encode([HEADER, csvRow(center.lat, center.lng)].join('\n')));
++    await useSimStore.getState().confirmDetections();
++    const exported = useSimStore.getState().exportDetectionSnapshot()!;
++
++    useSimStore.getState().rerollSeed();
++    await waitForGeneration();
++    await useSimStore.getState().importDetectionSnapshot(encode(exported));
++    expect(useSimStore.getState().detectionError).toMatch(/current generation/);
++  }, 20_000);
++});
+diff --git a/src/engine/data/firmsDetections.ts b/src/engine/data/firmsDetections.ts
+new file mode 100644
+index 0000000..6d4efda
+--- /dev/null
++++ b/src/engine/data/firmsDetections.ts
+@@ -0,0 +1,520 @@
++/**
++ * NASA FIRMS active-fire CSV import (Detections mode, T13).
++ *
++ * Keyless, file-import only: the static per-region 24h/48h/7d FIRMS CSV
++ * download is keyless but NOT CORS-enabled (verified 2026-07-16), so a
++ * browser-only app cannot live-fetch it — file-import is the honest keyless
++ * path. No credentials appear anywhere in this module.
++ *
++ * Pipeline: parseFirmsCsv (schema + per-row validation, never throws mid-file)
++ * → filterFirmsRows (temporal cutoff → confidence → in-bounds) → operator
++ * accept/reject over the candidate list → confirmDetections (unburnable
++ * exclusion, center-cell dedupe) → buildDetectionSnapshot (self-contained,
++ * generation-bound replay document).
++ *
++ * Mapping policy: CENTER CELL only via grid.lngLatToCell; the VIIRS
++ * scan×track footprint ellipse (footprintEllipseRing) is DISPLAY-ONLY and
++ * never influences which cells ignite.
++ */
++import { runManifestSha256 } from '../ensemble/manifest';
++import { canonicalJson, type RunManifest } from './runManifest';
++import { sha256 } from './moistureStorage';
++import { CellState, FUEL_BURNABLE } from '../types';
++
++// ── CSV parsing ──────────────────────────────────────────────────────────
++
++/** Official FIRMS VIIRS active-fire column schema (order-independent; extra/missing columns reject the whole file). */
++export const FIRMS_CSV_HEADER = [
++  'latitude', 'longitude', 'bright_ti4', 'scan', 'track', 'acq_date', 'acq_time',
++  'satellite', 'confidence', 'version', 'bright_ti5', 'frp', 'daynight',
++] as const;
++
++export type FirmsConfidence = 'low' | 'nominal' | 'high';
++
++export interface FirmsDetectionRow {
++  readonly rowIndex: number;
++  readonly lat: number;
++  readonly lng: number;
++  readonly brightTi4: number;
++  readonly scanKm: number;
++  readonly trackKm: number;
++  /** UTC ms derived from acq_date (UTC date) + acq_time (HHMM UTC). */
++  readonly acqMs: number;
++  readonly satellite: string;
++  readonly confidence: FirmsConfidence;
++  readonly version: string;
++  readonly brightTi5: number;
++  readonly frp: number;
++  readonly daynight: 'D' | 'N';
++}
++
++export interface FirmsMalformedRow {
++  readonly rowIndex: number;
++  readonly reason: string;
++}
++
++export interface FirmsParseResult {
++  readonly rows: readonly FirmsDetectionRow[];
++  readonly malformed: readonly FirmsMalformedRow[];
++}
++
++export class FirmsCsvError extends Error {
++  constructor(detail: string) {
++    super(`FIRMS CSV INVALID: ${detail}`);
++    this.name = 'FirmsCsvError';
++  }
++}
++
++/** FIRMS static downloads are plain comma-separated with no quoted fields; a minimal quote-aware split still tolerates a stray quoted field safely. */
++function splitCsvLine(line: string): string[] {
++  const out: string[] = [];
++  let cur = '';
++  let inQuotes = false;
++  for (let i = 0; i < line.length; i++) {
++    const ch = line[i];
++    if (ch === '"') { inQuotes = !inQuotes; continue; }
++    if (ch === ',' && !inQuotes) { out.push(cur); cur = ''; continue; }
++    cur += ch;
++  }
++  out.push(cur);
++  return out;
++}
++
++function parseConfidence(raw: string): FirmsConfidence | null {
++  const v = raw.trim().toLowerCase();
++  if (v === 'l' || v === 'low') return 'low';
++  if (v === 'n' || v === 'nominal') return 'nominal';
++  if (v === 'h' || v === 'high') return 'high';
++  return null;
++}
++
++/** acq_date is a UTC calendar date (YYYY-MM-DD); acq_time is HHMM UTC (1-4 digits, zero-padded). */
++function parseAcqMs(dateStr: string, timeStr: string): number | null {
++  const dateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr.trim());
++  if (!dateMatch) return null;
++  const timeDigits = timeStr.trim();
++  if (!/^\d{1,4}$/.test(timeDigits)) return null;
++  const padded = timeDigits.padStart(4, '0');
++  const hour = Number(padded.slice(0, 2));
++  const minute = Number(padded.slice(2, 4));
++  if (hour > 23 || minute > 59) return null;
++  const [, y, mo, d] = dateMatch;
++  const ms = Date.UTC(Number(y), Number(mo) - 1, Number(d), hour, minute);
++  return Number.isFinite(ms) ? ms : null;
++}
++
++function parseFiniteNumber(raw: string): number | null {
++  if (raw.trim().length === 0) return null;
++  const value = Number(raw);
++  return Number.isFinite(value) ? value : null;
++}
++
++/**
++ * Parse an official FIRMS active-fire CSV. Throws only when the header does
++ * not match the documented schema (the file is not FIRMS data at all); every
++ * per-row problem is recorded with a reason instead of throwing, and a file
++ * with a valid header and zero data rows returns an empty `rows` array.
++ */
++export function parseFirmsCsv(text: string): FirmsParseResult {
++  const lines = text.split(/\r\n|\r|\n/);
++  while (lines.length > 0 && lines[lines.length - 1]!.trim().length === 0) lines.pop();
++  if (lines.length === 0) throw new FirmsCsvError('file is empty; expected a FIRMS active-fire CSV header row');
++  const header = splitCsvLine(lines[0]!).map((h) => h.trim().toLowerCase());
++  const expected = new Set<string>(FIRMS_CSV_HEADER);
++  const actual = new Set(header);
++  const missing = FIRMS_CSV_HEADER.filter((col) => !actual.has(col));
++  const unexpected = header.filter((col) => !expected.has(col));
++  if (missing.length > 0 || unexpected.length > 0 || header.length !== FIRMS_CSV_HEADER.length) {
++    throw new FirmsCsvError(`header must contain exactly the official FIRMS columns (${FIRMS_CSV_HEADER.join(', ')}); missing [${missing.join(', ')}] unexpected [${unexpected.join(', ')}]`);
++  }
++  const colIndex = new Map(header.map((name, index) => [name, index]));
++  const rows: FirmsDetectionRow[] = [];
++  const malformed: FirmsMalformedRow[] = [];
++  for (let i = 1; i < lines.length; i++) {
++    const rowIndex = i - 1;
++    const raw = lines[i]!;
++    if (raw.trim().length === 0) { malformed.push({ rowIndex, reason: 'blank row' }); continue; }
++    const fields = splitCsvLine(raw);
++    if (fields.length !== FIRMS_CSV_HEADER.length) { malformed.push({ rowIndex, reason: `expected ${FIRMS_CSV_HEADER.length} columns, found ${fields.length}` }); continue; }
++    const get = (name: typeof FIRMS_CSV_HEADER[number]) => fields[colIndex.get(name)!]!;
++    const lat = parseFiniteNumber(get('latitude'));
++    const lng = parseFiniteNumber(get('longitude'));
++    const brightTi4 = parseFiniteNumber(get('bright_ti4'));
++    const scanKm = parseFiniteNumber(get('scan'));
++    const trackKm = parseFiniteNumber(get('track'));
++    const acqMs = parseAcqMs(get('acq_date'), get('acq_time'));
++    const satellite = get('satellite').trim();
++    const confidenceRaw = get('confidence');
++    const confidence = parseConfidence(confidenceRaw);
++    const version = get('version').trim();
++    const brightTi5 = parseFiniteNumber(get('bright_ti5'));
++    const frp = parseFiniteNumber(get('frp'));
++    const daynightRaw = get('daynight').trim().toUpperCase();
++    const daynight = daynightRaw === 'D' || daynightRaw === 'N' ? (daynightRaw as 'D' | 'N') : null;
++
++    if (lat === null || lat < -90 || lat > 90) { malformed.push({ rowIndex, reason: 'latitude is not a valid number in [-90, 90]' }); continue; }
++    if (lng === null || lng < -180 || lng > 180) { malformed.push({ rowIndex, reason: 'longitude is not a valid number in [-180, 180]' }); continue; }
++    if (brightTi4 === null) { malformed.push({ rowIndex, reason: 'bright_ti4 is not a valid number' }); continue; }
++    if (scanKm === null || scanKm <= 0) { malformed.push({ rowIndex, reason: 'scan is not a valid positive number' }); continue; }
++    if (trackKm === null || trackKm <= 0) { malformed.push({ rowIndex, reason: 'track is not a valid positive number' }); continue; }
++    if (acqMs === null) { malformed.push({ rowIndex, reason: 'acq_date/acq_time is not a valid UTC timestamp' }); continue; }
++    if (satellite.length === 0) { malformed.push({ rowIndex, reason: 'satellite is empty' }); continue; }
++    if (confidence === null) { malformed.push({ rowIndex, reason: `confidence "${confidenceRaw}" is not one of low/nominal/high` }); continue; }
++    if (version.length === 0) { malformed.push({ rowIndex, reason: 'version is empty' }); continue; }
++    if (brightTi5 === null) { malformed.push({ rowIndex, reason: 'bright_ti5 is not a valid number' }); continue; }
++    if (frp === null) { malformed.push({ rowIndex, reason: 'frp is not a valid number' }); continue; }
++    if (daynight === null) { malformed.push({ rowIndex, reason: `daynight "${daynightRaw}" is not D or N` }); continue; }
++
++    rows.push({ rowIndex, lat, lng, brightTi4, scanKm, trackKm, acqMs, satellite, confidence, version, brightTi5, frp, daynight });
++  }
++  return { rows, malformed };
++}
++
++// ── Candidate filtering ──────────────────────────────────────────────────
++
++export interface DetectionCandidate {
++  readonly rowIndex: number;
++  readonly lat: number;
++  readonly lng: number;
++  readonly acqMs: number;
++  readonly confidence: FirmsConfidence;
++  readonly scanKm: number;
++  readonly trackKm: number;
++  readonly satellite: string;
++  readonly frp: number;
++  readonly daynight: 'D' | 'N';
++  /** Resolved center cell (grid.lngLatToCell), flat row*cols+col index. */
++  readonly cell: number;
++}
++
++export interface DetectionGrid {
++  lngLatToCell(lng: number, lat: number): { row: number; col: number } | null;
++  idx(row: number, col: number): number;
++}
++
++export interface DetectionFilterResult {
++  readonly candidates: readonly DetectionCandidate[];
++  readonly excludedCutoff: readonly number[];
++  readonly excludedLowConfidence: readonly number[];
++  readonly excludedOob: readonly number[];
++}
++
++/**
++ * Cutoff is INCLUSIVE (acq ≤ cutoff kept, acq > cutoff excluded), UTC ms.
++ * A row that would match more than one exclusion resolves by this fixed
++ * precedence: cutoff → confidence → bounds.
++ */
++export function filterFirmsRows(
++  rows: readonly FirmsDetectionRow[],
++  grid: DetectionGrid,
++  filters: { readonly cutoffMs: number; readonly includeLowConfidence: boolean },
++): DetectionFilterResult {
++  const candidates: DetectionCandidate[] = [];
++  const excludedCutoff: number[] = [];
++  const excludedLowConfidence: number[] = [];
++  const excludedOob: number[] = [];
++  for (const row of rows) {
++    if (row.acqMs > filters.cutoffMs) { excludedCutoff.push(row.rowIndex); continue; }
++    if (row.confidence === 'low' && !filters.includeLowConfidence) { excludedLowConfidence.push(row.rowIndex); continue; }
++    const cellRC = grid.lngLatToCell(row.lng, row.lat);
++    if (!cellRC) { excludedOob.push(row.rowIndex); continue; }
++    candidates.push({
++      rowIndex: row.rowIndex, lat: row.lat, lng: row.lng, acqMs: row.acqMs, confidence: row.confidence,
++      scanKm: row.scanKm, trackKm: row.trackKm, satellite: row.satellite, frp: row.frp, daynight: row.daynight,
++      cell: grid.idx(cellRC.row, cellRC.col),
++    });
++  }
++  return { candidates, excludedCutoff, excludedLowConfidence, excludedOob };
++}
++
++// ── Confirm: unburnable exclusion + center-cell dedupe ──────────────────
++
++export type DetectionOutcomeKind =
++  | 'accepted'
++  | 'rejected'
++  | 'excluded-oob'
++  | 'excluded-unburnable'
++  | 'excluded-low-confidence'
++  | 'excluded-cutoff'
++  | 'malformed';
++
++export interface DetectionRowOutcome {
++  readonly rowIndex: number;
++  readonly outcome: DetectionOutcomeKind;
++  /** Required for 'malformed'; a short parse-failure reason. */
++  readonly reason?: string;
++  /** Present for 'accepted' and 'excluded-unburnable' (the resolved center cell). */
++  readonly cell?: number;
++}
++
++export interface DetectionBurnableGrid {
++  readonly state: Uint8Array;
++  readonly fuel: Uint8Array;
++}
++
++export interface DetectionUnburnableMarker {
++  readonly lat: number;
++  readonly lng: number;
++}
++
++export interface DetectionConfirmResult {
++  /** Deduplicated, ascending — exactly the tick-0 ignition cell set. */
++  readonly acceptedCells: readonly number[];
++  readonly excludedUnburnableCount: number;
++  readonly excludedUnburnableMarkers: readonly DetectionUnburnableMarker[];
++  /** Every original CSV row exactly once — the exact-records audit trail. */
++  readonly rowOutcomes: readonly DetectionRowOutcome[];
++}
++
++/**
++ * Finalizes operator decisions into the tick-0 ignition cell set. Unburnable
++ * cells are excluded here (never relying on engine.ignite's silent false)
++ * with a surfaced count and marker positions; the engine never receives
++ * ignite calls for them.
++ */
++export function confirmDetections(options: {
++  readonly totalRows: number;
++  readonly malformed: readonly FirmsMalformedRow[];
++  readonly excludedCutoff: readonly number[];
++  readonly excludedLowConfidence: readonly number[];
++  readonly excludedOob: readonly number[];
++  readonly candidates: readonly DetectionCandidate[];
++  readonly rejectedRowIndexes: ReadonlySet<number>;
++  readonly grid: DetectionBurnableGrid;
++}): DetectionConfirmResult {
++  const acceptedCellSet = new Set<number>();
++  const unburnableMarkers: DetectionUnburnableMarker[] = [];
++  let excludedUnburnableCount = 0;
++  const rowOutcomes: DetectionRowOutcome[] = [];
++  for (const m of options.malformed) rowOutcomes.push({ rowIndex: m.rowIndex, outcome: 'malformed', reason: m.reason });
++  for (const r of options.excludedCutoff) rowOutcomes.push({ rowIndex: r, outcome: 'excluded-cutoff' });
++  for (const r of options.excludedLowConfidence) rowOutcomes.push({ rowIndex: r, outcome: 'excluded-low-confidence' });
++  for (const r of options.excludedOob) rowOutcomes.push({ rowIndex: r, outcome: 'excluded-oob' });
++  for (const c of options.candidates) {
++    if (options.rejectedRowIndexes.has(c.rowIndex)) { rowOutcomes.push({ rowIndex: c.rowIndex, outcome: 'rejected' }); continue; }
++    const burnable = options.grid.state[c.cell] === CellState.Fuel && FUEL_BURNABLE[options.grid.fuel[c.cell]!] !== 0;
++    if (!burnable) {
++      excludedUnburnableCount++;
++      unburnableMarkers.push({ lat: c.lat, lng: c.lng });
++      rowOutcomes.push({ rowIndex: c.rowIndex, outcome: 'excluded-unburnable', cell: c.cell });
++      continue;
++    }
++    acceptedCellSet.add(c.cell);
++    rowOutcomes.push({ rowIndex: c.rowIndex, outcome: 'accepted', cell: c.cell });
++  }
++  rowOutcomes.sort((a, b) => a.rowIndex - b.rowIndex);
++  if (rowOutcomes.length !== options.totalRows) {
++    throw new Error(`detection outcome accounting mismatch: ${rowOutcomes.length} outcomes for ${options.totalRows} CSV rows`);
++  }
++  return {
++    acceptedCells: [...acceptedCellSet].sort((a, b) => a - b),
++    excludedUnburnableCount,
++    excludedUnburnableMarkers: unburnableMarkers,
++    rowOutcomes,
++  };
++}
++
++// ── Footprint ellipse (display-only) ─────────────────────────────────────
++
++const M_PER_DEG_LAT = 111_320;
++
++/**
++ * VIIRS scan(E-W)×track(N-S) pixel footprint as a closed lng/lat ring,
++ * equirectangular approximation. DISPLAY-ONLY: at 30 m cells a 375 m
++ * footprint spans >100 cells, so ignition always maps through the center
++ * cell alone (filterFirmsRows), never this ellipse.
++ */
++export function footprintEllipseRing(lat: number, lng: number, scanKm: number, trackKm: number, steps = 48): [number, number][] {
++  const semiLngDeg = (scanKm * 500) / (M_PER_DEG_LAT * Math.cos((lat * Math.PI) / 180));
++  const semiLatDeg = (trackKm * 500) / M_PER_DEG_LAT;
++  const ring: [number, number][] = [];
++  for (let i = 0; i <= steps; i++) {
++    const theta = (i / steps) * Math.PI * 2;
++    ring.push([lng + semiLngDeg * Math.cos(theta), lat + semiLatDeg * Math.sin(theta)]);
++  }
++  return ring;
++}
++
++// ── DetectionSnapshot: self-contained, generation-bound replay document ──
++
++export const DETECTION_SNAPSHOT_SCHEMA_VERSION = 1 as const;
++
++export interface DetectionFilters {
++  readonly cutoffMs: number;
++  readonly includeLowConfidence: boolean;
++}
++
++export interface DetectionSnapshot {
++  readonly schemaVersion: 1;
++  readonly id: string;
++  readonly createdMs: number;
++  /** Binds this snapshot to the exact generation it was accepted against. */
++  readonly runManifestId: string;
++  readonly runManifestSha256: string;
++  readonly csv: { readonly sha256: string; readonly byteLength: number; readonly text: string };
++  readonly filters: DetectionFilters;
++  readonly rows: readonly DetectionRowOutcome[];
++  readonly acceptedCells: readonly number[];
++}
++
++export type DetectionSnapshotDraft = Omit<DetectionSnapshot, 'id'>;
++
++export class DetectionSnapshotError extends Error {
++  constructor(detail: string) {
++    super(`DETECTION SNAPSHOT INVALID: ${detail}`);
++    this.name = 'DetectionSnapshotError';
++  }
++}
++
++const OUTCOME_KINDS: readonly DetectionOutcomeKind[] = [
++  'accepted', 'rejected', 'excluded-oob', 'excluded-unburnable', 'excluded-low-confidence', 'excluded-cutoff', 'malformed',
++];
++
++function plainRecord(value: unknown, label: string): Record<string, unknown> {
++  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new DetectionSnapshotError(`${label} must be an object`);
++  return value as Record<string, unknown>;
++}
++
++function finite(value: unknown, label: string): number {
++  if (typeof value !== 'number' || !Number.isFinite(value)) throw new DetectionSnapshotError(`${label} must be finite`);
++  return value;
++}
++
++function safeInteger(value: unknown, label: string): number {
++  const parsed = finite(value, label);
++  if (!Number.isSafeInteger(parsed)) throw new DetectionSnapshotError(`${label} must be a safe integer`);
++  return parsed;
++}
++
++function nonNegativeInteger(value: unknown, label: string): number {
++  const parsed = safeInteger(value, label);
++  if (parsed < 0) throw new DetectionSnapshotError(`${label} must not be negative`);
++  return parsed;
++}
++
++function text(value: unknown, label: string): string {
++  if (typeof value !== 'string' || value.length === 0) throw new DetectionSnapshotError(`${label} must be a non-empty string`);
++  return value;
++}
++
++function boolean(value: unknown, label: string): boolean {
++  if (typeof value !== 'boolean') throw new DetectionSnapshotError(`${label} must be a boolean`);
++  return value;
++}
++
++function exactKeys(value: Record<string, unknown>, keys: readonly string[], label: string): void {
++  const actual = Object.keys(value).sort();
++  const expected = [...keys].sort();
++  if (actual.length !== expected.length || actual.some((key, index) => key !== expected[index])) {
++    throw new DetectionSnapshotError(`${label} has unsupported or missing fields`);
++  }
++}
++
++function parseRowOutcome(value: unknown, index: number): DetectionRowOutcome {
++  const source = plainRecord(value, `rows[${index}]`);
++  const keys = Object.keys(source);
++  if (keys.some((k) => k !== 'rowIndex' && k !== 'outcome' && k !== 'reason' && k !== 'cell')) throw new DetectionSnapshotError(`rows[${index}] has unsupported fields`);
++  const rowIndex = nonNegativeInteger(source.rowIndex, `rows[${index}].rowIndex`);
++  const outcome = source.outcome;
++  if (typeof outcome !== 'string' || !OUTCOME_KINDS.includes(outcome as DetectionOutcomeKind)) throw new DetectionSnapshotError(`rows[${index}].outcome must be one of ${OUTCOME_KINDS.join(', ')}`);
++  const reason = source.reason === undefined ? undefined : text(source.reason, `rows[${index}].reason`);
++  const cell = source.cell === undefined ? undefined : nonNegativeInteger(source.cell, `rows[${index}].cell`);
++  if (outcome === 'malformed' && reason === undefined) throw new DetectionSnapshotError(`rows[${index}] with outcome 'malformed' requires a reason`);
++  if ((outcome === 'accepted' || outcome === 'excluded-unburnable') && cell === undefined) throw new DetectionSnapshotError(`rows[${index}] with outcome '${outcome}' requires a cell`);
++  return { rowIndex, outcome: outcome as DetectionOutcomeKind, ...(reason !== undefined ? { reason } : {}), ...(cell !== undefined ? { cell } : {}) };
++}
++
++function parseDraft(source: Record<string, unknown>): DetectionSnapshotDraft {
++  exactKeys(source, ['schemaVersion', 'createdMs', 'runManifestId', 'runManifestSha256', 'csv', 'filters', 'rows', 'acceptedCells'], 'detection snapshot');
++  if (source.schemaVersion !== DETECTION_SNAPSHOT_SCHEMA_VERSION) throw new DetectionSnapshotError('schemaVersion must be 1');
++  const createdMs = nonNegativeInteger(source.createdMs, 'createdMs');
++  const runManifestId = text(source.runManifestId, 'runManifestId');
++  const runManifestSha256 = text(source.runManifestSha256, 'runManifestSha256');
++  if (!/^[a-f0-9]{64}$/.test(runManifestSha256)) throw new DetectionSnapshotError('runManifestSha256 must be a 64-hex-char SHA-256 digest');
++  const csvSource = plainRecord(source.csv, 'csv');
++  exactKeys(csvSource, ['sha256', 'byteLength', 'text'], 'csv');
++  const csvSha = text(csvSource.sha256, 'csv.sha256');
++  if (!/^[a-f0-9]{64}$/.test(csvSha)) throw new DetectionSnapshotError('csv.sha256 must be a 64-hex-char SHA-256 digest');
++  const csv = { sha256: csvSha, byteLength: nonNegativeInteger(csvSource.byteLength, 'csv.byteLength'), text: typeof csvSource.text === 'string' ? csvSource.text : (() => { throw new DetectionSnapshotError('csv.text must be a string'); })() };
++  const filtersSource = plainRecord(source.filters, 'filters');
++  exactKeys(filtersSource, ['cutoffMs', 'includeLowConfidence'], 'filters');
++  const filters = { cutoffMs: safeInteger(filtersSource.cutoffMs, 'filters.cutoffMs'), includeLowConfidence: boolean(filtersSource.includeLowConfidence, 'filters.includeLowConfidence') };
++  if (!Array.isArray(source.rows)) throw new DetectionSnapshotError('rows must be an array');
++  const rows = source.rows.map((row, index) => parseRowOutcome(row, index));
++  const rowIndexes = new Set(rows.map((r) => r.rowIndex));
++  if (rowIndexes.size !== rows.length) throw new DetectionSnapshotError('rows must have unique rowIndex values');
++  if (!Array.isArray(source.acceptedCells)) throw new DetectionSnapshotError('acceptedCells must be an array');
++  const acceptedCells = source.acceptedCells.map((v, i) => nonNegativeInteger(v, `acceptedCells[${i}]`));
++  for (let i = 1; i < acceptedCells.length; i++) {
++    if (acceptedCells[i]! <= acceptedCells[i - 1]!) throw new DetectionSnapshotError('acceptedCells must be sorted ascending and deduped');
++  }
++  const acceptedFromRows = new Set(rows.filter((r) => r.outcome === 'accepted').map((r) => r.cell!));
++  const acceptedSet = new Set(acceptedCells);
++  if (acceptedFromRows.size !== acceptedSet.size || [...acceptedFromRows].some((c) => !acceptedSet.has(c))) {
++    throw new DetectionSnapshotError('acceptedCells must equal the deduplicated set of accepted rows\' cells');
++  }
++  return { schemaVersion: 1, createdMs, runManifestId, runManifestSha256, csv, filters, rows, acceptedCells };
++}
++
++export function parseDetectionSnapshot(value: unknown): DetectionSnapshot {
++  const source = plainRecord(value, 'detection snapshot');
++  const id = text(source.id, 'id');
++  if (!/^ds1-[a-f0-9]{24}$/.test(id)) throw new DetectionSnapshotError('id is malformed');
++  const { id: _omit, ...rest } = source;
++  return Object.freeze({ ...parseDraft(rest), id }) as DetectionSnapshot;
++}
++
++export function canonicalDetectionSnapshot(snapshot: DetectionSnapshot): string {
++  return canonicalJson(parseDetectionSnapshot(snapshot));
++}
++
++export async function finalizeDetectionSnapshot(draft: DetectionSnapshotDraft): Promise<DetectionSnapshot> {
++  const parsed = parseDraft(plainRecord(draft, 'detection snapshot draft'));
++  const digest = await sha256(new TextEncoder().encode(canonicalJson(parsed)).buffer as ArrayBuffer);
++  return Object.freeze({ ...parsed, id: `ds1-${digest.slice(0, 24)}` }) as DetectionSnapshot;
++}
++
++export async function buildDetectionSnapshot(options: {
++  readonly runManifest: RunManifest;
++  readonly csvText: string;
++  readonly filters: DetectionFilters;
++  readonly rowOutcomes: readonly DetectionRowOutcome[];
++  readonly acceptedCells: readonly number[];
++  readonly createdMs?: number;
++}): Promise<DetectionSnapshot> {
++  const csvBytes = new TextEncoder().encode(options.csvText);
++  const [csvSha, runSha] = await Promise.all([
++    sha256(csvBytes.buffer as ArrayBuffer),
++    runManifestSha256(options.runManifest),
++  ]);
++  return finalizeDetectionSnapshot({
++    schemaVersion: 1,
++    createdMs: options.createdMs ?? Date.now(),
++    runManifestId: options.runManifest.id,
++    runManifestSha256: runSha,
++    csv: { sha256: csvSha, byteLength: csvBytes.byteLength, text: options.csvText },
++    filters: options.filters,
++    rows: options.rowOutcomes,
++    acceptedCells: options.acceptedCells,
++  });
++}
++
++/** Self-consistency check: the embedded CSV text must match its recorded hash — catches a hand-edited or truncated snapshot before replay. */
++export async function assertDetectionSnapshotCsvIntegrity(snapshot: DetectionSnapshot): Promise<void> {
++  const bytes = new TextEncoder().encode(snapshot.csv.text);
++  const digest = await sha256(bytes.buffer as ArrayBuffer);
++  if (digest !== snapshot.csv.sha256 || bytes.byteLength !== snapshot.csv.byteLength) {
++    throw new DetectionSnapshotError('embedded CSV text does not match its recorded sha256/byteLength — snapshot is corrupted');
++  }
++}
++
++/** Rejects replay against a mismatched generation with a clear error, before touching the engine. */
++export async function assertDetectionReplayGeneration(snapshot: DetectionSnapshot, currentRunManifest: RunManifest): Promise<void> {
++  const currentSha = await runManifestSha256(currentRunManifest);
++  if (currentSha !== snapshot.runManifestSha256 || currentRunManifest.id !== snapshot.runManifestId) {
++    throw new DetectionSnapshotError(
++      `snapshot ${snapshot.id} was captured against run manifest ${snapshot.runManifestId} (${snapshot.runManifestSha256}); ` +
++      `the current generation is ${currentRunManifest.id} (${currentSha}) — load the matching generation before replaying`,
++    );
++  }
++}
+diff --git a/src/engine/data/sources.ts b/src/engine/data/sources.ts
+index 693d58c..d0ab906 100644
+--- a/src/engine/data/sources.ts
++++ b/src/engine/data/sources.ts
+@@ -49,9 +49,9 @@ export const PUBLIC_SOURCES: readonly PublicSource[] = [
+     key: 'nasa-firms',
+     name: 'NASA FIRMS Active Fire',
+     url: 'https://firms.modaps.eosdis.nasa.gov/',
+-    provides: 'Satellite fire detections (VIIRS/MODIS, free map key)',
+-    consumer: 'ignition seeding from live detections',
+-    status: 'planned',
++    provides: 'Satellite fire detections (VIIRS active-fire CSV, keyless static per-region download — no API key; file-import only, not CORS-enabled for live fetch)',
++    consumer: 'ignition seeding from operator-reviewed detections (Detections mode)',
++    status: 'wired',
+   },
+   {
+     key: 'nws',
+diff --git a/src/state/store.ts b/src/state/store.ts
+index 4e29480..d5da1de 100644
+--- a/src/state/store.ts
++++ b/src/state/store.ts
+@@ -29,6 +29,11 @@ import { deriveMemberSeeds } from '../engine/ensemble/seedSchedule';
+ import { assertEnsembleReplayGeneration, buildEnsembleManifest, parseEnsembleManifest, type EnsembleManifest } from '../engine/ensemble/manifest';
+ import type { ArrivalQuantile, EnsembleAggregate, EnsembleLayer, EnsembleScenario, EnsembleSnapshot } from '../engine/ensemble/types';
+ import { runEnsembleMembers } from '../engine/workers/ensembleWorker';
++import {
++  assertDetectionReplayGeneration, assertDetectionSnapshotCsvIntegrity, buildDetectionSnapshot,
++  canonicalDetectionSnapshot, confirmDetections as resolveDetectionConfirm, filterFirmsRows, parseDetectionSnapshot, parseFirmsCsv,
++  type DetectionCandidate, type DetectionFilters, type DetectionSnapshot, type DetectionUnburnableMarker, type FirmsDetectionRow, type FirmsMalformedRow,
++} from '../engine/data/firmsDetections';
+ 
+ export interface GridInfo { rows: number; cols: number; cellSizeM: number; seed: number; bbox: BBox }
+ export interface FactorView { id: string; label: string; description: string; sourceName: string; sourceMode: SourceMode | EngineStatus; enabled: boolean; weight: number }
+@@ -58,7 +63,7 @@ export interface TerrainWindSelection {
+   readonly sourceUrl?: string;
+ }
+ 
+-export type AppMode = 'live' | 'ensemble';
++export type AppMode = 'live' | 'ensemble' | 'detections';
+ 
+ export interface SimStore {
+   running: boolean; speedTps: number; stats: TickStats; env: EnvironmentState; risk: RiskIndex;
+@@ -86,6 +91,21 @@ export interface SimStore {
+   ensembleManifest: EnsembleManifest | null;
+   ensembleLayer: EnsembleLayer;
+   ensembleArrivalQuantile: ArrivalQuantile;
++  /** Detections mode (T13): FIRMS CSV file-import, operator review, tick-0 ignition handoff — scoped to the published generation. */
++  detectionFilters: DetectionFilters;
++  detectionCandidates: readonly DetectionCandidate[];
++  detectionRejectedRows: readonly number[];
++  detectionMalformedCount: number;
++  detectionExcludedCutoffCount: number;
++  detectionExcludedLowConfidenceCount: number;
++  detectionExcludedOobCount: number;
++  detectionRowCount: number;
++  detectionCsvByteLength: number;
++  detectionStatus: 'idle' | 'parsing' | 'ready' | 'error';
++  detectionError: string | null;
++  detectionSnapshot: DetectionSnapshot | null;
++  detectionConfirmSummary: string | null;
++  detectionUnburnableMarkers: readonly DetectionUnburnableMarker[];
+   play(): void; pause(): void; toggleRun(): void; stepOnce(): void; resetFires(): void; setSpeed(tps: number): void;
+   setTerrainWindField(selection: TerrainWindSelection | null): void;
+   setEnvField(patch: Partial<EnvironmentState>): void; fetchLiveWeather(): Promise<void>; setFactorEnabled(id: string, enabled: boolean): void;
+@@ -100,6 +120,10 @@ export interface SimStore {
+   setEnsembleLayer(layer: EnsembleLayer): void; setEnsembleArrivalQuantile(quantile: ArrivalQuantile): void;
+   runEnsemble(): Promise<void>; cancelEnsemble(): void;
+   exportEnsembleManifest(): string | null; importEnsembleManifest(bytes: ArrayBuffer | Uint8Array): Promise<void>;
++  enterDetectionsMode(): void; exitDetectionsMode(): void; importDetectionsCsv(bytes: ArrayBuffer | Uint8Array): Promise<void>;
++  setDetectionCutoffMs(ms: number): void; setDetectionIncludeLowConfidence(include: boolean): void;
++  toggleDetectionCandidate(rowIndex: number): void; confirmDetections(): Promise<void>;
++  exportDetectionSnapshot(): string | null; importDetectionSnapshot(bytes: ArrayBuffer | Uint8Array): Promise<void>;
+ }
+ 
+ const DEFAULT_SEED = 1409;
+@@ -130,6 +154,11 @@ let weatherToken = 0;
+ /** Ensemble mode scopes to one published generation; a swap while in-mode invalidates the scenario (T12 decided). */
+ let ensembleGenerationId: number | null = null;
+ let ensembleAbort: AbortController | null = null;
++/** Detections mode scopes to one published generation; a swap while in-mode invalidates the candidate set (T13 decided, mirrors T12). */
++let detectionGenerationId: number | null = null;
++let detectionParsedRows: readonly FirmsDetectionRow[] = [];
++let detectionMalformedRows: readonly FirmsMalformedRow[] = [];
++let detectionCsvText = '';
+ const moistureStorage = new IndexedDbMoistureSnapshotStore();
+ const profileStorage = new IndexedDbCompleteProfileStore();
+ 
+@@ -186,6 +215,18 @@ function invalidateEnsembleOnGenerationSwap(newGenerationId: number): void {
+     ensembleError: 'The published generation changed; the Ensemble scenario was cleared.',
+   });
+ }
++/** A generation swap while in Detections mode invalidates the candidate set (T13 decided, mirrors T12) — never silently re-scopes to the new generation. */
++function invalidateDetectionsOnGenerationSwap(newGenerationId: number): void {
++  if (useSimStore.getState().mode !== 'detections' || detectionGenerationId === newGenerationId) return;
++  detectionGenerationId = null;
++  detectionParsedRows = [];
++  detectionMalformedRows = [];
++  detectionCsvText = '';
++  useSimStore.setState({
++    mode: 'live', detectionCandidates: [], detectionRejectedRows: [], detectionStatus: 'idle',
++    detectionError: 'The published generation changed; the Detections candidate set was cleared.',
++  });
++}
+ function weatherSample(field: EnvironmentField, bbox: BBox): EnvironmentState {
+   const value: EnvironmentState = { ...DEFAULT_ENV };
+   field.resolveTick(0);
+@@ -640,6 +681,7 @@ function watch(generation: Generation): void {
+       tickOff = generation.engine.onTick(onTick);
+       useSimStore.setState(publishState(generation)); simEvents.emit('grid'); simEvents.emit('invalidate');
+       invalidateEnsembleOnGenerationSwap(generation.id);
++      invalidateDetectionsOnGenerationSwap(generation.id);
+     },
+   ).catch((error: unknown) => {
+     if (preparing !== generation) return;
+@@ -742,6 +784,20 @@ export const useSimStore = create<SimStore>()((set, get) => {
+     ensembleManifest: null,
+     ensembleLayer: 'probability',
+     ensembleArrivalQuantile: 'p50',
++    detectionFilters: { cutoffMs: Date.now(), includeLowConfidence: false },
++    detectionCandidates: [],
++    detectionRejectedRows: [],
++    detectionMalformedCount: 0,
++    detectionExcludedCutoffCount: 0,
++    detectionExcludedLowConfidenceCount: 0,
++    detectionExcludedOobCount: 0,
++    detectionRowCount: 0,
++    detectionCsvByteLength: 0,
++    detectionStatus: 'idle',
++    detectionError: null,
++    detectionSnapshot: null,
++    detectionConfirmSummary: null,
++    detectionUnburnableMarkers: [],
+     toggleRun() { if (!interactive()) return; get().running ? get().pause() : get().play(); },
+     stepOnce() { if (interactive() && published) advance(published.engine); },
+     archiveDetail: '',
+@@ -912,6 +968,7 @@ export const useSimStore = create<SimStore>()((set, get) => {
+     retryElevation() { const base = failed ?? published ?? preparing; if (base) rebuild({ ...base.spec.grid, bbox: { ...base.spec.grid.bbox } }); },
+     enterEnsembleMode() {
+       if (!interactive() || !published) return;
++      get().exitDetectionsMode();
+       get().pause();
+       const coverage = weatherCoverageMinutes(published.engine.environmentField);
+       const presets = horizonPresetAvailability(coverage);
+@@ -1033,6 +1090,153 @@ export const useSimStore = create<SimStore>()((set, get) => {
+         set({ ensembleStatus: 'idle', ensembleProgress: null, ensembleError: error instanceof Error ? error.message : String(error) });
+       }
+     },
++    enterDetectionsMode() {
++      if (!interactive() || !published) return;
++      get().exitEnsembleMode();
++      get().pause();
++      detectionGenerationId = published.id;
++      detectionParsedRows = [];
++      detectionMalformedRows = [];
++      detectionCsvText = '';
++      set({
++        mode: 'detections', detectionFilters: { cutoffMs: Date.now(), includeLowConfidence: false },
++        detectionCandidates: [], detectionRejectedRows: [], detectionMalformedCount: 0,
++        detectionExcludedCutoffCount: 0, detectionExcludedLowConfidenceCount: 0, detectionExcludedOobCount: 0,
++        detectionRowCount: 0, detectionCsvByteLength: 0, detectionStatus: 'idle', detectionError: null,
++        detectionSnapshot: null, detectionConfirmSummary: null, detectionUnburnableMarkers: [],
++      });
++      simEvents.emit('invalidate');
++    },
++    exitDetectionsMode() {
++      detectionGenerationId = null;
++      detectionParsedRows = [];
++      detectionMalformedRows = [];
++      detectionCsvText = '';
++      set({ mode: 'live', detectionCandidates: [], detectionRejectedRows: [], detectionStatus: 'idle', detectionError: null, detectionUnburnableMarkers: [] });
++      simEvents.emit('invalidate');
++    },
++    async importDetectionsCsv(bytes) {
++      if (get().mode !== 'detections' || !published || detectionGenerationId !== published.id) {
++        set({ detectionStatus: 'error', detectionError: 'Enter Detections mode against the current published generation before importing.' });
++        return;
++      }
++      const generation = published;
++      set({ detectionStatus: 'parsing', detectionError: null });
++      try {
++        const text = new TextDecoder().decode(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
++        const { rows, malformed } = parseFirmsCsv(text);
++        if (published !== generation || detectionGenerationId !== generation.id) return;
++        detectionParsedRows = rows;
++        detectionMalformedRows = malformed;
++        detectionCsvText = text;
++        const filters: DetectionFilters = { cutoffMs: Date.now(), includeLowConfidence: get().detectionFilters.includeLowConfidence };
++        const filtered = filterFirmsRows(rows, generation.engine.grid, filters);
++        set({
++          detectionFilters: filters, detectionCandidates: filtered.candidates, detectionRejectedRows: [],
++          detectionMalformedCount: malformed.length, detectionExcludedCutoffCount: filtered.excludedCutoff.length,
++          detectionExcludedLowConfidenceCount: filtered.excludedLowConfidence.length, detectionExcludedOobCount: filtered.excludedOob.length,
++          detectionCsvByteLength: new TextEncoder().encode(text).byteLength, detectionRowCount: rows.length + malformed.length,
++          detectionStatus: 'ready', detectionUnburnableMarkers: [],
++        });
++      } catch (error) {
++        if (published !== generation) return;
++        set({ detectionStatus: 'error', detectionError: error instanceof Error ? error.message : String(error) });
++      }
++    },
++    setDetectionCutoffMs(ms) {
++      if (get().mode !== 'detections' || !published || detectionGenerationId !== published.id) return;
++      const filters: DetectionFilters = { ...get().detectionFilters, cutoffMs: ms };
++      const filtered = filterFirmsRows(detectionParsedRows, published.engine.grid, filters);
++      set({
++        detectionFilters: filters, detectionCandidates: filtered.candidates,
++        detectionExcludedCutoffCount: filtered.excludedCutoff.length, detectionExcludedLowConfidenceCount: filtered.excludedLowConfidence.length,
++        detectionExcludedOobCount: filtered.excludedOob.length,
++      });
++    },
++    setDetectionIncludeLowConfidence(include) {
++      if (get().mode !== 'detections' || !published || detectionGenerationId !== published.id) return;
++      const filters: DetectionFilters = { ...get().detectionFilters, includeLowConfidence: include };
++      const filtered = filterFirmsRows(detectionParsedRows, published.engine.grid, filters);
++      set({
++        detectionFilters: filters, detectionCandidates: filtered.candidates,
++        detectionExcludedCutoffCount: filtered.excludedCutoff.length, detectionExcludedLowConfidenceCount: filtered.excludedLowConfidence.length,
++        detectionExcludedOobCount: filtered.excludedOob.length,
++      });
++    },
++    toggleDetectionCandidate(rowIndex) {
++      if (get().mode !== 'detections') return;
++      const current = get().detectionRejectedRows;
++      set({ detectionRejectedRows: current.includes(rowIndex) ? current.filter((r) => r !== rowIndex) : [...current, rowIndex] });
++    },
++    async confirmDetections() {
++      if (get().mode !== 'detections' || !interactive() || !published || detectionGenerationId !== published.id) {
++        set({ detectionStatus: 'error', detectionError: 'The published generation changed; re-enter Detections mode.' });
++        return;
++      }
++      const generation = published;
++      const state = get();
++      const filtered = filterFirmsRows(detectionParsedRows, generation.engine.grid, state.detectionFilters);
++      const runManifest = generation.manifest;
++      if (!runManifest) { set({ detectionStatus: 'error', detectionError: 'Published generation has no complete run manifest.' }); return; }
++      const rejectedSet = new Set(state.detectionRejectedRows);
++      const result = resolveDetectionConfirm({
++        totalRows: filtered.candidates.length + filtered.excludedCutoff.length + filtered.excludedLowConfidence.length + filtered.excludedOob.length + detectionMalformedRows.length,
++        malformed: detectionMalformedRows, excludedCutoff: filtered.excludedCutoff, excludedLowConfidence: filtered.excludedLowConfidence,
++        excludedOob: filtered.excludedOob, candidates: filtered.candidates, rejectedRowIndexes: rejectedSet, grid: generation.engine.grid,
++      });
++      let snapshot: DetectionSnapshot;
++      try {
++        snapshot = await buildDetectionSnapshot({ runManifest, csvText: detectionCsvText, filters: state.detectionFilters, rowOutcomes: result.rowOutcomes, acceptedCells: result.acceptedCells });
++      } catch (error) {
++        set({ detectionStatus: 'error', detectionError: error instanceof Error ? error.message : String(error) });
++        return;
++      }
++      if (published !== generation) { set({ detectionStatus: 'error', detectionError: 'The published generation changed during confirm; nothing was applied.' }); return; }
++      get().pause();
++      generation.engine.resetFires();
++      const { grid } = generation.engine;
++      for (const cell of result.acceptedCells) generation.engine.ignite(grid.rowOf(cell), grid.colOf(cell));
++      detectionGenerationId = null;
++      detectionParsedRows = [];
++      detectionMalformedRows = [];
++      detectionCsvText = '';
++      const parts = [`Applied ${result.acceptedCells.length} ignition${result.acceptedCells.length === 1 ? '' : 's'} at tick 0`];
++      if (result.excludedUnburnableCount > 0) parts.push(`excluded ${result.excludedUnburnableCount} unburnable`);
++      if (filtered.excludedOob.length > 0) parts.push(`${filtered.excludedOob.length} out-of-bounds`);
++      set({
++        mode: 'live', detectionCandidates: [], detectionRejectedRows: [], detectionStatus: 'idle', detectionError: null,
++        detectionSnapshot: snapshot, detectionConfirmSummary: `${parts.join('; ')}.`, detectionUnburnableMarkers: result.excludedUnburnableMarkers,
++      });
++      simEvents.emit('invalidate');
++    },
++    exportDetectionSnapshot() { const snapshot = get().detectionSnapshot; return snapshot ? canonicalDetectionSnapshot(snapshot) : null; },
++    async importDetectionSnapshot(bytes) {
++      if (get().mode === 'ensemble') { set({ detectionStatus: 'error', detectionError: 'Exit Ensemble mode before replaying a Detections snapshot.' }); return; }
++      if (!interactive() || !published) { set({ detectionStatus: 'error', detectionError: 'A ready published generation is required to replay a Detections snapshot.' }); return; }
++      const generation = published;
++      const runManifest = generation.manifest;
++      if (!runManifest) { set({ detectionStatus: 'error', detectionError: 'Published generation has no complete run manifest.' }); return; }
++      let snapshot: DetectionSnapshot;
++      try {
++        const text = new TextDecoder().decode(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
++        snapshot = parseDetectionSnapshot(JSON.parse(text));
++        await assertDetectionSnapshotCsvIntegrity(snapshot);
++        await assertDetectionReplayGeneration(snapshot, runManifest);
++      } catch (error) {
++        set({ detectionStatus: 'error', detectionError: error instanceof Error ? error.message : String(error) });
++        return;
++      }
++      if (published !== generation) { set({ detectionStatus: 'error', detectionError: 'The published generation changed during replay; nothing was applied.' }); return; }
++      get().pause();
++      generation.engine.resetFires();
++      const { grid } = generation.engine;
++      for (const cell of snapshot.acceptedCells) generation.engine.ignite(grid.rowOf(cell), grid.colOf(cell));
++      set({
++        mode: 'live', detectionStatus: 'idle', detectionError: null, detectionSnapshot: snapshot,
++        detectionConfirmSummary: `Replayed ${snapshot.acceptedCells.length} ignition${snapshot.acceptedCells.length === 1 ? '' : 's'} from snapshot ${snapshot.id} (generation-verified).`,
++      });
++      simEvents.emit('invalidate');
++    },
+   };
+ });
+ 
+diff --git a/src/styles/global.css b/src/styles/global.css
+index 6c8ccc6..25409d3 100644
+--- a/src/styles/global.css
++++ b/src/styles/global.css
+@@ -882,6 +882,111 @@ input[type='range']::-moz-range-thumb {
+   max-width: 260px;
+ }
+ 
++.detectionsbar {
++  gap: 16px;
++  padding: 10px 16px;
++  max-width: min(94vw, 980px);
++  flex-wrap: wrap;
++}
++
++.db-file-label {
++  font-family: var(--font-display);
++  font-weight: 600;
++  font-size: 11px;
++  letter-spacing: 0.08em;
++  padding: 8px 14px;
++  background: var(--bg2);
++  border: 1px solid var(--line2);
++  color: var(--txt-dim);
++  cursor: pointer;
++  transition: color 0.15s, border-color 0.15s;
++}
++
++.db-file-label:hover {
++  color: var(--ember);
++  border-color: var(--ember);
++}
++
++.db-checkbox {
++  display: flex;
++  align-items: center;
++  gap: 6px;
++  font-size: 10px;
++  letter-spacing: 0.08em;
++  color: var(--txt-dim);
++  cursor: pointer;
++}
++
++.db-candidates {
++  position: absolute;
++  left: 50%;
++  bottom: 78px;
++  transform: translateX(-50%);
++  display: flex;
++  flex-direction: column;
++  gap: 2px;
++  max-width: min(94vw, 980px);
++  max-height: 280px;
++  overflow-y: auto;
++  background: rgba(10, 13, 16, 0.9);
++  backdrop-filter: blur(12px);
++  border: 1px solid var(--line2);
++  padding: 8px;
++  box-shadow: 0 14px 44px rgba(0, 0, 0, 0.55);
++  z-index: 10;
++}
++
++.db-row {
++  display: flex;
++  align-items: center;
++  gap: 10px;
++  padding: 4px 8px;
++  font-size: 10px;
++  letter-spacing: 0.04em;
++  color: var(--txt-dim);
++  border-bottom: 1px solid var(--line);
++}
++
++.db-row.is-rejected {
++  opacity: 0.45;
++}
++
++.db-row-confidence {
++  width: 32px;
++  font-weight: 600;
++  color: var(--ember);
++}
++
++.db-row-coords {
++  width: 140px;
++  font-variant-numeric: tabular-nums;
++}
++
++.db-row-time {
++  width: 130px;
++  font-variant-numeric: tabular-nums;
++}
++
++.db-row-sat {
++  width: 40px;
++}
++
++.db-row-toggle {
++  margin-left: auto;
++  font-size: 9px;
++  letter-spacing: 0.08em;
++  padding: 3px 8px;
++  background: var(--bg2);
++  border: 1px solid var(--line2);
++  color: var(--txt-dim);
++  cursor: pointer;
++}
++
++.db-row-toggle:hover {
++  color: var(--ember);
++  border-color: var(--ember);
++}
++
+ .legend {
+   position: absolute;
+   left: 14px;
+diff --git a/src/ui/DetectionsBar.tsx b/src/ui/DetectionsBar.tsx
+new file mode 100644
+index 0000000..1160eec
+--- /dev/null
++++ b/src/ui/DetectionsBar.tsx
+@@ -0,0 +1,130 @@
++import { useSimStore } from '../state/store';
++import type { FirmsConfidence } from '../engine/data/firmsDetections';
++
++const CONFIDENCE_LABEL: Record<FirmsConfidence, string> = { low: 'LOW', nominal: 'NOM', high: 'HIGH' };
++
++function toDatetimeLocalValue(ms: number): string {
++  return new Date(ms).toISOString().slice(0, 16);
++}
++
++function fromDatetimeLocalValue(value: string): number | null {
++  const ms = Date.parse(`${value}Z`);
++  return Number.isFinite(ms) ? ms : null;
++}
++
++export function DetectionsBar() {
++  const filters = useSimStore((s) => s.detectionFilters);
++  const candidates = useSimStore((s) => s.detectionCandidates);
++  const rejectedRows = useSimStore((s) => s.detectionRejectedRows);
++  const malformedCount = useSimStore((s) => s.detectionMalformedCount);
++  const excludedCutoffCount = useSimStore((s) => s.detectionExcludedCutoffCount);
++  const excludedLowConfidenceCount = useSimStore((s) => s.detectionExcludedLowConfidenceCount);
++  const excludedOobCount = useSimStore((s) => s.detectionExcludedOobCount);
++  const status = useSimStore((s) => s.detectionStatus);
++  const error = useSimStore((s) => s.detectionError);
++  const importDetectionsCsv = useSimStore((s) => s.importDetectionsCsv);
++  const setDetectionCutoffMs = useSimStore((s) => s.setDetectionCutoffMs);
++  const setDetectionIncludeLowConfidence = useSimStore((s) => s.setDetectionIncludeLowConfidence);
++  const toggleDetectionCandidate = useSimStore((s) => s.toggleDetectionCandidate);
++  const confirmDetections = useSimStore((s) => s.confirmDetections);
++  const exitDetectionsMode = useSimStore((s) => s.exitDetectionsMode);
++
++  const rejected = new Set(rejectedRows);
++  const acceptedCount = candidates.filter((c) => !rejected.has(c.rowIndex)).length;
++  const imported = status === 'ready';
++  const busy = status === 'parsing';
++
++  const loadCsv = async (file: File | undefined) => {
++    if (file) await importDetectionsCsv(await file.arrayBuffer());
++  };
++
++  return (
++    <>
++      {imported && candidates.length > 0 && (
++        <div className="db-candidates" aria-label="Detection candidates">
++          {candidates.map((c) => {
++            const isRejected = rejected.has(c.rowIndex);
++            return (
++              <div key={c.rowIndex} className={`db-row${isRejected ? ' is-rejected' : ''}`}>
++                <span className="db-row-confidence" data-confidence={c.confidence}>{CONFIDENCE_LABEL[c.confidence]}</span>
++                <span className="db-row-coords">{c.lat.toFixed(4)}, {c.lng.toFixed(4)}</span>
++                <span className="db-row-time">{new Date(c.acqMs).toISOString().slice(0, 16).replace('T', ' ')}Z</span>
++                <span className="db-row-sat">{c.satellite}</span>
++                <button
++                  type="button"
++                  className="db-row-toggle"
++                  onClick={() => toggleDetectionCandidate(c.rowIndex)}
++                  aria-pressed={!isRejected}
++                >
++                  {isRejected ? 'REJECTED' : 'ACCEPTED'}
++                </button>
++              </div>
++            );
++          })}
++        </div>
++      )}
++
++      <div className="playbar detectionsbar">
++        <div className="eb-group">
++          <label className="db-file-label">
++            {busy ? 'PARSING…' : 'IMPORT CSV'}
++            <input
++              aria-label="Import FIRMS active-fire CSV"
++              type="file"
++              accept=".csv,text/csv"
++              disabled={busy}
++              hidden
++              onChange={(event) => void loadCsv(event.target.files?.[0])}
++            />
++          </label>
++        </div>
++
++        {imported && (
++          <>
++            <div className="eb-group">
++              <span className="ctl-label">CUTOFF (UTC)</span>
++              <input
++                aria-label="Detection cutoff time (UTC, inclusive)"
++                type="datetime-local"
++                value={toDatetimeLocalValue(filters.cutoffMs)}
++                onChange={(event) => {
++                  const ms = fromDatetimeLocalValue(event.target.value);
++                  if (ms !== null) setDetectionCutoffMs(ms);
++                }}
++              />
++            </div>
++
++            <div className="eb-group">
++              <label className="db-checkbox">
++                <input
++                  type="checkbox"
++                  checked={filters.includeLowConfidence}
++                  onChange={(event) => setDetectionIncludeLowConfidence(event.target.checked)}
++                />
++                INCLUDE LOW CONFIDENCE
++              </label>
++            </div>
++
++            <div className="eb-progress" aria-label="Detection import summary">
++              {acceptedCount}/{candidates.length} ACCEPTED
++              {malformedCount > 0 && ` · ${malformedCount} MALFORMED`}
++              {excludedCutoffCount > 0 && ` · ${excludedCutoffCount} PAST CUTOFF`}
++              {excludedLowConfidenceCount > 0 && ` · ${excludedLowConfidenceCount} LOW CONF`}
++              {excludedOobCount > 0 && ` · ${excludedOobCount} OUT-OF-BOUNDS`}
++            </div>
++
++            <button type="button" className="pb-btn eb-cancel" onClick={() => void confirmDetections()} aria-label="Confirm detections">
++              CONFIRM
++            </button>
++          </>
++        )}
++
++        {error && <div className="eb-error" role="alert">{error}</div>}
++
++        <button type="button" className="pb-btn eb-exit" aria-label="Exit Detections mode" title="Exit Detections mode" onClick={exitDetectionsMode}>
++          EXIT
++        </button>
++      </div>
++    </>
++  );
++}
+diff --git a/src/ui/Legend.tsx b/src/ui/Legend.tsx
+index 8feec66..f1a4c20 100644
+--- a/src/ui/Legend.tsx
++++ b/src/ui/Legend.tsx
+@@ -80,6 +80,13 @@ export function Legend() {
+             </>
+           )}
+         </div>
++      ) : appMode === 'detections' ? (
++        <div className="legend-row" aria-label="Detections candidate legend">
++          <span className="lg-chip"><span className="lg-swatch" style={{ background: 'rgb(255,210,63)' }} /> CANDIDATE (ACCEPTED)</span>
++          <span className="lg-chip"><span className="lg-swatch" style={{ background: 'rgb(74,80,88)' }} /> CANDIDATE (REJECTED)</span>
++          <span className="lg-chip"><span className="lg-swatch" style={{ background: 'rgb(43,47,54)', borderColor: 'rgb(136,146,160)' }} /> EXCLUDED — UNBURNABLE AT CONFIRM</span>
++          <span className="lg-chip">SCAN×TRACK FOOTPRINT ELLIPSE IS DISPLAY-ONLY · IGNITION IS ALWAYS CENTER-CELL</span>
++        </div>
+       ) : (
+         <>
+           <div className="legend-row" aria-label="Fire state legend">
+diff --git a/src/ui/MapView.tsx b/src/ui/MapView.tsx
+index edffac7..6b64d22 100644
+--- a/src/ui/MapView.tsx
++++ b/src/ui/MapView.tsx
+@@ -6,6 +6,7 @@ import { getEngine, useSimStore } from '../state/store';
+ import { simEvents } from '../state/events';
+ import { FireRasterLayer } from './fireLayer';
+ import { EnsembleRasterOverlay, ensureIgnitionMarkerLayer, removeIgnitionMarkerLayer, setIgnitionMarkers } from './ensembleLayer';
++import { DETECTION_CANDIDATE_LAYER_ID, ensureDetectionLayers, removeDetectionLayers, setDetectionCandidates, setDetectionUnburnableMarkers } from './detectionsLayer';
+ import type { BBox } from '../engine/types';
+ 
+ const BASEMAP_STYLE: maplibregl.StyleSpecification = {
+@@ -98,6 +99,11 @@ export function MapView() {
+       fireLayer.setGrid(getEngine().grid);
+       ensembleOverlay.attach(map);
+       syncEnsemble();
++      syncDetections();
++      map.on('click', DETECTION_CANDIDATE_LAYER_ID, (e) => {
++        const rowIndex = e.features?.[0]?.properties?.rowIndex;
++        if (typeof rowIndex === 'number') useSimStore.getState().toggleDetectionCandidate(rowIndex);
++      });
+     });
+ 
+     function syncEnsemble(): void {
+@@ -114,10 +120,23 @@ export function MapView() {
+       ensembleOverlay.render(engine.grid.bbox, engine.grid.rows, engine.grid.cols, state.ensembleAggregate, state.ensembleLayer, state.ensembleArrivalQuantile, horizonTicks);
+     }
+ 
++    function syncDetections(): void {
++      if (!map.isStyleLoaded()) return;
++      const state = useSimStore.getState();
++      const inMode = state.mode === 'detections';
++      if (inMode || state.detectionUnburnableMarkers.length > 0) {
++        ensureDetectionLayers(map);
++        setDetectionCandidates(map, inMode ? state.detectionCandidates : [], new Set(inMode ? state.detectionRejectedRows : []));
++        setDetectionUnburnableMarkers(map, state.detectionUnburnableMarkers);
++      } else {
++        removeDetectionLayers(map);
++      }
++    }
++
+     map.on('click', (e) => {
+       const store = useSimStore.getState();
+       if (store.mode === 'ensemble') store.toggleEnsembleIgnitionAtLngLat(e.lngLat.lng, e.lngLat.lat);
+-      else store.igniteAtLngLat(e.lngLat.lng, e.lngLat.lat);
++      else if (store.mode === 'live') store.igniteAtLngLat(e.lngLat.lng, e.lngLat.lat);
+     });
+     const syncViewBbox = () => {
+       const b = map.getBounds();
+@@ -131,13 +150,14 @@ export function MapView() {
+     map.on('moveend', syncViewBbox);
+ 
+     const offPaint = simEvents.on('paint', () => fireLayer.tickUpdate());
+-    const offInvalidate = simEvents.on('invalidate', () => { fireLayer.invalidate(); syncEnsemble(); });
++    const offInvalidate = simEvents.on('invalidate', () => { fireLayer.invalidate(); syncEnsemble(); syncDetections(); });
+     const offGrid = simEvents.on('grid', () => {
+       if (!map.isStyleLoaded()) return;
+       fireLayer.setGrid(getEngine().grid);
+       const outline = map.getSource('grid-outline') as maplibregl.GeoJSONSource | undefined;
+       outline?.setData(outlineGeoJSON(getEngine().grid.bbox));
+       syncEnsemble();
++      syncDetections();
+     });
+ 
+     return () => {
+diff --git a/src/ui/StatusBar.tsx b/src/ui/StatusBar.tsx
+index 7b8428e..cc6cab2 100644
+--- a/src/ui/StatusBar.tsx
++++ b/src/ui/StatusBar.tsx
+@@ -9,6 +9,8 @@ export function StatusBar() {
+   const mode = useSimStore((s) => s.mode);
+   const enterEnsembleMode = useSimStore((s) => s.enterEnsembleMode);
+   const exitEnsembleMode = useSimStore((s) => s.exitEnsembleMode);
++  const enterDetectionsMode = useSimStore((s) => s.enterDetectionsMode);
++  const exitDetectionsMode = useSimStore((s) => s.exitDetectionsMode);
+   const stats = useSimStore((s) => s.stats);
+   const risk = useSimStore((s) => s.risk);
+   const windFieldStatus = useSimStore((s) => s.windFieldStatus ?? 'raw-nbm');
+@@ -43,7 +45,7 @@ export function StatusBar() {
+         <button
+           type="button"
+           className={`mode-toggle-btn${mode === 'live' ? ' is-active' : ''}`}
+-          onClick={exitEnsembleMode}
++          onClick={() => { if (mode === 'ensemble') exitEnsembleMode(); else if (mode === 'detections') exitDetectionsMode(); }}
+           disabled={mode === 'live'}
+         >
+           LIVE
+@@ -57,6 +59,15 @@ export function StatusBar() {
+         >
+           ENSEMBLE
+         </button>
++        <button
++          type="button"
++          className={`mode-toggle-btn${mode === 'detections' ? ' is-active' : ''}`}
++          onClick={enterDetectionsMode}
++          disabled={mode === 'detections' || engineStatus !== 'ready'}
++          title={engineStatus !== 'ready' ? 'Detections mode requires a complete published generation' : 'Import a FIRMS active-fire CSV and review candidate ignitions'}
++        >
++          DETECTIONS
++        </button>
+       </div>
+ 
+       <div className="metric">
+diff --git a/src/ui/__tests__/DetectionsBar.test.ts b/src/ui/__tests__/DetectionsBar.test.ts
+new file mode 100644
+index 0000000..88157dd
+--- /dev/null
++++ b/src/ui/__tests__/DetectionsBar.test.ts
+@@ -0,0 +1,72 @@
++import { createElement } from 'react';
++import { renderToStaticMarkup } from 'react-dom/server';
++import { describe, expect, it, vi } from 'vitest';
++
++const view = vi.hoisted(() => ({
++  state: {
++    detectionFilters: { cutoffMs: Date.UTC(2026, 6, 16, 9, 5), includeLowConfidence: false },
++    detectionCandidates: [] as {
++      rowIndex: number; lat: number; lng: number; acqMs: number; confidence: 'low' | 'nominal' | 'high';
++      scanKm: number; trackKm: number; satellite: string; frp: number; daynight: 'D' | 'N'; cell: number;
++    }[],
++    detectionRejectedRows: [] as number[],
++    detectionMalformedCount: 0,
++    detectionExcludedCutoffCount: 0,
++    detectionExcludedLowConfidenceCount: 0,
++    detectionExcludedOobCount: 0,
++    detectionStatus: 'idle' as 'idle' | 'parsing' | 'ready' | 'error',
++    detectionError: null as string | null,
++    importDetectionsCsv: vi.fn(),
++    setDetectionCutoffMs: vi.fn(),
++    setDetectionIncludeLowConfidence: vi.fn(),
++    toggleDetectionCandidate: vi.fn(),
++    confirmDetections: vi.fn(),
++    exitDetectionsMode: vi.fn(),
++  },
++}));
++
++vi.mock('../../state/store', () => ({
++  useSimStore: (selector: (state: typeof view.state) => unknown) => selector(view.state),
++}));
++
++import { DetectionsBar } from '../DetectionsBar';
++
++describe('DetectionsBar inspection flow and mode chrome', () => {
++  it('shows only the import control before a CSV is loaded', () => {
++    view.state.detectionStatus = 'idle';
++    view.state.detectionCandidates = [];
++    const markup = renderToStaticMarkup(createElement(DetectionsBar));
++    expect(markup).toContain('IMPORT CSV');
++    expect(markup).not.toContain('CUTOFF (UTC)');
++    expect(markup).not.toContain('CONFIRM');
++    expect(markup).toContain('EXIT');
++  });
++
++  it('lists every candidate with an individually rejectable toggle and surfaces exclusion counts', () => {
++    view.state.detectionStatus = 'ready';
++    view.state.detectionCandidates = [
++      { rowIndex: 0, lat: 39.76, lng: -121.6, acqMs: Date.UTC(2026, 6, 16, 9, 5), confidence: 'high', scanKm: 0.4, trackKm: 0.36, satellite: 'N', frp: 12, daynight: 'D', cell: 5 },
++      { rowIndex: 1, lat: 39.77, lng: -121.61, acqMs: Date.UTC(2026, 6, 16, 9, 6), confidence: 'nominal', scanKm: 0.4, trackKm: 0.36, satellite: 'N', frp: 9, daynight: 'D', cell: 6 },
++    ];
++    view.state.detectionRejectedRows = [1];
++    view.state.detectionMalformedCount = 2;
++    view.state.detectionExcludedOobCount = 3;
++    const markup = renderToStaticMarkup(createElement(DetectionsBar));
++    expect(markup).toContain('CUTOFF (UTC)');
++    expect(markup).toContain('1/2 ACCEPTED');
++    expect(markup).toContain('2 MALFORMED');
++    expect(markup).toContain('3 OUT-OF-BOUNDS');
++    expect(markup).toMatch(/ACCEPTED<\/button>/);
++    expect(markup).toMatch(/REJECTED<\/button>/);
++    expect(markup).toContain('CONFIRM');
++  });
++
++  it('surfaces an import error and always offers an Exit control', () => {
++    view.state.detectionStatus = 'error';
++    view.state.detectionError = 'FIRMS CSV INVALID: header must contain exactly the official FIRMS columns';
++    view.state.detectionCandidates = [];
++    const markup = renderToStaticMarkup(createElement(DetectionsBar));
++    expect(markup).toContain('FIRMS CSV INVALID');
++    expect(markup).toContain('EXIT');
++  });
++});
+diff --git a/src/ui/__tests__/Legend.test.ts b/src/ui/__tests__/Legend.test.ts
+index 40a69ef..547f3fa 100644
+--- a/src/ui/__tests__/Legend.test.ts
++++ b/src/ui/__tests__/Legend.test.ts
+@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
+ 
+ const view = vi.hoisted(() => ({
+   state: {
+-    mode: 'live' as 'live' | 'ensemble',
++    mode: 'live' as 'live' | 'ensemble' | 'detections',
+     ensembleLayer: 'probability' as 'probability' | 'arrival',
+     ensembleArrivalQuantile: 'p50' as 'p10' | 'p50' | 'p90',
+     ensembleAggregate: null as null | { memberCount: number; supportThreshold: number },
+@@ -133,3 +133,15 @@ describe('ensemble mode legend', () => {
+     expect(markup).toContain('MASKED — NEVER IGNITED OR BELOW 7-MEMBER SUPPORT');
+   });
+ });
++
++describe('detections mode legend', () => {
++  it('describes candidate/excluded markers and discloses the footprint ellipse as display-only, hiding live-only rows', () => {
++    view.state.mode = 'detections';
++    const markup = renderToStaticMarkup(createElement(Legend));
++    expect(markup).toContain('CANDIDATE (ACCEPTED)');
++    expect(markup).toContain('CANDIDATE (REJECTED)');
++    expect(markup).toContain('EXCLUDED — UNBURNABLE AT CONFIRM');
++    expect(markup).toContain('DISPLAY-ONLY');
++    expect(markup).not.toContain('ACTIVE FIRE');
++  });
++});
+diff --git a/src/ui/__tests__/SimulationPanel.test.ts b/src/ui/__tests__/SimulationPanel.test.ts
+index b002564..d0fe9c5 100644
+--- a/src/ui/__tests__/SimulationPanel.test.ts
++++ b/src/ui/__tests__/SimulationPanel.test.ts
+@@ -4,6 +4,8 @@ import { describe, expect, it, vi } from 'vitest';
+ const actions = vi.hoisted(() => ({ refresh: vi.fn(), replay: vi.fn(), remove: vi.fn(), setPolicy: vi.fn(), retryLive: vi.fn(), retryOffline: vi.fn(), cancel: vi.fn(), exportBundle: vi.fn(async () => null), importBundle: vi.fn(async () => undefined) }));
+ const view = vi.hoisted(() => ({
+   state: {
++    mode: 'live' as 'live' | 'ensemble' | 'detections',
++    detectionCandidates: [] as unknown[],
+     gridInfo: { rows: 2, cols: 3, cellSizeM: 30, seed: 1 },
+     spreadScale: 1,
+     fuelData: { mode: 'live', detail: 'LANDFIRE ready' },
+@@ -172,4 +174,17 @@ describe('moisture-input replay, degraded-live, and spotting controls', () => {
+     visit(tree, (label, click) => { if (label === 'EXPORT ZIP') click?.(); });
+     expect(actions.exportBundle).toHaveBeenCalledOnce();
+   });
++
++  it('shows a Detections-mode read-only note with a pending candidate count, distinct from Ensemble', () => {
++    view.state.mode = 'detections';
++    view.state.detectionCandidates = [{}, {}];
++    const markup = renderToStaticMarkup(createElement(SimulationPanel));
++    expect(markup).toContain('DETECTIONS MODE ACTIVE');
++    expect(markup).toContain('this panel is read-only context');
++    expect(markup).toContain('2 candidate detections pending review');
++    expect(markup).toContain('rerolling the seed or capturing a new view area invalidates the candidate set');
++    expect(markup).not.toContain('ENSEMBLE MODE ACTIVE');
++    view.state.mode = 'live';
++    view.state.detectionCandidates = [];
++  });
+ });
+diff --git a/src/ui/__tests__/StatusBar.test.ts b/src/ui/__tests__/StatusBar.test.ts
+index 1b1020a..fa37116 100644
+--- a/src/ui/__tests__/StatusBar.test.ts
++++ b/src/ui/__tests__/StatusBar.test.ts
+@@ -4,9 +4,11 @@ import { describe, expect, it, vi } from 'vitest';
+ 
+ const view = vi.hoisted(() => ({
+   state: {
+-    mode: 'live' as 'live' | 'ensemble',
++    mode: 'live' as 'live' | 'ensemble' | 'detections',
+     enterEnsembleMode: vi.fn(),
+     exitEnsembleMode: vi.fn(),
++    enterDetectionsMode: vi.fn(),
++    exitDetectionsMode: vi.fn(),
+     stats: { tick: 0, simMinutes: 0, burningCount: 0, burnedCount: 0, ignitedThisTick: 0, footprintHa: 0 },
+     risk: { score: 51, band: 'HIGH' },
+     running: false,
+@@ -103,4 +105,17 @@ describe('StatusBar mode toggle', () => {
+     markup = renderToStaticMarkup(createElement(StatusBar));
+     expect(markup).toMatch(/mode-toggle-btn is-active"[^>]*>\s*ENSEMBLE/);
+   });
++
++  it('disables DETECTIONS entry while the engine is not ready, and marks DETECTIONS active once entered', () => {
++    view.state.mode = 'live';
++    view.state.engineStatus = 'loading';
++    let markup = renderToStaticMarkup(createElement(StatusBar));
++    expect(markup).toContain('Detections mode requires a complete published generation');
++
++    view.state.mode = 'detections';
++    view.state.engineStatus = 'ready';
++    markup = renderToStaticMarkup(createElement(StatusBar));
++    expect(markup).toMatch(/mode-toggle-btn is-active"[^>]*>\s*DETECTIONS/);
++    expect(markup).toMatch(/mode-toggle-btn"[^>]*>\s*LIVE/);
++  });
+ });
+diff --git a/src/ui/detectionsLayer.ts b/src/ui/detectionsLayer.ts
+new file mode 100644
+index 0000000..a362e70
+--- /dev/null
++++ b/src/ui/detectionsLayer.ts
+@@ -0,0 +1,91 @@
++import maplibregl from 'maplibre-gl';
++import { footprintEllipseRing, type DetectionCandidate, type DetectionUnburnableMarker } from '../engine/data/firmsDetections';
++
++const FOOTPRINT_SOURCE_ID = 'detection-footprints';
++const FOOTPRINT_LAYER_ID = 'detection-footprints';
++const CANDIDATE_SOURCE_ID = 'detection-candidates';
++const CANDIDATE_LAYER_ID = 'detection-candidates';
++const UNBURNABLE_SOURCE_ID = 'detection-unburnable';
++const UNBURNABLE_LAYER_ID = 'detection-unburnable';
++
++/** The layer id a caller registers a `map.on('click', DETECTION_CANDIDATE_LAYER_ID, ...)` handler against, to toggle accept/reject on the map. */
++export const DETECTION_CANDIDATE_LAYER_ID = CANDIDATE_LAYER_ID;
++
++/** VIIRS scan×track footprint ellipses — DISPLAY-ONLY, never consulted for ignition (T13 decided). */
++function footprintGeoJSON(candidates: readonly DetectionCandidate[], rejectedRowIndexes: ReadonlySet<number>): GeoJSON.FeatureCollection {
++  return {
++    type: 'FeatureCollection',
++    features: candidates.map((c) => ({
++      type: 'Feature',
++      properties: { rowIndex: c.rowIndex, rejected: rejectedRowIndexes.has(c.rowIndex) },
++      geometry: { type: 'Polygon', coordinates: [footprintEllipseRing(c.lat, c.lng, c.scanKm, c.trackKm)] },
++    })),
++  };
++}
++
++function candidateGeoJSON(candidates: readonly DetectionCandidate[], rejectedRowIndexes: ReadonlySet<number>): GeoJSON.FeatureCollection {
++  return {
++    type: 'FeatureCollection',
++    features: candidates.map((c) => ({
++      type: 'Feature',
++      properties: { rowIndex: c.rowIndex, rejected: rejectedRowIndexes.has(c.rowIndex), confidence: c.confidence },
++      geometry: { type: 'Point', coordinates: [c.lng, c.lat] },
++    })),
++  };
++}
++
++function unburnableGeoJSON(markers: readonly DetectionUnburnableMarker[]): GeoJSON.FeatureCollection {
++  return {
++    type: 'FeatureCollection',
++    features: markers.map((m) => ({ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: [m.lng, m.lat] } })),
++  };
++}
++
++export function ensureDetectionLayers(map: maplibregl.Map): void {
++  if (!map.getSource(FOOTPRINT_SOURCE_ID)) map.addSource(FOOTPRINT_SOURCE_ID, { type: 'geojson', data: footprintGeoJSON([], new Set()) });
++  if (!map.getLayer(FOOTPRINT_LAYER_ID)) {
++    map.addLayer({
++      id: FOOTPRINT_LAYER_ID, type: 'fill', source: FOOTPRINT_SOURCE_ID,
++      paint: { 'fill-color': ['case', ['get', 'rejected'], '#4a5058', '#ffb000'], 'fill-opacity': 0.16 },
++    });
++  }
++  if (!map.getSource(CANDIDATE_SOURCE_ID)) map.addSource(CANDIDATE_SOURCE_ID, { type: 'geojson', data: candidateGeoJSON([], new Set()) });
++  if (!map.getLayer(CANDIDATE_LAYER_ID)) {
++    map.addLayer({
++      id: CANDIDATE_LAYER_ID, type: 'circle', source: CANDIDATE_SOURCE_ID,
++      paint: {
++        'circle-radius': 5,
++        'circle-color': ['case', ['get', 'rejected'], '#4a5058', ['match', ['get', 'confidence'], 'high', '#ff3b1f', 'nominal', '#ff9a1f', '#ffd23f']],
++        'circle-stroke-width': 1.5,
++        'circle-stroke-color': '#0b0d10',
++      },
++    });
++  }
++  if (!map.getSource(UNBURNABLE_SOURCE_ID)) map.addSource(UNBURNABLE_SOURCE_ID, { type: 'geojson', data: unburnableGeoJSON([]) });
++  if (!map.getLayer(UNBURNABLE_LAYER_ID)) {
++    map.addLayer({
++      id: UNBURNABLE_LAYER_ID, type: 'circle', source: UNBURNABLE_SOURCE_ID,
++      paint: { 'circle-radius': 7, 'circle-color': '#2b2f36', 'circle-stroke-width': 2, 'circle-stroke-color': '#8892a0' },
++    });
++  }
++}
++
++export function removeDetectionLayers(map: maplibregl.Map): void {
++  for (const [layer, source] of [
++    [FOOTPRINT_LAYER_ID, FOOTPRINT_SOURCE_ID],
++    [CANDIDATE_LAYER_ID, CANDIDATE_SOURCE_ID],
++    [UNBURNABLE_LAYER_ID, UNBURNABLE_SOURCE_ID],
++  ] as const) {
++    if (map.getLayer(layer)) map.removeLayer(layer);
++    if (map.getSource(source)) map.removeSource(source);
++  }
++}
++
++export function setDetectionCandidates(map: maplibregl.Map, candidates: readonly DetectionCandidate[], rejectedRowIndexes: ReadonlySet<number>): void {
++  (map.getSource(CANDIDATE_SOURCE_ID) as maplibregl.GeoJSONSource | undefined)?.setData(candidateGeoJSON(candidates, rejectedRowIndexes));
++  (map.getSource(FOOTPRINT_SOURCE_ID) as maplibregl.GeoJSONSource | undefined)?.setData(footprintGeoJSON(candidates, rejectedRowIndexes));
++}
++
++export function setDetectionUnburnableMarkers(map: maplibregl.Map, markers: readonly DetectionUnburnableMarker[]): void {
++  (map.getSource(UNBURNABLE_SOURCE_ID) as maplibregl.GeoJSONSource | undefined)?.setData(unburnableGeoJSON(markers));
++}
+diff --git a/src/ui/panels/SimulationPanel.tsx b/src/ui/panels/SimulationPanel.tsx
+index bd4cd38..0078f04 100644
+--- a/src/ui/panels/SimulationPanel.tsx
++++ b/src/ui/panels/SimulationPanel.tsx
+@@ -6,6 +6,7 @@ const UNAVAILABLE_SPOTTING = { mode: 'unavailable' as const, detail: 'LF2024 EVT
+ export function SimulationPanel() {
+   const mode = useSimStore((s) => s.mode);
+   const ensembleIgnitionCount = useSimStore((s) => s.ensembleIgnitionCells?.length ?? 0);
++  const detectionCandidateCount = useSimStore((s) => s.detectionCandidates?.length ?? 0);
+   const gridInfo = useSimStore((s) => s.gridInfo);
+   const spreadScale = useSimStore((s) => s.spreadScale);
+   const fuelData = useSimStore((s) => s.fuelData);
+@@ -72,6 +73,11 @@ export function SimulationPanel() {
+           <strong>ENSEMBLE MODE ACTIVE</strong> · this panel is read-only context · {ensembleIgnitionCount} ignition marker{ensembleIgnitionCount === 1 ? '' : 's'} placed · pickers and Run/Cancel live in the Ensemble bar
+         </div>
+       )}
++      {mode === 'detections' && (
++        <div className="panel-note" role="status">
++          <strong>DETECTIONS MODE ACTIVE</strong> · this panel is read-only context · {detectionCandidateCount} candidate detection{detectionCandidateCount === 1 ? '' : 's'} pending review · rerolling the seed or capturing a new view area invalidates the candidate set · import, filters, and confirm live in the Detections bar
++        </div>
++      )}
+       <div className="ctl-row" title={engineDetail}>
+         <span className="ctl-label">INPUT GENERATION</span>
+         <span className="ctl-value ctl-detail">{engineDetail}</span>
