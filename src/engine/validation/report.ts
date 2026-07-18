@@ -1,9 +1,13 @@
 import { evaluateHeldOutRatchet } from './ratchet';
 import type { HistoricalReplayManifest, HeldOutRatchet, ReplayScores } from './types';
 
+const BENCHMARK_SCOPE = 'Northern California Douglas-fir forest historical replay benchmark only; not a general-CONUS accuracy claim.' as const;
+/** Exact scope disclosure quoted verbatim in docs/MODEL_CARD.md §7 — imported there, never retyped. */
+export const HISTORICAL_BENCHMARK_SCOPE = BENCHMARK_SCOPE;
+
 export interface HistoricalValidationReport {
   schemaVersion: 1;
-  scope: 'Northern California Douglas-fir forest historical replay benchmark only; not a general-CONUS accuracy claim.';
+  scope: typeof BENCHMARK_SCOPE;
   training: { incidentId: string; scores: ReplayScores };
   heldOut: { incidentId: string; scores: ReplayScores; ratchetPassed: boolean; ratchetFailures: readonly string[] };
 }
@@ -22,7 +26,7 @@ export function buildHistoricalValidationReport(
   const ratchet = evaluateHeldOutRatchet(heldOutScores, heldOutRatchet);
   return {
     schemaVersion: 1,
-    scope: 'Northern California Douglas-fir forest historical replay benchmark only; not a general-CONUS accuracy claim.',
+    scope: BENCHMARK_SCOPE,
     training: { incidentId: trainingManifest.incidentId, scores: trainingScores },
     heldOut: {
       incidentId: heldOutManifest.incidentId,
