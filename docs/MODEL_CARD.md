@@ -175,8 +175,7 @@ Icrit_kW/m = (0.010 × CBH_m)^1.5
 
 That is the exact frozen equation string
 (`VAN_WAGNER_CRITICAL_INTENSITY_EQUATION`, `src/engine/crown.ts:11`), citing
-Van Wagner, C.E. (1977), Conditions for the start and spread of crown fire,
-Canadian Journal of Forest Research 7:23–34
+Van Wagner, C.E. (1977), Conditions for the start and spread of crown fire, Canadian Journal of Forest Research 7:23–34.
 (`VAN_WAGNER_1977_CITATION`, `src/engine/crown.ts:10`).
 
 This is **`INITIATION DIAGNOSTIC ONLY · NO CROWN SPREAD MODEL`**
@@ -218,8 +217,7 @@ string) — a fixed table of Douglas-fir-dominant EVT classes
 Fuel-model selection for the Albini transport parameters uses an explicit
 FBFM40→Albini approximation, because Albini (1983) and Scott & Burgan (2005)
 do not publish a direct crosswalk between the two catalogs. This carries its
-own disclosure, **`FBFM40→ALBINI APPROXIMATION · NOT AN OPERATIONAL
-SPOTTING PREDICTION`**
+own disclosure, **`FBFM40→ALBINI APPROXIMATION · NOT AN OPERATIONAL SPOTTING PREDICTION`**
 (`FBFM40_ALBINI_APPROXIMATION_DISCLOSURE`, `src/engine/spotting.ts:21`,
 exact string), and the whole spotting phase is opt-in, off by default, and
 uses an isolated, source-addressed RNG stream so enabling it never perturbs
@@ -469,10 +467,9 @@ panel's `RECOVERY` control (`RETRY LIVE` / `CANCEL`).
 `SimulationEngine`, entirely offline, and scores the held-out replay against
 a committed ratchet. The report's frozen `scope` field states exactly:
 
-> Northern California Douglas-fir forest historical replay benchmark only;
-> not a general-CONUS accuracy claim.
+> Northern California Douglas-fir forest historical replay benchmark only; not a general-CONUS accuracy claim.
 
-(`HistoricalValidationReport.scope`, `src/engine/validation/report.ts:6`,
+(`HISTORICAL_BENCHMARK_SCOPE`, `src/engine/validation/report.ts:4`,
 exact string.)
 
 **Fixtures.** Both incidents are pre-fire LF2016 FBFM40, byte-pinned to
