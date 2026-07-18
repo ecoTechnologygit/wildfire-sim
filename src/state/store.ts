@@ -18,11 +18,17 @@ import { FBFM40_ALBINI_APPROXIMATION_DISCLOSURE, type EmberEvent } from '../engi
 import { CROWN_INITIATION_DISCLOSURE, CROWN_MIXED_VINTAGE_PROVENANCE, type CrownThresholdEvent } from '../engine/crown';
 import { TerrainWindEnvironmentField, type WindFieldMesh, type WindFieldSeries } from '../engine/data/windField';
 import { preparedWindFieldProvider, WIND_FIELD_PROVIDER_ID, type TerrainWindCaptureInputs, type WindFieldProviderInput } from '../engine/data/windFieldProvider';
-import { ConstantEnvironmentField, DEFAULT_ENV, REFERENCE_CELL_M } from '../engine/types';
+import { ConstantEnvironmentField, DEFAULT_ENV, REFERENCE_CELL_M, CellState, FUEL_BURNABLE } from '../engine/types';
 import type { BBox, EnvironmentField, EnvironmentState, GridConfig, TickStats } from '../engine/types';
 import { buildElevationColorScale, type ElevationColorScale } from '../ui/elevationLayer';
 import type { MoistureClass } from '../ui/moistureLayer';
 import { simEvents } from './events';
+import { aggregateEnsembleMembers } from '../engine/ensemble/aggregate';
+import { horizonPresetAvailability, horizonTicksFor, weatherCoverageMinutes, DEFAULT_HORIZON_MINUTES, DEFAULT_MEMBER_COUNT, MEMBER_COUNT_PRESETS, type HorizonPresetAvailability } from '../engine/ensemble/horizon';
+import { deriveMemberSeeds } from '../engine/ensemble/seedSchedule';
+import { assertEnsembleReplayGeneration, buildEnsembleManifest, parseEnsembleManifest, type EnsembleManifest } from '../engine/ensemble/manifest';
+import type { ArrivalQuantile, EnsembleAggregate, EnsembleLayer, EnsembleScenario, EnsembleSnapshot } from '../engine/ensemble/types';
+import { runEnsembleMembers } from '../engine/workers/ensembleWorker';
 
 export interface GridInfo { rows: number; cols: number; cellSizeM: number; seed: number; bbox: BBox }
 export interface FactorView { id: string; label: string; description: string; sourceName: string; sourceMode: SourceMode | EngineStatus; enabled: boolean; weight: number }
@@ -52,6 +58,8 @@ export interface TerrainWindSelection {
   readonly sourceUrl?: string;
 }
 
+export type AppMode = 'live' | 'ensemble';
+
 export interface SimStore {
   running: boolean; speedTps: number; stats: TickStats; env: EnvironmentState; risk: RiskIndex;
   environmentMode: EnvironmentMode; weatherStatus: WeatherStatus; weatherError: string | null; weatherSampleLabel: 'ACTIVE-FRONT MAX' | 'GRID CENTER'; windFieldStatus: 'unavailable' | 'terrain-solved' | 'error'; windFieldDetail: string;
@@ -65,6 +73,19 @@ export interface SimStore {
   spottingAlbiniApproximationDisclosure: typeof FBFM40_ALBINI_APPROXIMATION_DISCLOSURE; emberEvents: readonly EmberEvent[]; viewBbox: BBox | null;
   crownData?: CbhDataStatus; crownEvents?: readonly CrownThresholdEvent[];
   crownDisclosure?: typeof CROWN_INITIATION_DISCLOSURE; crownMixedVintageProvenance?: typeof CROWN_MIXED_VINTAGE_PROVENANCE;
+  /** Ensemble mode (T12): a dedicated scenario/aggregate view scoped to the published generation. */
+  mode: AppMode;
+  ensembleIgnitionCells: readonly number[];
+  ensembleHorizonMinutes: number;
+  ensembleMemberCount: number;
+  ensembleHorizonPresets: readonly HorizonPresetAvailability[];
+  ensembleStatus: 'idle' | 'running' | 'complete' | 'error';
+  ensembleProgress: { completed: number; total: number } | null;
+  ensembleError: string | null;
+  ensembleAggregate: EnsembleAggregate | null;
+  ensembleManifest: EnsembleManifest | null;
+  ensembleLayer: EnsembleLayer;
+  ensembleArrivalQuantile: ArrivalQuantile;
   play(): void; pause(): void; toggleRun(): void; stepOnce(): void; resetFires(): void; setSpeed(tps: number): void;
   setTerrainWindField(selection: TerrainWindSelection | null): void;
   setEnvField(patch: Partial<EnvironmentState>): void; fetchLiveWeather(): Promise<void>; setFactorEnabled(id: string, enabled: boolean): void;
@@ -74,6 +95,11 @@ export interface SimStore {
   refreshCompleteProfiles(): Promise<void>; saveCompleteOfflineProfile(): Promise<void>; retryLive(): void; retryOfflineFallback(profileId: string): void; cancelReplacement(): void;
   exportRunBundle(): Promise<Uint8Array | null>; importRunBundle(bytes: ArrayBuffer | Uint8Array): Promise<void>;
   setViewBbox(bbox: BBox): void; igniteAtLngLat(lng: number, lat: number): void; rerollSeed(): void; captureViewArea(): void; retryElevation(): void;
+  enterEnsembleMode(): void; exitEnsembleMode(): void; toggleEnsembleIgnitionAtLngLat(lng: number, lat: number): void;
+  setEnsembleHorizonMinutes(minutes: number): void; setEnsembleMemberCount(count: number): void;
+  setEnsembleLayer(layer: EnsembleLayer): void; setEnsembleArrivalQuantile(quantile: ArrivalQuantile): void;
+  runEnsemble(): Promise<void>; cancelEnsemble(): void;
+  exportEnsembleManifest(): string | null; importEnsembleManifest(bytes: ArrayBuffer | Uint8Array): Promise<void>;
 }
 
 const DEFAULT_SEED = 1409;
@@ -101,6 +127,9 @@ let storeCreated = false;
 let generationCompletion: Promise<void> = Promise.resolve();
 let moistureLivePolicy: MoistureLivePolicy = 'verified';
 let weatherToken = 0;
+/** Ensemble mode scopes to one published generation; a swap while in-mode invalidates the scenario (T12 decided). */
+let ensembleGenerationId: number | null = null;
+let ensembleAbort: AbortController | null = null;
 const moistureStorage = new IndexedDbMoistureSnapshotStore();
 const profileStorage = new IndexedDbCompleteProfileStore();
 
@@ -115,6 +144,48 @@ function activeEngine(): SimulationEngine { const value = published ?? preparing
 function interactive(): boolean { return published !== null && published.status === 'ready' && useSimStore.getState().engineStatus === 'ready'; }
 function typedBytes(view: ArrayBufferView): ArrayBuffer { return view.buffer.slice(view.byteOffset, view.byteOffset + view.byteLength) as ArrayBuffer; }
 function profilePayloads(engine: SimulationEngine, weather: ArrayBuffer): CompleteProfilePayloads { const { grid } = engine; return { elevation: typedBytes(grid.elevation), fuel: typedBytes(grid.fuel), moisture1h: typedBytes(grid.deadFuelMoisture1hPct), moisture10h: typedBytes(grid.deadFuelMoisture10hPct), moisture100h: typedBytes(grid.deadFuelMoisture100hPct), evt: typedBytes(grid.evt), weather }; }
+/** Frozen per-generation snapshot every member runs against — no network, no provider re-fetch (T12 constraints). */
+function ensembleSnapshotFromGeneration(generation: Generation): EnsembleSnapshot {
+  const { engine } = generation;
+  const { grid } = engine;
+  const weatherBytes = generation.artifactBytes?.['normalized/weather.json'];
+  if (!weatherBytes) throw new Error('Published generation has no complete normalized weather snapshot.');
+  return {
+    rows: grid.rows,
+    cols: grid.cols,
+    cellSizeM: grid.cellSizeM,
+    bbox: grid.bbox,
+    seed: grid.seed,
+    minutesPerTick: engine.tuning.minutesPerTick,
+    spreadScale: engine.tuning.spreadScale,
+    maxSpreadProb: engine.tuning.maxSpreadProb,
+    spottingEnabled: engine.spottingEnabled,
+    elevation: new Float32Array(grid.elevation),
+    fuel: new Uint8Array(grid.fuel),
+    moisture1h: new Float32Array(grid.deadFuelMoisture1hPct),
+    moisture10h: new Float32Array(grid.deadFuelMoisture10hPct),
+    moisture100h: new Float32Array(grid.deadFuelMoisture100hPct),
+    evt: new Int16Array(grid.evt),
+    weatherBytes,
+    weatherProviderId: generation.spec.weather.identity.id,
+    env: { ...generation.spec.env },
+    ...(generation.resolvedTerrainWind ? { windSeries: generation.resolvedTerrainWind.series } : {}),
+  };
+}
+function ensembleScenarioNow(ignitionCells: readonly number[], horizonMinutes: number, minutesPerTick: number): EnsembleScenario {
+  return { ignitionCells: [...ignitionCells].sort((a, b) => a - b), horizonMinutes, horizonTicks: horizonTicksFor(horizonMinutes, minutesPerTick) };
+}
+/** A generation swap while in Ensemble mode invalidates the captured scenario (T12 decided) — never silently re-scopes to the new generation. */
+function invalidateEnsembleOnGenerationSwap(newGenerationId: number): void {
+  if (useSimStore.getState().mode !== 'ensemble' || ensembleGenerationId === newGenerationId) return;
+  ensembleAbort?.abort();
+  ensembleAbort = null;
+  ensembleGenerationId = null;
+  useSimStore.setState({
+    mode: 'live', ensembleIgnitionCells: [], ensembleStatus: 'idle', ensembleProgress: null, ensembleAggregate: null, ensembleManifest: null,
+    ensembleError: 'The published generation changed; the Ensemble scenario was cleared.',
+  });
+}
 function weatherSample(field: EnvironmentField, bbox: BBox): EnvironmentState {
   const value: EnvironmentState = { ...DEFAULT_ENV };
   field.resolveTick(0);
@@ -568,6 +639,7 @@ function watch(generation: Generation): void {
       tickOff?.();
       tickOff = generation.engine.onTick(onTick);
       useSimStore.setState(publishState(generation)); simEvents.emit('grid'); simEvents.emit('invalidate');
+      invalidateEnsembleOnGenerationSwap(generation.id);
     },
   ).catch((error: unknown) => {
     if (preparing !== generation) return;
@@ -658,6 +730,18 @@ export const useSimStore = create<SimStore>()((set, get) => {
     windFieldStatus: 'unavailable',
     windFieldDetail: 'No validated NBM capture selected; terrain-solved mode requires a complete trusted decoded capture.',
     archiveStatus: 'idle',
+    mode: 'live',
+    ensembleIgnitionCells: [],
+    ensembleHorizonMinutes: DEFAULT_HORIZON_MINUTES,
+    ensembleMemberCount: DEFAULT_MEMBER_COUNT,
+    ensembleHorizonPresets: horizonPresetAvailability(null),
+    ensembleStatus: 'idle',
+    ensembleProgress: null,
+    ensembleError: null,
+    ensembleAggregate: null,
+    ensembleManifest: null,
+    ensembleLayer: 'probability',
+    ensembleArrivalQuantile: 'p50',
     toggleRun() { if (!interactive()) return; get().running ? get().pause() : get().play(); },
     stepOnce() { if (interactive() && published) advance(published.engine); },
     archiveDetail: '',
@@ -826,6 +910,129 @@ export const useSimStore = create<SimStore>()((set, get) => {
     },
     captureViewArea() { const base = published ?? failed ?? preparing; const bbox = get().viewBbox; if (base && bbox) rebuild(gridConfigFromBBox(bbox, base.engine.grid.seed)); },
     retryElevation() { const base = failed ?? published ?? preparing; if (base) rebuild({ ...base.spec.grid, bbox: { ...base.spec.grid.bbox } }); },
+    enterEnsembleMode() {
+      if (!interactive() || !published) return;
+      get().pause();
+      const coverage = weatherCoverageMinutes(published.engine.environmentField);
+      const presets = horizonPresetAvailability(coverage);
+      const preferred = presets.find((p) => p.minutes === DEFAULT_HORIZON_MINUTES && p.available) ?? presets.find((p) => p.available);
+      ensembleGenerationId = published.id;
+      set({
+        mode: 'ensemble', ensembleIgnitionCells: [], ensembleHorizonPresets: presets,
+        ensembleHorizonMinutes: preferred?.minutes ?? DEFAULT_HORIZON_MINUTES, ensembleMemberCount: DEFAULT_MEMBER_COUNT,
+        ensembleStatus: 'idle', ensembleProgress: null, ensembleError: null, ensembleAggregate: null, ensembleManifest: null,
+        ensembleLayer: 'probability', ensembleArrivalQuantile: 'p50',
+      });
+      simEvents.emit('invalidate');
+    },
+    exitEnsembleMode() {
+      ensembleAbort?.abort();
+      ensembleAbort = null;
+      ensembleGenerationId = null;
+      set({ mode: 'live', ensembleIgnitionCells: [], ensembleStatus: 'idle', ensembleProgress: null, ensembleError: null, ensembleAggregate: null, ensembleManifest: null });
+      simEvents.emit('invalidate');
+    },
+    toggleEnsembleIgnitionAtLngLat(lng, lat) {
+      if (get().mode !== 'ensemble' || get().ensembleStatus === 'running' || !interactive() || !published) return;
+      const { grid } = published.engine;
+      const cellRC = grid.lngLatToCell(lng, lat);
+      if (!cellRC) return;
+      const cell = grid.idx(cellRC.row, cellRC.col);
+      const current = get().ensembleIgnitionCells;
+      if (current.includes(cell)) { set({ ensembleIgnitionCells: current.filter((c) => c !== cell) }); simEvents.emit('invalidate'); return; }
+      if (grid.state[cell] !== CellState.Fuel || FUEL_BURNABLE[grid.fuel[cell]] === 0) return;
+      set({ ensembleIgnitionCells: [...current, cell].sort((a, b) => a - b) });
+      simEvents.emit('invalidate');
+    },
+    setEnsembleHorizonMinutes(minutes) {
+      if (get().ensembleStatus === 'running') return;
+      const preset = get().ensembleHorizonPresets.find((p) => p.minutes === minutes);
+      if (!preset?.available) return;
+      set({ ensembleHorizonMinutes: minutes });
+    },
+    setEnsembleMemberCount(count) {
+      if (get().ensembleStatus === 'running' || !(MEMBER_COUNT_PRESETS as readonly number[]).includes(count)) return;
+      set({ ensembleMemberCount: count });
+    },
+    setEnsembleLayer(layer) { if (layer !== get().ensembleLayer) { set({ ensembleLayer: layer }); simEvents.emit('invalidate'); } },
+    setEnsembleArrivalQuantile(quantile) { if (quantile !== get().ensembleArrivalQuantile) { set({ ensembleArrivalQuantile: quantile }); simEvents.emit('invalidate'); } },
+    async runEnsemble() {
+      if (get().mode !== 'ensemble' || !interactive() || !published || get().ensembleStatus === 'running') return;
+      const generation = published;
+      if (ensembleGenerationId !== generation.id) { set({ ensembleError: 'The published generation changed; re-enter Ensemble mode.' }); return; }
+      const ignitionCells = get().ensembleIgnitionCells;
+      if (ignitionCells.length === 0) { set({ ensembleError: 'Place at least one ignition marker before running.' }); return; }
+      const runManifest = generation.manifest;
+      if (!runManifest) { set({ ensembleStatus: 'error', ensembleError: 'Published generation has no complete run manifest.' }); return; }
+      let snapshot: EnsembleSnapshot;
+      let scenario: EnsembleScenario;
+      try {
+        snapshot = ensembleSnapshotFromGeneration(generation);
+        scenario = ensembleScenarioNow(ignitionCells, get().ensembleHorizonMinutes, generation.engine.tuning.minutesPerTick);
+      } catch (error) { set({ ensembleStatus: 'error', ensembleError: error instanceof Error ? error.message : String(error) }); return; }
+      const memberSeeds = deriveMemberSeeds(snapshot.seed, get().ensembleMemberCount);
+      ensembleAbort?.abort();
+      const controller = new AbortController();
+      ensembleAbort = controller;
+      set({ ensembleStatus: 'running', ensembleProgress: { completed: 0, total: memberSeeds.length }, ensembleError: null, ensembleAggregate: null, ensembleManifest: null });
+      simEvents.emit('invalidate');
+      try {
+        const members = await runEnsembleMembers(snapshot, scenario, memberSeeds, {
+          signal: controller.signal,
+          onProgress: (completed, total) => { if (ensembleAbort === controller) set({ ensembleProgress: { completed, total } }); },
+        });
+        if (ensembleAbort !== controller) return;
+        const aggregate = aggregateEnsembleMembers(members, snapshot.rows * snapshot.cols, memberSeeds.length);
+        const ensembleManifest = await buildEnsembleManifest({ runManifest, grid: { rows: snapshot.rows, cols: snapshot.cols }, scenario, memberSeeds, aggregate });
+        set({ ensembleStatus: 'complete', ensembleAggregate: aggregate, ensembleManifest, ensembleProgress: { completed: memberSeeds.length, total: memberSeeds.length } });
+        simEvents.emit('invalidate');
+      } catch (error) {
+        if (ensembleAbort !== controller) return;
+        set({ ensembleStatus: 'idle', ensembleProgress: null, ensembleError: error instanceof Error ? error.message : String(error) });
+      }
+    },
+    cancelEnsemble() { ensembleAbort?.abort(); },
+    exportEnsembleManifest() { const manifest = get().ensembleManifest; return manifest ? canonicalJson(manifest) : null; },
+    async importEnsembleManifest(bytes) {
+      if (get().mode !== 'ensemble' || !interactive() || !published) { set({ ensembleError: 'Enter Ensemble mode against the matching published generation before replaying a manifest.' }); return; }
+      const generation = published;
+      const runManifest = generation.manifest;
+      if (!runManifest) { set({ ensembleStatus: 'error', ensembleError: 'Published generation has no complete run manifest.' }); return; }
+      let manifest: EnsembleManifest;
+      try {
+        const text = new TextDecoder().decode(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
+        manifest = parseEnsembleManifest(JSON.parse(text));
+        await assertEnsembleReplayGeneration(manifest, runManifest);
+      } catch (error) { set({ ensembleStatus: 'error', ensembleError: error instanceof Error ? error.message : String(error) }); return; }
+      ensembleAbort?.abort();
+      const controller = new AbortController();
+      ensembleAbort = controller;
+      set({
+        ensembleIgnitionCells: [...manifest.scenario.ignitionCells], ensembleHorizonMinutes: manifest.scenario.horizonMinutes, ensembleMemberCount: manifest.memberCount,
+        ensembleStatus: 'running', ensembleProgress: { completed: 0, total: manifest.memberCount }, ensembleError: null, ensembleAggregate: null, ensembleManifest: null,
+      });
+      simEvents.emit('invalidate');
+      try {
+        const snapshot = ensembleSnapshotFromGeneration(generation);
+        const members = await runEnsembleMembers(snapshot, manifest.scenario, manifest.memberSeeds, {
+          signal: controller.signal,
+          onProgress: (completed, total) => { if (ensembleAbort === controller) set({ ensembleProgress: { completed, total } }); },
+        });
+        if (ensembleAbort !== controller) return;
+        const aggregate = aggregateEnsembleMembers(members, snapshot.rows * snapshot.cols, manifest.memberCount);
+        const replayManifest = await buildEnsembleManifest({ runManifest, grid: manifest.grid, scenario: manifest.scenario, memberSeeds: manifest.memberSeeds, aggregate, createdMs: manifest.createdMs });
+        const matched = (['probability', 'arrivalP10', 'arrivalP50', 'arrivalP90'] as const).every((key) => replayManifest.aggregates[key].sha256 === manifest.aggregates[key].sha256);
+        set({
+          ensembleStatus: 'complete', ensembleAggregate: aggregate, ensembleManifest: replayManifest,
+          ensembleProgress: { completed: manifest.memberCount, total: manifest.memberCount },
+          ensembleError: matched ? null : 'Replay diverged from the recorded manifest aggregate hashes.',
+        });
+        simEvents.emit('invalidate');
+      } catch (error) {
+        if (ensembleAbort !== controller) return;
+        set({ ensembleStatus: 'idle', ensembleProgress: null, ensembleError: error instanceof Error ? error.message : String(error) });
+      }
+    },
   };
 });
 
