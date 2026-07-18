@@ -20,6 +20,7 @@ import {
   type EnvironmentState,
   type SimTuning,
 } from '../types';
+import { byramFirelineIntensityMWPerM, midflameWindSpeedMps, rothermelSpreadRateMPerMin } from '../rothermel';
 
 const SIZE = 48;
 
@@ -377,5 +378,80 @@ describe('fire-state and incremental tick contracts', () => {
     const pinned = new SimulationEngine({ grid: config, factors: [], tuning: { minutesPerTick: 1 }, environmentField: manualField(), providers: flatFuel() });
     expect(derived.tuning.minutesPerTick).toBeCloseTo(1.6, 6);
     expect(pinned.tuning.minutesPerTick).toBe(1);
+  });
+});
+
+describe('T14 persisted fire outputs (head-fire ROS + Byram intensity)', () => {
+  it('is NaN until first source evaluation, then is written exactly once and never overwritten while the cell keeps burning', () => {
+    const sim = makeEngine({ env: { windSpeedMps: 4, windFromDeg: 270 } });
+    const idx = sim.grid.idx(10, 10);
+    expect(Number.isNaN(sim.grid.headFireRosMPerMin[idx])).toBe(true);
+    expect(Number.isNaN(sim.grid.firelineIntensityMWPerM[idx])).toBe(true);
+
+    expect(sim.ignite(10, 10)).toBe(true);
+    // ignite() alone never evaluates a source — only step() Phase 2 does.
+    expect(Number.isNaN(sim.grid.headFireRosMPerMin[idx])).toBe(true);
+    expect(Number.isNaN(sim.grid.firelineIntensityMWPerM[idx])).toBe(true);
+
+    sim.step();
+    const ros = sim.grid.headFireRosMPerMin[idx];
+    const intensity = sim.grid.firelineIntensityMWPerM[idx];
+    expect(ros).toBeGreaterThan(0);
+    expect(intensity).toBeGreaterThan(0);
+
+    const ticks = sim.burnTicksFor(sim.grid.fuel[idx]);
+    for (let t = 1; t < ticks; t++) sim.step();
+    expect(sim.grid.headFireRosMPerMin[idx]).toBe(ros);
+    expect(sim.grid.firelineIntensityMWPerM[idx]).toBe(intensity);
+  });
+
+  it('final-tick edge: a cell ignited on the very last executed tick has arrival (ignitionTick set) but no persisted ROS/intensity yet', () => {
+    const sim = makeEngine({ seed: 11, env: { windSpeedMps: 8, windFromDeg: 270 }, tuning: { spreadScale: 1000, maxSpreadProb: 1 } });
+    igniteBlock(sim, 24, 24);
+    let freshlyIgnited: number | null = null;
+    for (let tick = 0; tick < 40 && freshlyIgnited === null; tick++) {
+      sim.step();
+      for (let i = 0; i < sim.grid.size; i++) {
+        if (sim.grid.ignitionTick[i] === sim.tick - 1 && Number.isNaN(sim.grid.headFireRosMPerMin[i])) {
+          freshlyIgnited = i;
+          break;
+        }
+      }
+    }
+    expect(freshlyIgnited).not.toBeNull();
+    expect(sim.grid.ignitionTick[freshlyIgnited!]).not.toBe(-1);
+    expect(Number.isNaN(sim.grid.headFireRosMPerMin[freshlyIgnited!])).toBe(true);
+    expect(Number.isNaN(sim.grid.firelineIntensityMWPerM[freshlyIgnited!])).toBe(true);
+  });
+
+  it('resetFires() restores NaN no-data for both persisted stores', () => {
+    const sim = makeEngine();
+    const idx = sim.grid.idx(10, 10);
+    sim.ignite(10, 10);
+    sim.step();
+    expect(sim.grid.headFireRosMPerMin[idx]).toBeGreaterThan(0);
+    expect(sim.grid.firelineIntensityMWPerM[idx]).toBeGreaterThan(0);
+    sim.resetFires();
+    expect(Number.isNaN(sim.grid.headFireRosMPerMin[idx])).toBe(true);
+    expect(Number.isNaN(sim.grid.firelineIntensityMWPerM[idx])).toBe(true);
+  });
+
+  it('persists the wind-aligned head-fire ROS/intensity — matches an independent recomputation and diverges from an off-axis directional ROS', () => {
+    const sim = makeEngine({ env: { windSpeedMps: 6, windFromDeg: 270 } }); // wind from west → toward east
+    const idx = sim.grid.idx(10, 10);
+    sim.ignite(10, 10);
+    sim.step();
+
+    const fuel = sim.grid.fuel[idx];
+    const midflame = midflameWindSpeedMps(fuel, 6);
+    const expectedHeadRos = rothermelSpreadRateMPerMin(fuel, 6, 7, 8, midflame, 1, 0, 0, 0, 1, 1, 0);
+    const expectedIntensity = byramFirelineIntensityMWPerM(fuel, 6, 7, 8, expectedHeadRos);
+    expect(sim.grid.headFireRosMPerMin[idx]).toBeCloseTo(expectedHeadRos, 5);
+    expect(sim.grid.firelineIntensityMWPerM[idx]).toBeCloseTo(expectedIntensity, 5);
+
+    // An off-wind-axis (north) directional ROS is the per-pair quantity T14 explicitly does NOT persist.
+    const offAxisRos = rothermelSpreadRateMPerMin(fuel, 6, 7, 8, midflame, 1, 0, 0, 0, 1, 0, 1);
+    expect(offAxisRos).toBeLessThan(expectedHeadRos);
+    expect(sim.grid.headFireRosMPerMin[idx]).not.toBeCloseTo(offAxisRos, 6);
   });
 });

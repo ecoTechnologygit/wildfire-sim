@@ -9,17 +9,21 @@ const view = vi.hoisted(() => ({
     ensembleArrivalQuantile: 'p50' as 'p10' | 'p50' | 'p90',
     ensembleAggregate: null as null | { memberCount: number; supportThreshold: number },
     ensembleManifest: null as null | { memberCount: number; supportThreshold: number },
-    displayMode: 'base' as 'base' | 'fuel' | 'elevation' | 'moisture',
+    displayMode: 'base' as 'base' | 'fuel' | 'elevation' | 'moisture' | 'outputs',
     engineStatus: 'loading' as 'loading' | 'ready' | 'error',
     elevationScale: null as null | { minM: number; maxM: number },
     moistureClass: '1h' as '1h' | '10h' | '100h',
     moistureData: { mode: 'ready' as 'loading' | 'ready' | 'error' | 'replay-unavailable', replay: false, snapshotId: 'snapshot-a', nbmValidHourMs: Date.UTC(2026, 5, 1, 12), gridMetValidDayMs: Date.UTC(2026, 5, 1), provenance: { oneHour: { kind: 'derived' as const, source: 'PREPARED NBM + PINNED NFDRS4', validTimeMs: Date.UTC(2026, 5, 1, 12), ageMs: 0 }, tenHour: { kind: 'derived' as const, source: 'PREPARED NBM + PINNED NFDRS4', validTimeMs: Date.UTC(2026, 5, 1, 12), ageMs: 0 }, hundredHour: { kind: 'direct' as const, source: 'PREPARED GRIDMET DIRECT', validTimeMs: Date.UTC(2026, 5, 1), ageMs: 0 } } },
+    fireOutputQuantity: 'arrival' as 'arrival' | 'intensity' | 'flameLength' | 'ros' | 'duration',
+    hoveredFireOutputCell: null as null | { row: number; col: number; values: Record<string, number> },
+    stats: { simMinutes: 42 },
     spottingEnabled: true,
     spottingData: { mode: 'ready' as const },
     spottingTransportDisclosure: 'RESEARCH-ONLY · SPHERICAL-PROXY' as const,
     spottingAlbiniApproximationDisclosure: 'FBFM40→ALBINI APPROXIMATION · NOT AN OPERATIONAL SPOTTING PREDICTION' as const,
     setDisplayMode: vi.fn(),
     setMoistureClass: vi.fn(),
+    setFireOutputQuantity: vi.fn(),
   },
 }));
 
@@ -32,6 +36,7 @@ import { Legend } from '../Legend';
 beforeEach(() => {
   view.state.setDisplayMode.mockReset();
   view.state.setMoistureClass.mockReset();
+  view.state.setFireOutputQuantity.mockReset();
   view.state.moistureClass = '1h';
   view.state.moistureData.replay = false;
   view.state.mode = 'live';
@@ -39,6 +44,9 @@ beforeEach(() => {
   view.state.ensembleArrivalQuantile = 'p50';
   view.state.ensembleAggregate = null;
   view.state.ensembleManifest = null;
+  view.state.fireOutputQuantity = 'arrival';
+  view.state.hoveredFireOutputCell = null;
+  view.state.stats = { simMinutes: 42 };
 });
 
 describe('exclusive base data legend', () => {
@@ -143,5 +151,41 @@ describe('detections mode legend', () => {
     expect(markup).toContain('EXCLUDED — UNBURNABLE AT CONFIRM');
     expect(markup).toContain('DISPLAY-ONLY');
     expect(markup).not.toContain('ACTIVE FIRE');
+  });
+});
+
+describe('fire outputs mode legend', () => {
+  it('disables the mode while loading and switches quantities with correct units and citation', () => {
+    view.state.displayMode = 'base';
+    view.state.engineStatus = 'loading';
+    let markup = renderToStaticMarkup(createElement(Legend));
+    expect(markup).toContain('FIRE OUTPUTS');
+    expect(markup).toMatch(/disabled=""[^>]*>FIRE OUTPUTS/);
+
+    view.state.displayMode = 'outputs';
+    view.state.engineStatus = 'ready';
+    markup = renderToStaticMarkup(createElement(Legend));
+    expect(markup).toContain('ARRIVAL TIME · MIN');
+    expect(markup).toContain('ignitionTick × minutesPerTick');
+    expect(markup).toContain('HOVER A BURNED CELL FOR EXACT VALUES');
+
+    view.state.fireOutputQuantity = 'flameLength';
+    markup = renderToStaticMarkup(createElement(Legend));
+    expect(markup).toContain('FLAME LENGTH · M');
+    expect(markup).toContain('Byram (1959)');
+  });
+
+  it('shows exact hovered-cell values with no-data made explicit', () => {
+    view.state.displayMode = 'outputs';
+    view.state.engineStatus = 'ready';
+    view.state.hoveredFireOutputCell = {
+      row: 3,
+      col: 4,
+      values: { arrival: 12, intensity: Number.NaN, flameLength: Number.NaN, ros: Number.NaN, duration: 6 },
+    };
+    const markup = renderToStaticMarkup(createElement(Legend));
+    expect(markup).toContain('ARRIVAL TIME 12.00 min');
+    expect(markup).toContain('FIRELINE INTENSITY NO DATA');
+    expect(markup).toContain('BURN DURATION 6.00 min');
   });
 });

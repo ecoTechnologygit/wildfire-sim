@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { rothermelSpreadRateMPerMin } from '../rothermel';
+import { rothermelSpreadRateMPerMin, flameLengthM, byramFirelineIntensityMWPerM } from '../rothermel';
 import { FBFM } from '../types';
 
 /**
@@ -110,5 +110,49 @@ describe('typed dead-fuel moisture weighting', () => {
     const gr2TenHourPenalty = ros(FBFM.GR2) - ros(FBFM.GR2, 6, 15, 8);
     expect(tl3TenHourPenalty).toBeGreaterThan(0);
     expect(gr2TenHourPenalty).toBe(0);
+  });
+});
+
+describe('T14 Byram (1959) flame-length relation', () => {
+  /**
+   * Anchor pairs from the NWCG Fireline Handbook Appendix B (PMS 410-1)
+   * fire-behavior interpretation table: I=100 and I=1,000 Btu ft⁻¹ s⁻¹ →
+   * flame length ≈4 ft and ≈11 ft. Converted to SI (1 Btu ft⁻¹ s⁻¹ =
+   * 1.055056/0.3048 kW/m ≈ 3.4615 kW/m; 1 ft = 0.3048 m). The table itself
+   * rounds to the nearest foot, so a 10% relative tolerance is generous but
+   * still catches a wrong exponent, wrong constant, or a unit-boundary bug.
+   */
+  const BTU_FT_S_TO_KW_PER_M = 1.055056 / 0.3048;
+  it.each([
+    [100 * BTU_FT_S_TO_KW_PER_M, 4 * 0.3048],
+    [1_000 * BTU_FT_S_TO_KW_PER_M, 11 * 0.3048],
+  ])('matches the NWCG PMS 410-1 anchor at %d kW/m within 10%%', (intensityKWPerM, expectedM) => {
+    const actual = flameLengthM(intensityKWPerM);
+    expect(Math.abs(actual - expectedM) / expectedM).toBeLessThan(0.10);
+  });
+
+  it('is strictly monotonically increasing in intensity', () => {
+    const low = flameLengthM(100);
+    const mid = flameLengthM(1_000);
+    const high = flameLengthM(3_500);
+    expect(low).toBeLessThan(mid);
+    expect(mid).toBeLessThan(high);
+  });
+
+  it('is explicit NaN no-data for NaN, zero, negative, or infinite intensity', () => {
+    expect(Number.isNaN(flameLengthM(Number.NaN))).toBe(true);
+    expect(Number.isNaN(flameLengthM(0))).toBe(true);
+    expect(Number.isNaN(flameLengthM(-5))).toBe(true);
+    expect(Number.isNaN(flameLengthM(Number.POSITIVE_INFINITY))).toBe(true);
+  });
+
+  it('composes with the Byram I = H·w·R seam: increasing ROS strictly increases intensity, which strictly increases flame length', () => {
+    const rosLow = ros(FBFM.TL3, 6, 7, 8, 2, 1, 0, 0, 0, 1, 1, 0);
+    const rosHigh = ros(FBFM.TL3, 6, 7, 8, 8, 1, 0, 0, 0, 1, 1, 0);
+    expect(rosHigh).toBeGreaterThan(rosLow);
+    const intensityLow = byramFirelineIntensityMWPerM(FBFM.TL3, 6, 7, 8, rosLow);
+    const intensityHigh = byramFirelineIntensityMWPerM(FBFM.TL3, 6, 7, 8, rosHigh);
+    expect(intensityHigh).toBeGreaterThan(intensityLow);
+    expect(flameLengthM(intensityHigh * 1_000)).toBeGreaterThan(flameLengthM(intensityLow * 1_000));
   });
 });
