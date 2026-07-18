@@ -49,9 +49,14 @@ weighting corrections, driven entirely by the Scott & Burgan (2005) 40-model
 fuel catalog (`FUEL_MODELS` below; RMRS-GTR-153 Table 8 loads/SAV/depth).
 There is no factor-weighted or crosswalked substitute path — T5 removed the
 prior factorized reference-ROS system, and the extension seam
-(`SpreadFactor`, `src/engine/factors.ts`) exists only for probability-gate
-extensions (wind/slope/fuel/moisture influence multipliers on top of the
-Rothermel rate), never as an alternate spread-rate source.
+(`SpreadFactor`, `src/engine/factors.ts`) exists only for non-physical
+probability gates layered on top of the already-computed Rothermel ignition
+probability — road firebreaks, suppression lines, and similar external
+gates (see the `roadFirebreakFactor` example in `factors.ts`'s own
+registration guide) — never as an alternate spread-rate source. Wind,
+slope, fuel, and dead-fuel moisture are explicitly *not* factors:
+`factors.ts`'s own docstring states the engine combines them only through
+Rothermel (equations above), never through this registry.
 
 Reaction intensity and no-wind/no-slope base rate:
 
@@ -84,8 +89,14 @@ SI (m min⁻¹ spread rate, m s⁻¹ wind, °C, % dry mass moisture).
 #### Cellular-automaton tuning defaults
 
 The directional Rothermel rate `R` above feeds the per-neighbor ignition
-probability `p = min(spreadScale · minutesPerTick · R / (distM ·
-CA_GEOMETRY_FACTOR), maxSpreadProb)` (§4 explains `CA_GEOMETRY_FACTOR`);
+probability `p = min(spreadScale · minutesPerTick · R · F / (distM ·
+CA_GEOMETRY_FACTOR), maxSpreadProb)`, where `F = registry.combined(ctx,
+from, to, dir)` is the product of every enabled `SpreadFactor`'s multiplier
+(`src/engine/engine.ts:448`; §4 explains `CA_GEOMETRY_FACTOR`). No factor is
+registered in the production engine today (`factors: []`,
+`src/state/store.ts`), so `F ≡ 1` and the printed rate is Rothermel-only;
+registering a factor (e.g. a road firebreak) would multiply this
+probability by `F` before the `maxSpreadProb` cap.
 `minutesPerTick = cellSizeM / REFERENCE_CELL_M` so the physical rate of
 spread is invariant under grid resolution:
 
