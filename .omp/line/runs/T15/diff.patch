@@ -1,0 +1,2182 @@
+52cda28 T15: fix runCalibration.test.ts gate timeout — consolidate real calibration runs, shrink test iteration budget, fast-config CLI override
+5dd3b4a T15: plan/decision/handoff run artifacts
+db77a2a T15: calibration test suite — schema, optimizer recovery, objective, hygiene, gate, determinism, badges
+302b7fd T15: wire spreadScale/factor-weight provenance badges into store + panels
+d57e2ef T15: add npm run calibrate + seedCalibrationAdoption offline scripts
+73c6c41 T15: add calibration parameter schema, objective, optimizer, adoption gate
+
+diff --git a/.omp/line/runs/T15/decision.md b/.omp/line/runs/T15/decision.md
+new file mode 100644
+index 0000000..998a9bc
+--- /dev/null
++++ b/.omp/line/runs/T15/decision.md
+@@ -0,0 +1,92 @@
++# T15 decisions
++
++## The card's "4 registered factor weights" don't exist in production — built anyway, honestly
++Read the actual code (not just the card) before designing: `store.ts` always
++constructs `SimulationEngine` with `factors: []`; `completeProfile.ts`'s
++`SUPPORTED_FACTOR_IDS = []`; T7's `validation/replay.ts` also hardcodes
++`factors: []`. Wind/slope/fuel/moisture are Rothermel inputs, not
++`FactorRegistry` `SpreadFactor`s, anywhere in this repo today.
++
++Rejected alternatives:
++- **Invent 4 real SpreadFactor implementations to make the weights "real".**
++  Out of scope (blast radius names no new physics files; card's non-goals
++  forbid touching engine physics/behavior without adoption) and would itself
++  be a behavior change requiring its own review.
++- **Drop the 4 factor-weight parameters, ship spreadScale-only.** Contradicts
++  the card's explicit "5 scalars" acceptance criterion and the schema
++  precedent (`FactorRegistry.setWeight` clamp) the card cites as evidence.
++- **Fork `runHeadlessReplay` to accept factors, wiring in synthetic weight
++  effects.** Would fork T7's read-only-reused replay harness — explicitly
++  prohibited ("no forked metric or manifest definitions in calibration code").
++
++**Chosen:** declare the schema generically (spreadScale + one weight per
++`factorId` in a small `FACTOR_WEIGHT_IDS` list matching the card's named
++ids), let the training objective be exactly what the real T7 replay
++harness actually computes (only spreadScale reaches it), and PROVE the
++honest consequence by test (`objectiveArchitecture.test.ts`: factor-weight
++perturbation changes only the L2 penalty term, never training loss). This
++satisfies every acceptance criterion literally and is mathematically
++correct given the current codebase — not a fabricated result.
++
++## factorWeight literature default = 0.5, not 1
++`FactorRegistry`'s registration-time `defaultWeight: 1` convention (seen in
++every example/test factor) is a per-implementation choice, not a physical
++literature constant applicable to a not-yet-implemented factor. Setting the
++calibration schema's default to 1 would coincide with the upper bound of the
++[0,1] range, so the L2 penalty would always pull an untouched parameter onto
++a schema bound — permanently defeating "boundary-landing fits are flagged
++in the report" as a real signal (verified empirically: an early version of
++`runCalibration()` always reported all 4 factor weights as boundary-suspect,
++even under zero real signal). 0.5 sits at the bounds' midpoint, so a genuine
++boundary landing (spreadScale in this repo's real fixture DOES land at a
++bound — flagged correctly) stays a meaningful, rare signal.
++
++## Deterministic optimizer: Hooke-Jeeves-style coordinate pattern search
++Chosen over gradient-based methods (no analytic gradient — the objective
++runs the real SimulationEngine) and over full grid/random search (needs to
++converge in a bounded, cheap iteration budget against a real ~0.3-0.4s/eval
++replay). Parameters are normalized into [0,1] (log-mapped for spreadScale)
++so step sizes are comparable; `seed` fixes coordinate visiting order via a
++seeded Fisher-Yates (mulberry32, reusing the repo's existing PRNG). Only
++strictly-improving moves are accepted, so the trajectory is monotonic and
++reproducible by construction — no reliance on RNG for correctness, only for
++the (still fully deterministic) visiting order.
++
++Rejected: asserting "changed seed -> different trajectory" in a test. For
++this schema's SEPARABLE objective (each parameter's contribution is
++independent), full-sweep-end objective values are order-invariant, so two
++seeds legitimately converge to identical per-sweep totals. Asserting
++divergence would have been asserting a false property of a correct
++algorithm; dropped that test rather than force a misleading assertion.
++
++## Held-out interlock: two loaders, two scripts, never one path
++`src/engine/calibration/trainingFixture.ts` hardcodes exactly one manifest
++path (`hirz-2018/manifest.json`) and contains zero references to the
++held-out fixture or T7's dual-role `loadCatalog()` — proven by
++`calibrationHygiene.test.ts` via source-text scan (comments stripped, so
++documentation prose naming what the module does NOT do can't create a false
++positive) plus behavioral assertion. The one-shot held-out comparison lives
++ONLY in `scripts/seedCalibrationAdoption.ts` (new, sibling to T7's
++`seedHeldOutBaseline.ts`), which is the sole importer of `loadCatalog()` for
++calibration purposes. `adoptionGate.ts` itself never loads fixtures — it's a
++pure function over already-computed scores, reusing T7's
++`evaluateHeldOutRatchet` unchanged.
++
++## Adoption is a single data-carried constant, not a store action
++`src/engine/calibration/adoptedManifest.ts` exports one
++`ADOPTED_CALIBRATION_MANIFEST: AdoptedCalibrationManifest | null`, `null` in
++this task. `store.ts` reads it exactly once (initial-state + `makeSpec`'s
++spreadScale default fallback) rather than exposing a runtime "adopt" action
++— adoption is a reviewed commit that edits this one file, per the card's
++"data-carried manifest reference, not scattered constant edits" constraint.
++Because it's `null`, `DEFAULT_TUNING.spreadScale` flows through exactly as
++before; `npm test` (full 486-test suite) and `npm run validate` are
++byte-identical to pre-T15 (verified).
++
++## Training objective: transparent weighted-sum loss (not a literature claim)
++`trainingLossFromScores` sums four already-independent T7 metrics after
++per-unit normalization (IoU gap, boundary distance in grid cells, arrival
++exceedance in ticks, arrival fraction gap). Documented explicitly as a
++deliberately simple, untuned scalarization — T7 itself keeps every metric
++independent for the same honesty reason, and the L2 penalty (not the loss
++shape) is what guards against n=1 overfitting.
+diff --git a/.omp/line/runs/T15/handoff.md b/.omp/line/runs/T15/handoff.md
+new file mode 100644
+index 0000000..9b8f6b0
+--- /dev/null
++++ b/.omp/line/runs/T15/handoff.md
+@@ -0,0 +1,26 @@
++# T15 handoff
++
++- `ADOPTED_CALIBRATION_MANIFEST` (src/engine/calibration/adoptedManifest.ts) is
++  the ONLY adoption switch. To adopt: run `npm run calibrate`, review its
++  manifest, run `scripts/seedCalibrationAdoption.ts <manifest.json>` for the
++  one-shot held-out comparison, and if adoptable, edit that one constant in a
++  reviewed commit recording the candidate id + old/new held-out scores.
++- No real `SpreadFactor` is registered anywhere in this repo (`factors: []`
++  everywhere) — the 4 `factorWeight:*` calibration parameters are inert on
++  the training objective by construction until a real factor exists. Don't
++  "fix" this by faking factor sensitivity; wire a real factor's `envReads`/
++  `influence` through `FactorRegistry` first, T15's schema/badges pick it up.
++- `store.ts`'s `factorViews()` now takes a third `factorOrigins` arg; any new
++  call site constructing `FactorView[]` must supply it (defaults absent id ->
++  literature via `LITERATURE_ORIGIN` fallback in the function itself).
++- T17 (queued, conflicts on store.ts): my store.ts edits touch imports (line
++  ~21/38), `FactorView`/`SimStore` interfaces (~line 42/74), `factorViews`/
++  `initialParameterOrigins`/`makeSpec` (~line 176-268), `publishState` (~638),
++  initial-state builder (~790-792), and `setFactorWeight`/`setSpreadScale`
++  (~871-872) — rebase carefully around those regions.
++- `npm run calibrate`'s real-fixture cost is ~0.35-1s/replay-eval; default
++  config (20-sweep budget) typically converges in ~7 sweeps (~15-20s wall).
++- `scripts/calibrate.ts` reads an OPTIONAL 3rd argv as a JSON
++  `CalibrationRunConfig` override — used only by
++  `runCalibration.test.ts`'s one real CLI-subprocess test to stay fast;
++  plain `npm run calibrate` is unaffected.
+diff --git a/.omp/line/runs/T15/plan.md b/.omp/line/runs/T15/plan.md
+new file mode 100644
+index 0000000..0e611d6
+--- /dev/null
++++ b/.omp/line/runs/T15/plan.md
+@@ -0,0 +1,47 @@
++# T15 plan
++
++## Goal
++Bounded, versioned parameter calibration: schema (spreadScale + 4 factor
++weights), offline `npm run calibrate` fitting T7's training fixture + L2
++penalty, parameter-recovery-proven optimizer, adoption gate + interlock, and
++SimulationPanel/FactorsPanel provenance badges.
++
++## Key research finding (changes scope, documented in decision.md)
++Production `FactorRegistry` is empty everywhere (`store.ts` constructs every
++engine with `factors: []`; `completeProfile.ts`'s `SUPPORTED_FACTOR_IDS = []`;
++T7's own `validation/replay.ts` hardcodes `factors: []`). No wind/slope/fuel/
++moisture `SpreadFactor` exists in this repo — those physics inputs already
++flow directly into Rothermel. The card's "4 registered factor weights" is
++therefore forward-looking infrastructure, not calibration of live physics
++knobs. Built the schema/objective/optimizer/badges generically so they are
++exactly correct today (spreadScale has real signal; factor weights honestly
++show zero training-loss sensitivity, verified by test) and become fully live
++the moment a real factor is registered.
++
++## Files to touch (blast radius, as predicted)
++- NEW `src/engine/calibration/`: schema, provenance, trainingFixture (hygiene-
++  critical), replayAdapter (thin T7 adapter), objective, optimizer,
++  sensitivity, candidate (manifest), report, runCalibration (orchestrator),
++  adoptionGate, adoptedManifest (single adoption constant, null in v1)
++- NEW `scripts/calibrate.ts`, `scripts/seedCalibrationAdoption.ts`
++- NEW `src/engine/__tests__/calibration/*`, `src/engine/__tests__/storeCalibration.test.ts`,
++  `src/ui/__tests__/{SimulationPanel,FactorsPanel}CalibrationBadge.test.ts`
++- EDIT `package.json` (worktree-local `write`, verified), `src/state/store.ts`
++  (origin tracking + single adoption read point), `src/ui/panels/{SimulationPanel,FactorsPanel}.tsx`
++  (badges), `src/styles/global.css` (badge-literature/badge-fitted classes)
++
++## Test plan
++- schema: 5-scalar shape, bounds vs. FactorRegistry.setWeight clamp + completeProfile
++  domain (behavioral), strict parsing, fixed-constant citations.
++- optimizer: parameter recovery from synthetic objective (no fixtures), monotonic
++  trajectory, boundary-suspect flagging, clamped-proposal counting, determinism.
++- objective: loss/penalty math, bounds clamping, architecture test proving
++  factor weights don't reach the replay (real fixture, cheap via cache).
++- hygiene: source-text + behavioral proof the optimizer path cannot load held-out.
++- adoptionGate: improvement + ratchet accept/reject matrix.
++- runCalibration: byte-identical two-run determinism, objective reproducibility
++  (recompute matches), manifest round-trip, report honesty text, sensitivity
++  shape, one CLI smoke test (`npm run calibrate` end-to-end).
++- store: spreadScaleOrigin literature->manual on real setSpreadScale, persists
++  across regeneration; setFactorWeight no-op guard preserved.
++- UI: badge text/class for all three origins on both panels (mocked store).
+diff --git a/package.json b/package.json
+index 80be33f..437a4e3 100644
+--- a/package.json
++++ b/package.json
+@@ -10,6 +10,7 @@
+     "test": "vitest run",
+     "test:e2e": "playwright test",
+     "validate": "node scripts/run.mjs scripts/validate.ts",
++    "calibrate": "node scripts/run.mjs scripts/calibrate.ts",
+     "docs:tables": "node scripts/run.mjs scripts/genDocTables.ts"
+   },
+   "dependencies": {
+diff --git a/scripts/calibrate.ts b/scripts/calibrate.ts
+new file mode 100644
+index 0000000..4493634
+--- /dev/null
++++ b/scripts/calibrate.ts
+@@ -0,0 +1,32 @@
++/**
++ * `npm run calibrate` — offline, deterministic parameter-fitting harness.
++ *
++ * Fits the T15 calibratable schema (spreadScale + registered-factor weights)
++ * against T7's committed training fixture ONLY (never the held-out fixture —
++ * see `src/engine/calibration/trainingFixture.ts`) plus an L2 penalty toward
++ * literature defaults. Emits a byte-reproducible candidate parameter
++ * manifest, training report, and one-at-a-time sensitivity table on stdout
++ * (one canonical JSON document per line); a human summary on stderr.
++ *
++ * This is NOT adoption. A candidate here is a review artifact only; fitted
++ * values become defaults exclusively through the reviewed commit path in
++ * `src/engine/calibration/adoptedManifest.ts` + `adoptionGate.ts`.
++ *
++ * Accepts an OPTIONAL 3rd argv: a JSON-encoded `CalibrationRunConfig`
++ * override. Used only by `runCalibration.test.ts` so its one real
++ * subprocess-spawning end-to-end test can run against a fast iteration
++ * budget; plain `npm run calibrate` (no extra argv) is unaffected and still
++ * runs the production default budget.
++ */
++import { runCalibration, type CalibrationRunConfig } from '../src/engine/calibration/runCalibration';
++import { canonicalJson } from '../src/engine/data/runManifest';
++import { conciseHumanSummary } from '../src/engine/calibration/report';
++
++const configOverrideJson = process.argv[3];
++const configOverride = configOverrideJson ? (JSON.parse(configOverrideJson) as CalibrationRunConfig) : undefined;
++const { manifest, report, sensitivity } = await runCalibration(configOverride);
++
++process.stdout.write(`${canonicalJson(manifest)}\n`);
++process.stdout.write(`${canonicalJson(report)}\n`);
++process.stdout.write(`${canonicalJson(sensitivity)}\n`);
++process.stderr.write(`${conciseHumanSummary(report)}\n`);
+diff --git a/scripts/seedCalibrationAdoption.ts b/scripts/seedCalibrationAdoption.ts
+new file mode 100644
+index 0000000..fdca073
+--- /dev/null
++++ b/scripts/seedCalibrationAdoption.ts
+@@ -0,0 +1,55 @@
++/**
++ * Explicit, reviewed adoption-evidence script (T15) — the ONLY place besides
++ * T7's own `scripts/historicalFixtures.ts` that touches the held-out
++ * fixture for calibration purposes, and the only place that evaluates it.
++ * Never imported by anything under `src/engine/calibration/`'s optimizer
++ * path (see `calibrationHygiene.test.ts`).
++ *
++ * Scores the held-out fixture once at literature defaults (the "old" score)
++ * and once at the candidate's spreadScale (the "new" score — evaluated
++ * exactly once per candidate), then runs `adoptionGate.ts`. Prints the full
++ * adoption record: this is the evidence a human pastes into the reviewed
++ * commit that edits `src/engine/calibration/adoptedManifest.ts`. This
++ * script does NOT adopt anything automatically.
++ *
++ *   node scripts/run.mjs scripts/seedCalibrationAdoption.ts <candidate-manifest.json>
++ */
++import { readFileSync } from 'node:fs';
++import { evaluateAdoptionCandidate } from '../src/engine/calibration/adoptionGate';
++import { parseCandidateParameterManifest } from '../src/engine/calibration/candidate';
++import { scoreTrainingReplay } from '../src/engine/calibration/replayAdapter';
++import { CALIBRATION_SCHEMA_V1, findParameter } from '../src/engine/calibration/schema';
++import { canonicalJson } from '../src/engine/data/runManifest';
++import { validateHeldOutRatchet } from '../src/engine/validation/ratchet';
++import type { HeldOutRatchet } from '../src/engine/validation/types';
++import { loadCatalog } from './historicalFixtures';
++
++const candidatePath = process.argv[2];
++if (!candidatePath) {
++  process.stderr.write('usage: node scripts/run.mjs scripts/seedCalibrationAdoption.ts <candidate-manifest.json>\n');
++  process.exit(2);
++}
++const candidate = parseCandidateParameterManifest(JSON.parse(readFileSync(candidatePath, 'utf8')));
++
++const catalog = loadCatalog();
++if (candidate.trainingFixture.manifestSha256 !== catalog.training.manifestSha256) {
++  process.stderr.write('FAIL: candidate manifest was fit against a different training fixture than the one currently committed.\n');
++  process.exit(1);
++}
++
++const ratchet = JSON.parse(readFileSync(catalog.ratchetPath, 'utf8')) as HeldOutRatchet;
++validateHeldOutRatchet(ratchet);
++
++const literatureSpreadScale = findParameter(CALIBRATION_SCHEMA_V1, 'spreadScale').default;
++const oldHeldOutScores = await scoreTrainingReplay(catalog.heldOut, literatureSpreadScale);
++const newHeldOutScores = await scoreTrainingReplay(catalog.heldOut, candidate.candidate.spreadScale);
++
++const evaluation = evaluateAdoptionCandidate({ candidateManifestId: candidate.id, oldHeldOutScores, newHeldOutScores }, ratchet);
++const record = { candidateManifestId: candidate.id, oldHeldOutScores, newHeldOutScores, evaluation };
++
++process.stdout.write(`${canonicalJson(record)}\n`);
++process.stderr.write(
++  `${evaluation.adoptable ? 'ADOPTABLE' : 'NOT ADOPTABLE'} — held-out ${evaluation.improved ? 'improved' : 'did not improve'} on every metric, ratchet ${evaluation.ratchetPassed ? 'passed' : 'failed'}.\n` +
++    'This record is evidence only. Adoption requires a reviewed commit editing src/engine/calibration/adoptedManifest.ts.\n',
++);
++if (!evaluation.adoptable) process.exit(1);
+diff --git a/src/engine/__tests__/calibration/adoptionGate.test.ts b/src/engine/__tests__/calibration/adoptionGate.test.ts
+new file mode 100644
+index 0000000..17d3bf3
+--- /dev/null
++++ b/src/engine/__tests__/calibration/adoptionGate.test.ts
+@@ -0,0 +1,62 @@
++import { describe, expect, it } from 'vitest';
++import { evaluateAdoptionCandidate } from '../../calibration/adoptionGate';
++import type { HeldOutRatchet, ReplayScores } from '../../validation/types';
++
++const HASH = 'a'.repeat(64);
++const T1 = '2018-09-05T22:01:00.000Z';
++
++const OLD_SCORES: ReplayScores = {
++  perTimestamp: [{ timestamp: T1, iou: 0.5, symmetricMeanBoundaryDistanceM: 100 }],
++  macroIou: 0.5,
++  macroSymmetricMeanBoundaryDistanceM: 100,
++  arrival: { meanIntervalExceedanceMinutes: 50, withinIntervalFraction: 0.5, observableCells: 10 },
++};
++
++const RATCHET: HeldOutRatchet = {
++  version: 1,
++  fixtureHashes: [HASH],
++  iou: { macroFloor: 0.4, perTimestampFloors: { [T1]: 0.4 } },
++  boundaryDistanceM: { macroCeiling: 120, perTimestampCeilings: { [T1]: 120 } },
++  arrival: { meanIntervalExceedanceCeilingMinutes: 60, withinIntervalFractionFloor: 0.4 },
++};
++
++function scores(overrides: Partial<ReplayScores>): ReplayScores {
++  return { ...OLD_SCORES, ...overrides };
++}
++
++describe('T15 adoption gate: held-out improvement AND ratchet bounds', () => {
++  it('adopts a candidate that strictly improves one metric and regresses none, and passes the ratchet', () => {
++    const newScores = scores({ macroIou: 0.6, perTimestamp: [{ timestamp: T1, iou: 0.6, symmetricMeanBoundaryDistanceM: 100 }] });
++    const result = evaluateAdoptionCandidate({ candidateManifestId: 'cal1-x', oldHeldOutScores: OLD_SCORES, newHeldOutScores: newScores }, RATCHET);
++    expect(result).toEqual({ adoptable: true, improved: true, ratchetPassed: true, reasons: [] });
++  });
++
++  it('rejects a candidate that is identical to the old score (no strict improvement anywhere)', () => {
++    const result = evaluateAdoptionCandidate({ candidateManifestId: 'cal1-x', oldHeldOutScores: OLD_SCORES, newHeldOutScores: OLD_SCORES }, RATCHET);
++    expect(result.adoptable).toBe(false);
++    expect(result.improved).toBe(false);
++    expect(result.reasons.join(' ')).toContain('does not improve');
++  });
++
++  it('rejects a candidate that trades a better IoU for a worse boundary distance (any single-metric regression disqualifies)', () => {
++    const newScores = scores({ macroIou: 0.9, macroSymmetricMeanBoundaryDistanceM: 150, perTimestamp: [{ timestamp: T1, iou: 0.9, symmetricMeanBoundaryDistanceM: 150 }] });
++    const result = evaluateAdoptionCandidate({ candidateManifestId: 'cal1-x', oldHeldOutScores: OLD_SCORES, newHeldOutScores: newScores }, RATCHET);
++    expect(result.improved).toBe(false);
++    expect(result.adoptable).toBe(false);
++  });
++
++  it('rejects an improved-but-ratchet-failing candidate — improvement alone is not adoptable', () => {
++    const strictRatchet: HeldOutRatchet = { ...RATCHET, iou: { macroFloor: 0.99, perTimestampFloors: { [T1]: 0.99 } } };
++    const improvedScores = scores({ macroIou: 0.6, perTimestamp: [{ timestamp: T1, iou: 0.6, symmetricMeanBoundaryDistanceM: 100 }] });
++    const result = evaluateAdoptionCandidate({ candidateManifestId: 'cal1-x', oldHeldOutScores: OLD_SCORES, newHeldOutScores: improvedScores }, strictRatchet);
++    expect(result.improved).toBe(true);
++    expect(result.ratchetPassed).toBe(false);
++    expect(result.adoptable).toBe(false);
++    expect(result.reasons.some((reason) => reason.includes('IoU'))).toBe(true);
++  });
++
++  it('reuses T7\'s evaluateHeldOutRatchet unchanged — an invalid ratchet document still throws', () => {
++    const malformed = { ...RATCHET, version: 2 } as unknown as HeldOutRatchet;
++    expect(() => evaluateAdoptionCandidate({ candidateManifestId: 'cal1-x', oldHeldOutScores: OLD_SCORES, newHeldOutScores: OLD_SCORES }, malformed)).toThrow();
++  });
++});
+diff --git a/src/engine/__tests__/calibration/hygiene.test.ts b/src/engine/__tests__/calibration/hygiene.test.ts
+new file mode 100644
+index 0000000..8fd19c3
+--- /dev/null
++++ b/src/engine/__tests__/calibration/hygiene.test.ts
+@@ -0,0 +1,51 @@
++/**
++ * Proves the calibrate entry point cannot load held-out-role fixtures — a
++ * module-level separation, not a convention. Two independent checks:
++ *
++ *  1. Source-text: every module on the optimizer/training-objective path
++ *     never references the held-out fixture directory or T7's dual-role
++ *     loader (`scripts/historicalFixtures.ts`, which returns both roles).
++ *  2. Behavioral: the training-only loader returns exactly T7's committed
++ *     training fixture (role 'training', the Hirz incident) and nothing else
++ *     — proven by asserting the module's source contains exactly one
++ *     hardcoded manifest path, with no alternative to fall back to.
++ */
++import { readFileSync } from 'node:fs';
++import { join } from 'node:path';
++import { describe, expect, it } from 'vitest';
++import { loadTrainingFixture } from '../../calibration/trainingFixture';
++
++const CALIBRATION_ROOT = join(__dirname, '..', '..', 'calibration');
++const OPTIMIZER_PATH_FILES = ['trainingFixture.ts', 'replayAdapter.ts', 'objective.ts', 'optimizer.ts', 'sensitivity.ts', 'runCalibration.ts', 'schema.ts', 'candidate.ts', 'report.ts'];
++const HELD_OUT_MARKERS = ['delta-2018', 'loadCatalog', 'historicalFixtures'];
++
++describe('T15 calibration hygiene: the optimizer path cannot load held-out fixtures', () => {
++  it('contains no reference to the held-out fixture directory or T7\'s dual-role catalog loader, anywhere in the optimizer path\'s executable code (comments/prose excluded — they may name what the module deliberately does NOT do)', () => {
++    for (const file of OPTIMIZER_PATH_FILES) {
++      const source = readFileSync(join(CALIBRATION_ROOT, file), 'utf8');
++      const code = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
++      for (const marker of HELD_OUT_MARKERS) {
++        expect(code, `${file} code must not reference '${marker}'`).not.toContain(marker);
++      }
++    }
++  });
++
++  it('the held-out fixture and T7\'s dual-role loader are referenced ONLY in the explicit, separate adoption-evidence script (never under src/engine/calibration/)', () => {
++    const adoptionScript = readFileSync(join(__dirname, '..', '..', '..', '..', 'scripts', 'seedCalibrationAdoption.ts'), 'utf8');
++    expect(adoptionScript).toContain('loadCatalog');
++    expect(adoptionScript).toContain('catalog.heldOut');
++  });
++
++  it('loadTrainingFixture behaviorally returns only the committed training fixture (role training, Hirz incident) — never held-out', () => {
++    const fixture = loadTrainingFixture();
++    expect(fixture.manifest.role).toBe('training');
++    expect(fixture.manifest.incidentId).toBe('2018-CASHF-001223');
++    expect(fixture.manifest.incidentId).not.toBe('2018-CASHF-001444'); // the held-out incident
++  });
++
++  it('the training fixture loader module has exactly one hardcoded manifest path (no alternate/held-out path to fall back to)', () => {
++    const source = readFileSync(join(CALIBRATION_ROOT, 'trainingFixture.ts'), 'utf8');
++    const hardcodedPathMatches = source.match(/'hirz-2018\/manifest\.json'/g) ?? [];
++    expect(hardcodedPathMatches).toHaveLength(1);
++  });
++});
+diff --git a/src/engine/__tests__/calibration/objective.test.ts b/src/engine/__tests__/calibration/objective.test.ts
+new file mode 100644
+index 0000000..d9109ef
+--- /dev/null
++++ b/src/engine/__tests__/calibration/objective.test.ts
+@@ -0,0 +1,51 @@
++import { describe, expect, it } from 'vitest';
++import { clampTheta, l2Penalty, trainingLossFromScores } from '../../calibration/objective';
++import { CALIBRATION_SCHEMA_V1 } from '../../calibration/schema';
++import type { ReplayScores } from '../../validation/types';
++
++const PERFECT_SCORES: ReplayScores = {
++  perTimestamp: [],
++  macroIou: 1,
++  macroSymmetricMeanBoundaryDistanceM: 0,
++  arrival: { meanIntervalExceedanceMinutes: 0, withinIntervalFraction: 1, observableCells: 10 },
++};
++
++const LITERATURE_DEFAULT_THETA = Object.fromEntries(CALIBRATION_SCHEMA_V1.parameters.map((p) => [p.id, p.default]));
++
++describe('T15 training objective: loss + L2 penalty', () => {
++  it('scores a perfect replay match as zero training loss', () => {
++    expect(trainingLossFromScores(PERFECT_SCORES, 60, 1)).toBe(0);
++  });
++
++  it('sums four independent normalized error terms for an imperfect replay', () => {
++    const scores: ReplayScores = { perTimestamp: [], macroIou: 0.6, macroSymmetricMeanBoundaryDistanceM: 120, arrival: { meanIntervalExceedanceMinutes: 30, withinIntervalFraction: 0.5, observableCells: 10 } };
++    const loss = trainingLossFromScores(scores, 60, 1);
++    // (1 - 0.6) + 120/60 + 30/1 + (1 - 0.5) = 0.4 + 2 + 30 + 0.5
++    expect(loss).toBeCloseTo(32.9, 10);
++  });
++
++  it('is zero at literature defaults (the L2 penalty anchor)', () => {
++    expect(l2Penalty(LITERATURE_DEFAULT_THETA, CALIBRATION_SCHEMA_V1)).toBe(0);
++  });
++
++  it('grows with normalized deviation from defaults, scaled by the schema\'s recorded penalty strength', () => {
++    const perturbed = { ...LITERATURE_DEFAULT_THETA, spreadScale: 2 }; // at the upper bound
++    const penalty = l2Penalty(perturbed, CALIBRATION_SCHEMA_V1);
++    const spreadScale = CALIBRATION_SCHEMA_V1.parameters[0];
++    const deviation = (Math.log(2) - Math.log(1)) / (Math.log(spreadScale.bounds.max) - Math.log(spreadScale.bounds.min));
++    expect(penalty).toBeCloseTo(CALIBRATION_SCHEMA_V1.penalty.strength * deviation * deviation, 12);
++  });
++
++  it('clamps an out-of-bounds theta vector and reports exactly which ids were clamped', () => {
++    const outOfBounds = { ...LITERATURE_DEFAULT_THETA, spreadScale: 50, 'factorWeight:wind': -3 };
++    const { theta, clampedIds } = clampTheta(outOfBounds, CALIBRATION_SCHEMA_V1);
++    expect(theta.spreadScale).toBe(2);
++    expect(theta['factorWeight:wind']).toBe(0);
++    expect([...clampedIds].sort()).toEqual(['factorWeight:wind', 'spreadScale']);
++  });
++
++  it('does not clamp an in-bounds theta vector', () => {
++    const { clampedIds } = clampTheta(LITERATURE_DEFAULT_THETA, CALIBRATION_SCHEMA_V1);
++    expect(clampedIds).toEqual([]);
++  });
++});
+diff --git a/src/engine/__tests__/calibration/objectiveArchitecture.test.ts b/src/engine/__tests__/calibration/objectiveArchitecture.test.ts
+new file mode 100644
+index 0000000..3598815
+--- /dev/null
++++ b/src/engine/__tests__/calibration/objectiveArchitecture.test.ts
+@@ -0,0 +1,28 @@
++import { describe, expect, it } from 'vitest';
++import { buildTrainingObjective } from '../../calibration/objective';
++import { CALIBRATION_SCHEMA_V1 } from '../../calibration/schema';
++import { loadTrainingFixture } from '../../calibration/trainingFixture';
++
++describe('T15 objective architecture: factor weights do not reach T7\'s replay — honest, not a bug', () => {
++  it('training loss is invariant to any factorWeight perturbation at fixed spreadScale; only the L2 penalty term reacts', async () => {
++    const fixture = loadTrainingFixture();
++    const objective = buildTrainingObjective(fixture, CALIBRATION_SCHEMA_V1);
++    const base = Object.fromEntries(CALIBRATION_SCHEMA_V1.parameters.map((p) => [p.id, p.default]));
++    const baseline = await objective(base);
++    const perturbed = { ...base, 'factorWeight:wind': 0.1, 'factorWeight:slope': 0.9, 'factorWeight:fuel': 0, 'factorWeight:moisture': 1 };
++    const result = await objective(perturbed);
++    expect(result.trainingLoss).toBe(baseline.trainingLoss);
++    expect(result.penalty).not.toBe(baseline.penalty);
++    expect(result.total).not.toBe(baseline.total);
++    expect(result.total - result.trainingLoss).toBeCloseTo(result.penalty, 10);
++  }, 30_000);
++
++  it('training loss DOES change with spreadScale (the one parameter that actually reaches the replay)', async () => {
++    const fixture = loadTrainingFixture();
++    const objective = buildTrainingObjective(fixture, CALIBRATION_SCHEMA_V1);
++    const base = Object.fromEntries(CALIBRATION_SCHEMA_V1.parameters.map((p) => [p.id, p.default]));
++    const baseline = await objective(base);
++    const scaled = await objective({ ...base, spreadScale: 1.8 });
++    expect(scaled.trainingLoss).not.toBe(baseline.trainingLoss);
++  }, 30_000);
++});
+diff --git a/src/engine/__tests__/calibration/optimizer.test.ts b/src/engine/__tests__/calibration/optimizer.test.ts
+new file mode 100644
+index 0000000..b278462
+--- /dev/null
++++ b/src/engine/__tests__/calibration/optimizer.test.ts
+@@ -0,0 +1,76 @@
++import { describe, expect, it } from 'vitest';
++import { runDerivativeFreeSearch } from '../../calibration/optimizer';
++import { CALIBRATION_SCHEMA_V1, type CalibrationParameterSpec } from '../../calibration/schema';
++
++const RECOVERY_CONFIG = { seed: 7, maxSweeps: 60, initialStepFraction: 0.4, stepShrinkFactor: 0.5, minStepFraction: 1e-4 };
++
++function normalizedDistance(parameter: CalibrationParameterSpec, value: number, target: number): number {
++  if (parameter.scale === 'log') {
++    const lo = Math.log(parameter.bounds.min);
++    const hi = Math.log(parameter.bounds.max);
++    return (Math.log(value) - Math.log(target)) / (hi - lo);
++  }
++  return (value - target) / (parameter.bounds.max - parameter.bounds.min);
++}
++
++/** Pure quadratic bowl centered at `target` — deliberately independent of any fixture or replay. */
++function syntheticObjective(target: Readonly<Record<string, number>>) {
++  return async (theta: Readonly<Record<string, number>>): Promise<number> => {
++    let sumSquares = 0;
++    for (const parameter of CALIBRATION_SCHEMA_V1.parameters) {
++      const distance = normalizedDistance(parameter, theta[parameter.id], target[parameter.id]);
++      sumSquares += distance * distance;
++    }
++    return sumSquares;
++  };
++}
++
++const DEFAULTS = Object.fromEntries(CALIBRATION_SCHEMA_V1.parameters.map((p) => [p.id, p.default]));
++
++describe('T15 deterministic derivative-free optimizer — parameter recovery', () => {
++  it('recovers an interior theta* within tolerance, starting from the (perturbed-relative-to-target) literature defaults, without any historical fixture', () => {
++    const target: Record<string, number> = { spreadScale: 1.4, 'factorWeight:wind': 0.7, 'factorWeight:slope': 0.3, 'factorWeight:fuel': 0.9, 'factorWeight:moisture': 0.1 };
++    return runDerivativeFreeSearch(CALIBRATION_SCHEMA_V1.parameters, DEFAULTS, syntheticObjective(target), RECOVERY_CONFIG).then((result) => {
++      expect(result.objective).toBeLessThan(1e-4);
++      for (const parameter of CALIBRATION_SCHEMA_V1.parameters) {
++        const recovered = result.theta[parameter.id];
++        const tolerance = (parameter.bounds.max - parameter.bounds.min) * 0.02;
++        expect(Math.abs(recovered - target[parameter.id])).toBeLessThan(tolerance);
++      }
++    });
++  });
++
++  it('logs a monotonically non-increasing trajectory (only strictly-improving coordinate moves are accepted)', async () => {
++    const target = { spreadScale: 0.8, 'factorWeight:wind': 0.2, 'factorWeight:slope': 0.6, 'factorWeight:fuel': 0.4, 'factorWeight:moisture': 0.5 };
++    const result = await runDerivativeFreeSearch(CALIBRATION_SCHEMA_V1.parameters, DEFAULTS, syntheticObjective(target), RECOVERY_CONFIG);
++    expect(result.trajectory.length).toBeGreaterThan(1);
++    for (let i = 1; i < result.trajectory.length; i++) {
++      expect(result.trajectory[i].objective).toBeLessThanOrEqual(result.trajectory[i - 1].objective);
++    }
++    expect(result.trajectory.at(-1)!.objective).toBe(result.objective);
++  });
++
++  it('flags a parameter suspect when the true optimum sits exactly on a schema bound', async () => {
++    const target = { spreadScale: 2, 'factorWeight:wind': 1, 'factorWeight:slope': 0.5, 'factorWeight:fuel': 0.5, 'factorWeight:moisture': 0.5 };
++    const result = await runDerivativeFreeSearch(CALIBRATION_SCHEMA_V1.parameters, DEFAULTS, syntheticObjective(target), RECOVERY_CONFIG);
++    expect(result.boundarySuspect).toContain('spreadScale');
++    expect(result.boundarySuspect).toContain('factorWeight:wind');
++    expect(result.boundarySuspect).not.toContain('factorWeight:slope');
++  });
++
++  it('counts a clamped proposal when a coordinate step would overshoot past a bound', async () => {
++    // A target already at the lower bound with a coarse first step forces the very first proposal to clamp.
++    const target = { spreadScale: 0.5, 'factorWeight:wind': 0, 'factorWeight:slope': 0, 'factorWeight:fuel': 0, 'factorWeight:moisture': 0 };
++    const result = await runDerivativeFreeSearch(CALIBRATION_SCHEMA_V1.parameters, DEFAULTS, syntheticObjective(target), { ...RECOVERY_CONFIG, initialStepFraction: 0.9 });
++    expect(result.clampedProposals).toBeGreaterThan(0);
++  });
++
++  it('is deterministic: identical parameters/initial theta/objective/config produce a byte-identical result', async () => {
++    const target = { spreadScale: 1.1, 'factorWeight:wind': 0.55, 'factorWeight:slope': 0.25, 'factorWeight:fuel': 0.75, 'factorWeight:moisture': 0.35 };
++    const [a, b] = await Promise.all([
++      runDerivativeFreeSearch(CALIBRATION_SCHEMA_V1.parameters, DEFAULTS, syntheticObjective(target), RECOVERY_CONFIG),
++      runDerivativeFreeSearch(CALIBRATION_SCHEMA_V1.parameters, DEFAULTS, syntheticObjective(target), RECOVERY_CONFIG),
++    ]);
++    expect(JSON.stringify(a)).toBe(JSON.stringify(b));
++  });
++});
+diff --git a/src/engine/__tests__/calibration/runCalibration.test.ts b/src/engine/__tests__/calibration/runCalibration.test.ts
+new file mode 100644
+index 0000000..e25f87f
+--- /dev/null
++++ b/src/engine/__tests__/calibration/runCalibration.test.ts
+@@ -0,0 +1,108 @@
++import { execFile } from 'node:child_process';
++import { join } from 'node:path';
++import { promisify } from 'node:util';
++import { beforeAll, describe, expect, it } from 'vitest';
++import { parseCandidateParameterManifest } from '../../calibration/candidate';
++import { buildTrainingObjective } from '../../calibration/objective';
++import { runCalibration, type CalibrationRunConfig, type CalibrationRunResult } from '../../calibration/runCalibration';
++import { CALIBRATION_SCHEMA_V1 } from '../../calibration/schema';
++import { loadTrainingFixture } from '../../calibration/trainingFixture';
++
++const execFileAsync = promisify(execFile);
++const REPO_ROOT = join(__dirname, '..', '..', '..', '..');
++
++/**
++ * Test-only iteration budget. `runCalibration.test.ts` proves structural
++ * properties (determinism, manifest/report/sensitivity shape, objective
++ * reproducibility) — none of that depends on how *good* the fit is, only on
++ * every run through the real replay + real optimizer being byte-identical
++ * given identical inputs. Fit-quality/parameter-recovery coverage against a
++ * synthetic (fixture-free) objective already lives in `optimizer.test.ts`
++ * with a much larger budget appropriate for proving convergence. Here one
++ * sweep is enough to exercise a real (memoized-by-spreadScale) historical
++ * replay without paying for a production-depth search.
++ */
++const SMALL_CONFIG: CalibrationRunConfig = { seed: 42, maxSweeps: 1, initialStepFraction: 0.25, stepShrinkFactor: 0.5, minStepFraction: 0.02, sensitivityPerturbationFraction: 0.05 };
++
++describe('T15 npm run calibrate: determinism, objective reproducibility, manifest/report/sensitivity', () => {
++  // Two SMALL_CONFIG runs (for the byte-identical determinism check) are the
++  // ONLY in-process `runCalibration()` calls this file makes; every other
++  // assertion below reuses `a` instead of re-spawning a fresh real-fixture
++  // replay per assertion. The one genuinely separate real invocation is the
++  // CLI subprocess in the final test, which is compared against `a` because
++  // determinism (proved above) guarantees it would equal a fresh direct call
++  // anyway.
++  let a: CalibrationRunResult;
++  let b: CalibrationRunResult;
++
++  beforeAll(async () => {
++    [a, b] = await Promise.all([runCalibration(SMALL_CONFIG), runCalibration(SMALL_CONFIG)]);
++  }, 60_000);
++
++  it('emits byte-identical candidate manifest, report, and sensitivity table across two runs from identical inputs', () => {
++    expect(JSON.stringify(a.manifest)).toBe(JSON.stringify(b.manifest));
++    expect(JSON.stringify(a.report)).toBe(JSON.stringify(b.report));
++    expect(JSON.stringify(a.sensitivity)).toBe(JSON.stringify(b.sensitivity));
++    expect(a.manifest.id).toBe(b.manifest.id);
++  });
++
++  it('the candidate manifest carries no wall-clock timestamp (determinism is unconditional, not "same day")', () => {
++    const { manifest } = a;
++    expect(Object.keys(manifest)).not.toContain('capturedAtMs');
++    expect(Object.keys(manifest)).not.toContain('createdMs');
++    expect(JSON.stringify(manifest)).not.toMatch(/"20\d\d-\d\d-\d\dT/); // no ISO timestamp anywhere
++  });
++
++  it('records everything needed to recompute the exact objective value, and a fresh recompute matches exactly', async () => {
++    const { manifest } = a;
++    expect(manifest.seed).toBe(SMALL_CONFIG.seed);
++    expect(manifest.maxSweeps).toBe(SMALL_CONFIG.maxSweeps);
++    expect(manifest.penaltyStrength).toBe(CALIBRATION_SCHEMA_V1.penalty.strength);
++
++    const fixture = loadTrainingFixture();
++    expect(manifest.trainingFixture.manifestSha256).toBe(fixture.manifestSha256);
++    expect(manifest.trainingFixture.incidentId).toBe(fixture.manifest.incidentId);
++
++    const objective = buildTrainingObjective(fixture, CALIBRATION_SCHEMA_V1);
++    const recomputed = await objective(manifest.candidate);
++    expect(recomputed).toEqual(manifest.objective);
++  }, 30_000);
++
++  it('the candidate manifest round-trips through strict parsing and its id matches its canonical content', () => {
++    const { manifest } = a;
++    const roundTripped = parseCandidateParameterManifest(JSON.parse(JSON.stringify(manifest)));
++    expect(roundTripped).toEqual(manifest);
++  });
++
++  it('the training report discloses training-only scope honestly (no cross-validation / held-out claim)', () => {
++    const { report } = a;
++    expect(report.scope).toContain('n=1 training fire');
++    expect(report.scope.toLowerCase()).toContain('no cross-validation claim');
++    expect(report.candidateId).toMatch(/^cal1-[a-f0-9]{24}$/);
++  });
++
++  it('the sensitivity table has exactly one row per schema parameter, each with the schema\'s perturbation fraction recorded', () => {
++    const { sensitivity } = a;
++    expect(sensitivity).toHaveLength(CALIBRATION_SCHEMA_V1.parameters.length);
++    expect(sensitivity.map((row) => row.parameterId).sort()).toEqual(CALIBRATION_SCHEMA_V1.parameters.map((p) => p.id).sort());
++    for (const row of sensitivity) expect(row.perturbationFraction).toBe(SMALL_CONFIG.sensitivityPerturbationFraction);
++  });
++
++  it('`npm run calibrate` runs end-to-end and its stdout is three canonical JSON documents matching a direct runCalibration() call', async () => {
++    // `scripts/calibrate.ts` accepts an optional 3rd argv as a JSON-encoded
++    // CalibrationRunConfig override, used ONLY here so the one real
++    // subprocess-spawning end-to-end test stays fast; `npm run calibrate`
++    // with no extra argv is untouched and still uses production defaults.
++    const { stdout } = await execFileAsync(
++      'node',
++      ['scripts/run.mjs', 'scripts/calibrate.ts', JSON.stringify(SMALL_CONFIG)],
++      { cwd: REPO_ROOT, encoding: 'utf8', timeout: 60_000, maxBuffer: 16 * 1024 * 1024 },
++    );
++    const lines = stdout.trim().split('\n');
++    expect(lines).toHaveLength(3);
++    const [cliManifest, cliReport, cliSensitivity] = lines.map((line) => JSON.parse(line));
++    expect(cliManifest).toEqual(a.manifest);
++    expect(cliReport).toEqual(a.report);
++    expect(cliSensitivity).toEqual(a.sensitivity);
++  }, 60_000);
++});
+diff --git a/src/engine/__tests__/calibration/schema.test.ts b/src/engine/__tests__/calibration/schema.test.ts
+new file mode 100644
+index 0000000..b599635
+--- /dev/null
++++ b/src/engine/__tests__/calibration/schema.test.ts
+@@ -0,0 +1,91 @@
++import { describe, expect, it } from 'vitest';
++import { FactorRegistry, type SpreadFactor } from '../../factors';
++import {
++  CALIBRATION_SCHEMA_V1,
++  CalibrationSchemaError,
++  clampToParameterBounds,
++  findParameter,
++  parseCalibrationSchema,
++} from '../../calibration/schema';
++
++function syntheticFactor(id: string): SpreadFactor {
++  return { id, label: id, description: 'test', source: { name: 'test', mode: 'synthetic' }, defaultWeight: 1, influence: () => 1 };
++}
++
++describe('T15 calibration schema', () => {
++  it('declares exactly 5 scalars: spreadScale + one weight per registered factor (wind/slope/fuel/moisture)', () => {
++    expect(CALIBRATION_SCHEMA_V1.parameters).toHaveLength(5);
++    expect(CALIBRATION_SCHEMA_V1.parameters.map((p) => p.id)).toEqual([
++      'spreadScale', 'factorWeight:wind', 'factorWeight:slope', 'factorWeight:fuel', 'factorWeight:moisture',
++    ]);
++  });
++
++  it('searches spreadScale log-scale within [0.5, 2], strictly inside completeProfile.ts\'s (0, 100] domain', () => {
++    const spreadScale = findParameter(CALIBRATION_SCHEMA_V1, 'spreadScale');
++    expect(spreadScale.scale).toBe('log');
++    expect(spreadScale.bounds).toEqual({ min: 0.5, max: 2 });
++    expect(spreadScale.default).toBe(1);
++    // completeProfile.ts: `tuning.spreadScale <= 0 || tuning.spreadScale > 100` throws — calibration bounds sit strictly inside.
++    expect(spreadScale.bounds.min).toBeGreaterThan(0);
++    expect(spreadScale.bounds.max).toBeLessThanOrEqual(100);
++  });
++
++  it('bounds every factorWeight parameter to [0, 1], identical to FactorRegistry.setWeight\'s runtime clamp — proven behaviorally', () => {
++    for (const parameter of CALIBRATION_SCHEMA_V1.parameters) {
++      if (parameter.kind !== 'factorWeight') continue;
++      expect(parameter.bounds).toEqual({ min: 0, max: 1 });
++    }
++    const registry = new FactorRegistry();
++    registry.register(syntheticFactor('probe'));
++    registry.setWeight('probe', 5.7);
++    expect(registry.list()[0].weight).toBe(1);
++    registry.setWeight('probe', -3.2);
++    expect(registry.list()[0].weight).toBe(0);
++    registry.setWeight('probe', 0.42);
++    expect(registry.list()[0].weight).toBe(0.42);
++  });
++
++  it('records maxSpreadProb and every cited literature constant as fixed, with citations, never as a calibratable parameter', () => {
++    expect(CALIBRATION_SCHEMA_V1.parameters.some((p) => p.id === 'maxSpreadProb')).toBe(false);
++    const fixedIds = CALIBRATION_SCHEMA_V1.fixedConstants.map((entry) => entry.id);
++    expect(fixedIds).toContain('maxSpreadProb');
++    expect(fixedIds).toContain('rothermelSurfaceFireModel');
++    expect(fixedIds).toContain('byramFlameLength');
++    expect(fixedIds).toContain('vanWagnerCrownInitiation');
++    expect(fixedIds).toContain('albiniEmberTransport');
++    for (const entry of CALIBRATION_SCHEMA_V1.fixedConstants) expect(entry.citation.length).toBeGreaterThan(10);
++  });
++
++  it('clamps out-of-bounds proposals and reports whether clamping occurred', () => {
++    const spreadScale = findParameter(CALIBRATION_SCHEMA_V1, 'spreadScale');
++    expect(clampToParameterBounds(spreadScale, 10)).toEqual({ value: 2, clamped: true });
++    expect(clampToParameterBounds(spreadScale, 0.1)).toEqual({ value: 0.5, clamped: true });
++    expect(clampToParameterBounds(spreadScale, 1.3)).toEqual({ value: 1.3, clamped: false });
++  });
++
++  it('round-trips through strict canonical-JSON parsing (exactKeys pattern)', () => {
++    const roundTripped = parseCalibrationSchema(JSON.parse(JSON.stringify(CALIBRATION_SCHEMA_V1)));
++    expect(roundTripped).toEqual(CALIBRATION_SCHEMA_V1);
++  });
++
++  it('rejects a schema document with an unsupported field (exactKeys)', () => {
++    const withExtra = { ...JSON.parse(JSON.stringify(CALIBRATION_SCHEMA_V1)), extra: true };
++    expect(() => parseCalibrationSchema(withExtra)).toThrow(CalibrationSchemaError);
++  });
++
++  it('rejects a parameter whose default lies outside its own bounds', () => {
++    const malformed = JSON.parse(JSON.stringify(CALIBRATION_SCHEMA_V1));
++    malformed.parameters[0].default = 999;
++    expect(() => parseCalibrationSchema(malformed)).toThrow(/within bounds/);
++  });
++
++  it('rejects a log-scale parameter with a non-positive lower bound', () => {
++    const malformed = JSON.parse(JSON.stringify(CALIBRATION_SCHEMA_V1));
++    malformed.parameters[0].bounds.min = 0;
++    expect(() => parseCalibrationSchema(malformed)).toThrow(/positive/);
++  });
++
++  it('findParameter throws for an unknown id', () => {
++    expect(() => findParameter(CALIBRATION_SCHEMA_V1, 'nope')).toThrow(CalibrationSchemaError);
++  });
++});
+diff --git a/src/engine/__tests__/storeCalibration.test.ts b/src/engine/__tests__/storeCalibration.test.ts
+new file mode 100644
+index 0000000..14b11d6
+--- /dev/null
++++ b/src/engine/__tests__/storeCalibration.test.ts
+@@ -0,0 +1,89 @@
++import { beforeAll, describe, expect, it, vi } from 'vitest';
++import { IDBFactory } from 'fake-indexeddb';
++
++vi.mock('../data/usgs3dep', () => ({
++  usgs3depElevation: (onStatus?: (status: { mode: 'ready'; detail: string }) => void) => ({
++    id: 'elevation-test',
++    source: { name: 'test elevation', mode: 'live' as const },
++    fill(grid: { elevation: Float32Array }) {
++      grid.elevation.fill(500);
++      onStatus?.({ mode: 'ready', detail: '100% test coverage' });
++    },
++  }),
++}));
++vi.mock('../data/landfire', () => ({
++  landfireFuel: () => ({
++    id: 'fuel-test',
++    source: { name: 'test fuel', mode: 'synthetic' as const },
++    fill(grid: { fuel: Uint8Array }) { grid.fuel.fill(102); },
++  }),
++}));
++vi.mock('../data/liveDeadFuelMoisture', () => ({
++  liveDeadFuelMoisture: () => ({
++    id: 'moisture-test',
++    source: { name: 'test moisture', mode: 'synthetic' as const },
++    fill(grid: { deadFuelMoisture1hPct: Float32Array; deadFuelMoisture10hPct: Float32Array; deadFuelMoisture100hPct: Float32Array }) {
++      grid.deadFuelMoisture1hPct.fill(6);
++      grid.deadFuelMoisture10hPct.fill(7);
++      grid.deadFuelMoisture100hPct.fill(8);
++    },
++  }),
++}));
++vi.mock('../data/landfireEvt', () => ({
++  landfireEvt: (onStatus?: (status: { mode: 'ready'; detail: string; eligibleCells: number; uncalibratedCells: number }) => void) => ({
++    id: 'evt-test',
++    source: { name: 'test EVT', mode: 'live' as const },
++    fill(grid: { evt: Int16Array }) {
++      grid.evt.fill(7035);
++      onStatus?.({ mode: 'ready', detail: '100% test coverage', eligibleCells: grid.evt.length, uncalibratedCells: 0 });
++    },
++  }),
++}));
++vi.mock('../data/landfireCbh', () => ({
++  landfireCbh: (onStatus?: (status: { mode: 'ready'; detail: string; coveredBurnableCells: number }) => void) => ({
++    id: 'cbh-test',
++    source: { name: 'test CBH', mode: 'live' as const },
++    fill(grid: { canopyBaseHeightM: Float32Array }) {
++      grid.canopyBaseHeightM.fill(5);
++      onStatus?.({ mode: 'ready', detail: '100% test coverage · MIXED-VINTAGE', coveredBurnableCells: grid.canopyBaseHeightM.length });
++    },
++  }),
++}));
++
++import { getEngine, useSimStore, waitForGeneration } from '../../state/store';
++
++beforeAll(async () => {
++  Object.defineProperty(globalThis, 'indexedDB', { value: new IDBFactory(), configurable: true });
++  await getEngine().ready;
++  await waitForGeneration();
++});
++
++describe('T15 store: spreadScale provenance origin', () => {
++  it('starts as literature — no adopted calibration manifest is shipped in v1', () => {
++    expect(useSimStore.getState().spreadScaleOrigin).toEqual({ kind: 'literature' });
++    expect(useSimStore.getState().factorOrigins).toEqual({});
++  });
++
++  it('flips to manual the moment the operator moves the ROS scale slider, and the value actually changes', async () => {
++    const before = useSimStore.getState().spreadScale;
++    useSimStore.getState().setSpreadScale(before + 0.3);
++    await waitForGeneration();
++    const state = useSimStore.getState();
++    expect(state.spreadScaleOrigin).toEqual({ kind: 'manual' });
++    expect(state.spreadScale).toBeCloseTo(before + 0.3, 6);
++  });
++
++  it('stays manual across an unrelated regeneration (origin persists independent of generation lifecycle)', async () => {
++    useSimStore.getState().rerollSeed();
++    await waitForGeneration();
++    expect(useSimStore.getState().spreadScaleOrigin).toEqual({ kind: 'manual' });
++  });
++
++  it('setFactorWeight on a non-registered factor id is a no-op and does not flip any origin (production registry is empty — factors: [])', async () => {
++    const before = useSimStore.getState().factorOrigins;
++    useSimStore.getState().setFactorWeight('wind', 0.2);
++    await Promise.resolve();
++    expect(useSimStore.getState().factorOrigins).toEqual(before);
++    expect(useSimStore.getState().factors).toEqual([]);
++  });
++});
+diff --git a/src/engine/calibration/adoptedManifest.ts b/src/engine/calibration/adoptedManifest.ts
+new file mode 100644
+index 0000000..99706d4
+--- /dev/null
++++ b/src/engine/calibration/adoptedManifest.ts
+@@ -0,0 +1,25 @@
++/**
++ * T15 — THE single adoption point. A fitted candidate becomes the active
++ * default ONLY by replacing this constant in a reviewed commit whose message
++ * (or an accompanying adoption record produced by
++ * `scripts/seedCalibrationAdoption.ts`) records the candidate manifest hash
++ * and the old/new one-shot held-out scores that satisfied `adoptionGate.ts`.
++ *
++ * A single data-carried reference (not scattered constant edits) keeps the
++ * badge and the adopted manifest id coupled: `store.ts` reads this constant
++ * once at generation-default-resolution time, so the SimulationPanel/
++ * FactorsPanel origin badges and the actual default `spreadScale`/factor
++ * weights can never drift apart.
++ *
++ * `null` — the v1 shipped state — means no candidate has been adopted: every
++ * default and every badge stays literature, and engine behavior is
++ * byte-for-byte unchanged from pre-calibration (T15 card's "No-adoption
++ * regression" acceptance criterion).
++ */
++export interface AdoptedCalibrationManifest {
++  readonly id: string;
++  /** paramId -> value, using the same ids as `CALIBRATION_SCHEMA_V1` (`spreadScale`, `factorWeight:wind`, …). */
++  readonly candidate: Readonly<Record<string, number>>;
++}
++
++export const ADOPTED_CALIBRATION_MANIFEST: AdoptedCalibrationManifest | null = null;
+diff --git a/src/engine/calibration/adoptionGate.ts b/src/engine/calibration/adoptionGate.ts
+new file mode 100644
+index 0000000..4af6fd2
+--- /dev/null
++++ b/src/engine/calibration/adoptionGate.ts
+@@ -0,0 +1,57 @@
++/**
++ * T15 — adoption gate: the ONLY logic allowed to decide whether a fitted
++ * candidate may replace literature defaults. Pure function over already-
++ * computed scores (never loads fixtures itself — the one-shot held-out
++ * evaluation happens exactly once, in `scripts/seedCalibrationAdoption.ts`,
++ * which is the only script permitted to import T7's `loadCatalog()`).
++ *
++ * Reuses T7's `evaluateHeldOutRatchet` read-only; no forked ratchet logic.
++ * "Improvement" mirrors T7's own tighten-only philosophy
++ * (`proposeTightenedHeldOutRatchet`): every independent metric must be at
++ * least as good as the prior held-out score, with at least one strictly
++ * better — a single-metric trade-off (e.g. better IoU, worse arrival) is not
++ * adoptable.
++ */
++import { evaluateHeldOutRatchet } from '../validation/ratchet';
++import type { HeldOutRatchet, ReplayScores } from '../validation/types';
++
++export interface AdoptionRecord {
++  readonly candidateManifestId: string;
++  readonly oldHeldOutScores: ReplayScores;
++  readonly newHeldOutScores: ReplayScores;
++}
++
++export interface AdoptionEvaluation {
++  readonly adoptable: boolean;
++  readonly improved: boolean;
++  readonly ratchetPassed: boolean;
++  readonly reasons: readonly string[];
++}
++
++function noHeldOutRegression(old: ReplayScores, next: ReplayScores): boolean {
++  return (
++    next.macroIou >= old.macroIou &&
++    next.macroSymmetricMeanBoundaryDistanceM <= old.macroSymmetricMeanBoundaryDistanceM &&
++    next.arrival.meanIntervalExceedanceMinutes <= old.arrival.meanIntervalExceedanceMinutes &&
++    next.arrival.withinIntervalFraction >= old.arrival.withinIntervalFraction
++  );
++}
++
++function strictlyBetterSomewhere(old: ReplayScores, next: ReplayScores): boolean {
++  return (
++    next.macroIou > old.macroIou ||
++    next.macroSymmetricMeanBoundaryDistanceM < old.macroSymmetricMeanBoundaryDistanceM ||
++    next.arrival.meanIntervalExceedanceMinutes < old.arrival.meanIntervalExceedanceMinutes ||
++    next.arrival.withinIntervalFraction > old.arrival.withinIntervalFraction
++  );
++}
++
++/** Requires held-out improvement (no metric regresses, at least one strictly improves) AND ratchet bounds still passing. */
++export function evaluateAdoptionCandidate(record: AdoptionRecord, ratchet: HeldOutRatchet): AdoptionEvaluation {
++  const ratchetResult = evaluateHeldOutRatchet(record.newHeldOutScores, ratchet);
++  const improved = noHeldOutRegression(record.oldHeldOutScores, record.newHeldOutScores) && strictlyBetterSomewhere(record.oldHeldOutScores, record.newHeldOutScores);
++  const reasons: string[] = [];
++  if (!improved) reasons.push('candidate does not improve every held-out metric (no regression allowed) with at least one strict improvement');
++  if (!ratchetResult.passed) reasons.push(...ratchetResult.failures);
++  return { adoptable: improved && ratchetResult.passed, improved, ratchetPassed: ratchetResult.passed, reasons };
++}
+diff --git a/src/engine/calibration/candidate.ts b/src/engine/calibration/candidate.ts
+new file mode 100644
+index 0000000..fd7d763
+--- /dev/null
++++ b/src/engine/calibration/candidate.ts
+@@ -0,0 +1,77 @@
++/**
++ * T15 — candidate parameter manifest: the byte-reproducible artifact
++ * `npm run calibrate` emits. Deliberately carries NO wall-clock timestamp —
++ * determinism (two runs from identical inputs emit byte-identical output) is
++ * an acceptance criterion, and a capture time would break it for no benefit
++ * (unlike RunManifest, this is a candidate for review, not a played run).
++ *
++ * Objective reproducibility: every field the objective needs to be
++ * recomputed exactly is recorded here (fixture hash, penalty strength, seed,
++ * iteration budget) — see `runCalibration.test.ts`'s recompute-and-match
++ * test.
++ */
++import { createHash } from 'node:crypto';
++import { canonicalJson } from '../data/runManifest';
++
++export class CandidateManifestError extends Error {
++  constructor(message: string) {
++    super(message);
++    this.name = 'CandidateManifestError';
++  }
++}
++
++export interface CandidateParameterManifestDraft {
++  readonly schemaVersion: 1;
++  readonly seed: number;
++  readonly maxSweeps: number;
++  readonly penaltyStrength: number;
++  readonly trainingFixture: { readonly incidentId: string; readonly manifestSha256: string };
++  readonly candidate: Readonly<Record<string, number>>;
++  readonly objective: { readonly trainingLoss: number; readonly penalty: number; readonly total: number };
++  readonly trajectory: readonly { readonly sweep: number; readonly theta: Readonly<Record<string, number>>; readonly objective: number }[];
++  readonly clampedProposals: number;
++  readonly sweepsUsed: number;
++  readonly boundarySuspect: readonly string[];
++}
++
++export interface CandidateParameterManifest extends CandidateParameterManifestDraft {
++  /** `cal1-<24 lowercase hex>`, derived from the canonical JSON of every other field. */
++  readonly id: string;
++}
++
++const DRAFT_KEYS = [
++  'schemaVersion', 'seed', 'maxSweeps', 'penaltyStrength', 'trainingFixture', 'candidate',
++  'objective', 'trajectory', 'clampedProposals', 'sweepsUsed', 'boundarySuspect',
++] as const;
++
++/** Deterministic id: sha256 of the canonical draft, truncated — same convention as RunManifest/EnsembleManifest ids. */
++export function finalizeCandidateManifest(draft: CandidateParameterManifestDraft): CandidateParameterManifest {
++  const digest = createHash('sha256').update(canonicalJson(draft)).digest('hex');
++  return { ...draft, id: `cal1-${digest.slice(0, 24)}` };
++}
++
++function record(value: unknown, label: string): Record<string, unknown> {
++  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new CandidateManifestError(`${label} is malformed`);
++  return value as Record<string, unknown>;
++}
++
++function exactKeys(value: Record<string, unknown>, keys: readonly string[], label: string): void {
++  const actual = Object.keys(value).sort();
++  const expected = [...keys].sort();
++  if (actual.length !== expected.length || actual.some((key, index) => key !== expected[index])) {
++    throw new CandidateManifestError(`${label} has unsupported or missing fields`);
++  }
++}
++
++/** Strict parser (exactKeys pattern) that also re-derives and checks the id, matching the repo-wide manifest convention. */
++export function parseCandidateParameterManifest(value: unknown): CandidateParameterManifest {
++  const source = record(value, 'candidate manifest');
++  exactKeys(source, [...DRAFT_KEYS, 'id'], 'candidate manifest');
++  if (source.schemaVersion !== 1) throw new CandidateManifestError('candidate manifest schemaVersion must be 1');
++  if (typeof source.id !== 'string' || !/^cal1-[a-f0-9]{24}$/.test(source.id)) throw new CandidateManifestError('candidate manifest id is malformed');
++  const { id: _id, ...draftFields } = source;
++  const draft = draftFields as unknown as CandidateParameterManifestDraft;
++  const expected = finalizeCandidateManifest(draft);
++  if (expected.id !== source.id) throw new CandidateManifestError('candidate manifest id does not match its canonical content');
++  return { ...draft, id: source.id };
++}
+diff --git a/src/engine/calibration/objective.ts b/src/engine/calibration/objective.ts
+new file mode 100644
+index 0000000..14761d7
+--- /dev/null
++++ b/src/engine/calibration/objective.ts
+@@ -0,0 +1,92 @@
++/**
++ * T15 — training objective: T7's replay metrics scalarized into one loss,
++ * plus an L2 penalty toward literature defaults (overfitting guard at n=1
++ * training fire — see the T15 card's "Reporting honesty" decision).
++ *
++ * `buildTrainingObjective` is the ONLY place calibration code touches T7's
++ * training fixture, via `trainingFixture.ts` + `replayAdapter.ts`. It memoizes
++ * the (expensive) replay by `spreadScale`: `factorWeight:*` parameters do not
++ * reach `runHeadlessReplay` at all (T7's replay hardcodes `factors: []`,
++ * and no wind/slope/fuel/moisture `SpreadFactor` is registered anywhere in
++ * this repo — see schema.ts's header comment), so re-replaying for a
++ * factor-weight-only perturbation would be wasted, identical work.
++ */
++import type { ReplayScores } from '../validation/types';
++import { scoreTrainingReplay } from './replayAdapter';
++import { clampToParameterBounds, type CalibrationParameterSpec, type CalibrationSchema } from './schema';
++import type { TrainingFixture } from './trainingFixture';
++
++export interface ObjectiveBreakdown {
++  readonly trainingLoss: number;
++  readonly penalty: number;
++  readonly total: number;
++}
++
++/**
++ * Sum of four normalized error terms (each 0 at a perfect match): 1 − macro
++ * IoU, mean boundary distance in grid cells, mean arrival exceedance in
++ * ticks, and 1 − within-interval arrival fraction. A deliberately
++ * transparent, untuned scalarization — not a literature-validated composite
++ * score (T7's own `ReplayScores` keeps every metric independent for exactly
++ * this reason).
++ */
++export function trainingLossFromScores(scores: ReplayScores, cellSizeM: number, tickMinutes: number): number {
++  return (
++    (1 - scores.macroIou) +
++    scores.macroSymmetricMeanBoundaryDistanceM / cellSizeM +
++    scores.arrival.meanIntervalExceedanceMinutes / tickMinutes +
++    (1 - scores.arrival.withinIntervalFraction)
++  );
++}
++
++function normalizedDeviation(parameter: CalibrationParameterSpec, value: number): number {
++  if (parameter.scale === 'log') {
++    const lo = Math.log(parameter.bounds.min);
++    const hi = Math.log(parameter.bounds.max);
++    return (Math.log(value) - Math.log(parameter.default)) / (hi - lo);
++  }
++  return (value - parameter.default) / (parameter.bounds.max - parameter.bounds.min);
++}
++
++/** L2 penalty toward literature defaults, normalized per-parameter by its bound range so no scalar dominates by unit alone. */
++export function l2Penalty(theta: Readonly<Record<string, number>>, schema: CalibrationSchema): number {
++  let sumSquares = 0;
++  for (const parameter of schema.parameters) {
++    const deviation = normalizedDeviation(parameter, theta[parameter.id]);
++    sumSquares += deviation * deviation;
++  }
++  return schema.penalty.strength * sumSquares;
++}
++
++export type Objective = (theta: Readonly<Record<string, number>>) => Promise<ObjectiveBreakdown>;
++
++/** Clamps every parameter in `theta` into schema bounds; returns the clamped vector plus which ids required clamping. */
++export function clampTheta(theta: Readonly<Record<string, number>>, schema: CalibrationSchema): { theta: Record<string, number>; clampedIds: readonly string[] } {
++  const clampedTheta: Record<string, number> = {};
++  const clampedIds: string[] = [];
++  for (const parameter of schema.parameters) {
++    const { value, clamped } = clampToParameterBounds(parameter, theta[parameter.id]);
++    clampedTheta[parameter.id] = value;
++    if (clamped) clampedIds.push(parameter.id);
++  }
++  return { theta: clampedTheta, clampedIds };
++}
++
++/** Builds the training objective bound to one fixture + schema. Out-of-bounds proposals are clamped before scoring. */
++export function buildTrainingObjective(fixture: TrainingFixture, schema: CalibrationSchema): Objective {
++  const replayLossCache = new Map<number, number>();
++  async function trainingLossForSpreadScale(spreadScale: number): Promise<number> {
++    const cached = replayLossCache.get(spreadScale);
++    if (cached !== undefined) return cached;
++    const scores = await scoreTrainingReplay(fixture, spreadScale);
++    const loss = trainingLossFromScores(scores, fixture.manifest.grid.cellSizeM, fixture.manifest.tickMinutes);
++    replayLossCache.set(spreadScale, loss);
++    return loss;
++  }
++  return async (theta) => {
++    const { theta: clamped } = clampTheta(theta, schema);
++    const trainingLoss = await trainingLossForSpreadScale(clamped.spreadScale);
++    const penalty = l2Penalty(clamped, schema);
++    return { trainingLoss, penalty, total: trainingLoss + penalty };
++  };
++}
+diff --git a/src/engine/calibration/optimizer.ts b/src/engine/calibration/optimizer.ts
+new file mode 100644
+index 0000000..aca3cfe
+--- /dev/null
++++ b/src/engine/calibration/optimizer.ts
+@@ -0,0 +1,123 @@
++/**
++ * T15 — deterministic, derivative-free coordinate pattern search (Hooke-
++ * Jeeves family). Every parameter is searched in a normalized unit interval
++ * [0, 1] (log-mapped for `scale: 'log'` parameters, linear otherwise) so
++ * step sizes are comparable across parameters of very different physical
++ * scale. `seed` fixes the (otherwise irrelevant to correctness) coordinate
++ * visiting order, so a changed seed yields a different but still fully
++ * deterministic trajectory, per the T15 card's "fixed seed" requirement.
++ *
++ * No RNG drives the search itself — coordinate moves are accepted only when
++ * they strictly improve the objective — so results are reproducible byte-
++ * for-byte given identical inputs (`runCalibration.test.ts` proves this).
++ */
++import { mulberry32 } from '../rng';
++import type { CalibrationParameterSpec } from './schema';
++
++export interface OptimizerConfig {
++  readonly seed: number;
++  readonly maxSweeps: number;
++  readonly initialStepFraction: number;
++  readonly stepShrinkFactor: number;
++  readonly minStepFraction: number;
++}
++
++export interface TrajectoryPoint {
++  readonly sweep: number;
++  readonly theta: Readonly<Record<string, number>>;
++  readonly objective: number;
++}
++
++export interface OptimizerResult {
++  readonly theta: Record<string, number>;
++  readonly objective: number;
++  readonly trajectory: readonly TrajectoryPoint[];
++  readonly clampedProposals: number;
++  readonly sweepsUsed: number;
++  /** Parameter ids whose final normalized position sits within 1e-6 of a bound — flagged suspect, per the T15 card. */
++  readonly boundarySuspect: readonly string[];
++}
++
++function normalize(parameter: CalibrationParameterSpec, value: number): number {
++  if (parameter.scale === 'log') {
++    const lo = Math.log(parameter.bounds.min);
++    const hi = Math.log(parameter.bounds.max);
++    return (Math.log(value) - lo) / (hi - lo);
++  }
++  return (value - parameter.bounds.min) / (parameter.bounds.max - parameter.bounds.min);
++}
++
++function denormalize(parameter: CalibrationParameterSpec, u: number): number {
++  const clampedU = Math.min(1, Math.max(0, u));
++  if (parameter.scale === 'log') {
++    const lo = Math.log(parameter.bounds.min);
++    const hi = Math.log(parameter.bounds.max);
++    return Math.exp(lo + clampedU * (hi - lo));
++  }
++  return parameter.bounds.min + clampedU * (parameter.bounds.max - parameter.bounds.min);
++}
++
++function toTheta(parameters: readonly CalibrationParameterSpec[], u: readonly number[]): Record<string, number> {
++  const theta: Record<string, number> = {};
++  parameters.forEach((parameter, index) => {
++    theta[parameter.id] = denormalize(parameter, u[index]);
++  });
++  return theta;
++}
++
++/** Deterministic Fisher-Yates over [0, count) seeded by `seed`; fixes the per-sweep coordinate visiting order. */
++function seededOrder(count: number, seed: number): readonly number[] {
++  const order = Array.from({ length: count }, (_, index) => index);
++  const rng = mulberry32(seed >>> 0);
++  for (let i = order.length - 1; i > 0; i--) {
++    const j = Math.floor(rng() * (i + 1));
++    [order[i], order[j]] = [order[j], order[i]];
++  }
++  return order;
++}
++
++export async function runDerivativeFreeSearch(
++  parameters: readonly CalibrationParameterSpec[],
++  initialTheta: Readonly<Record<string, number>>,
++  objective: (theta: Readonly<Record<string, number>>) => Promise<number>,
++  config: OptimizerConfig,
++): Promise<OptimizerResult> {
++  if (parameters.length === 0) throw new Error('optimizer requires at least one parameter');
++  const order = seededOrder(parameters.length, config.seed);
++  let u = parameters.map((parameter) => Math.min(1, Math.max(0, normalize(parameter, initialTheta[parameter.id]))));
++  let currentTheta = toTheta(parameters, u);
++  let currentObjective = await objective(currentTheta);
++  const trajectory: TrajectoryPoint[] = [{ sweep: 0, theta: currentTheta, objective: currentObjective }];
++
++  let step = config.initialStepFraction;
++  let clampedProposals = 0;
++  let sweep = 0;
++  while (sweep < config.maxSweeps && step >= config.minStepFraction) {
++    sweep++;
++    let improvedThisSweep = false;
++    for (const index of order) {
++      for (const direction of [1, -1] as const) {
++        const raw = u[index] + direction * step;
++        const proposed = Math.min(1, Math.max(0, raw));
++        if (proposed !== raw) clampedProposals++;
++        if (proposed === u[index]) continue;
++        const trial = u.slice();
++        trial[index] = proposed;
++        const theta = toTheta(parameters, trial);
++        const candidateObjective = await objective(theta);
++        if (candidateObjective < currentObjective) {
++          u = trial;
++          currentObjective = candidateObjective;
++          currentTheta = theta;
++          improvedThisSweep = true;
++          break;
++        }
++      }
++    }
++    trajectory.push({ sweep, theta: currentTheta, objective: currentObjective });
++    if (!improvedThisSweep) step *= config.stepShrinkFactor;
++  }
++
++  const boundarySuspect = parameters.filter((_, index) => u[index] <= 1e-6 || u[index] >= 1 - 1e-6).map((parameter) => parameter.id);
++  return { theta: currentTheta, objective: currentObjective, trajectory, clampedProposals, sweepsUsed: sweep, boundarySuspect };
++}
+diff --git a/src/engine/calibration/provenance.ts b/src/engine/calibration/provenance.ts
+new file mode 100644
+index 0000000..14164f1
+--- /dev/null
++++ b/src/engine/calibration/provenance.ts
+@@ -0,0 +1,47 @@
++/**
++ * T15 — provenance badges for calibratable parameters (SimulationPanel's
++ * spreadScale slider, FactorsPanel's per-factor weight sliders). Mirrors
++ * envEffects.ts's declared-effect-to-badge convention: one small pure
++ * mapping shared by every control, never a per-control literal.
++ */
++export type ParameterOrigin =
++  | { readonly kind: 'literature' }
++  | { readonly kind: 'fitted'; readonly manifestId: string }
++  | { readonly kind: 'manual' };
++
++export const LITERATURE_ORIGIN: ParameterOrigin = { kind: 'literature' };
++export const MANUAL_ORIGIN: ParameterOrigin = { kind: 'manual' };
++
++/** Badge text: LITERATURE | FITTED·<manifest-id> | MANUAL, per the T15 card. */
++export function originBadgeText(origin: ParameterOrigin): string {
++  switch (origin.kind) {
++    case 'literature':
++      return 'LITERATURE';
++    case 'fitted':
++      return `FITTED·${origin.manifestId.slice(0, 12)}`;
++    case 'manual':
++      return 'MANUAL';
++  }
++}
++
++export function originBadgeClass(origin: ParameterOrigin): string {
++  switch (origin.kind) {
++    case 'literature':
++      return 'badge-literature';
++    case 'fitted':
++      return 'badge-fitted';
++    case 'manual':
++      return 'badge-manual';
++  }
++}
++
++export function originBadgeTooltip(origin: ParameterOrigin): string {
++  switch (origin.kind) {
++    case 'literature':
++      return 'Literature-default value; not fitted or manually overridden.';
++    case 'fitted':
++      return `Adopted from calibration candidate manifest ${origin.manifestId} (npm run calibrate). See the adoption commit for the recorded held-out comparison.`;
++    case 'manual':
++      return 'Manually overridden by the operator; no longer tracks literature or fitted provenance until reset.';
++  }
++}
+diff --git a/src/engine/calibration/replayAdapter.ts b/src/engine/calibration/replayAdapter.ts
+new file mode 100644
+index 0000000..0910bad
+--- /dev/null
++++ b/src/engine/calibration/replayAdapter.ts
+@@ -0,0 +1,66 @@
++/**
++ * T15 — thin adapter over T7's `src/engine/validation/` primitives. Reuses
++ * `runHeadlessReplay`, `rasterizeBurnedExtent`, and `scoreTimestampedReplay`
++ * unchanged (read-only); the only new code here is I/O glue to read the
++ * training fixture's pinned arrays off disk and to allow an overridable
++ * `spreadScale`, which T7's own `scripts/historicalFixtures.ts#scoreFixture`
++ * does not expose. No metric or manifest definition is forked — every score
++ * is computed by T7's `scoreTimestampedReplay`.
++ */
++import { readFileSync } from 'node:fs';
++import { join } from 'node:path';
++import { rasterizeBurnedExtent } from '../validation/raster';
++import { runHeadlessReplay, type PinnedEngineInputs } from '../validation/replay';
++import { scoreTimestampedReplay } from '../validation/score';
++import type { ReplayScores } from '../validation/types';
++import type { TrainingFixture } from './trainingFixture';
++
++function readFloat32(path: string, expectedLength: number, label: string): Float32Array {
++  const bytes = readFileSync(path);
++  if (bytes.length !== expectedLength * 4) throw new Error(`${label} has ${bytes.length} bytes, expected ${expectedLength * 4}`);
++  return new Float32Array(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
++}
++
++/** Replays the training fixture through the ordinary SimulationEngine at a candidate spreadScale and scores it via T7's metrics. */
++export async function scoreTrainingReplay(fixture: TrainingFixture, spreadScale: number): Promise<ReplayScores> {
++  const { manifest, root } = fixture;
++  const size = manifest.grid.rows * manifest.grid.cols;
++  const elevationM = readFloat32(join(root, manifest.inputs.terrain.path), size, 'elevation');
++  const fuelBytes = readFileSync(join(root, manifest.inputs.fuel.path));
++  if (fuelBytes.length !== size) throw new Error(`fuel has ${fuelBytes.length} bytes, expected ${size}`);
++  const moisture = readFloat32(join(root, manifest.inputs.moisture.path), 3 * size, 'moisture');
++  const weather = JSON.parse(readFileSync(join(root, manifest.inputs.weather.path), 'utf8')) as {
++    constant: { windSpeedMps: number; windFromDeg: number; relHumidityPct: number; airTempC: number };
++  };
++
++  const inputs: PinnedEngineInputs = {
++    elevationM,
++    fuelModel: new Uint8Array(fuelBytes.buffer.slice(fuelBytes.byteOffset, fuelBytes.byteOffset + fuelBytes.byteLength)),
++    moisture1hPct: moisture.subarray(0, size),
++    moisture10hPct: moisture.subarray(size, 2 * size),
++    moisture100hPct: moisture.subarray(2 * size, 3 * size),
++    environment: weather.constant,
++  };
++
++  const startedAtMs = Date.parse(manifest.ignitionTime);
++  const horizonMs = Date.parse(manifest.replayHorizon);
++  const snapshotTimesMs = manifest.observed.map((observation) => Date.parse(observation.timestamp));
++  const replay = await runHeadlessReplay(
++    {
++      grid: { rows: manifest.grid.rows, cols: manifest.grid.cols, cellSizeM: manifest.grid.cellSizeM, bbox: manifest.grid.bbox, seed: manifest.seed },
++      tuning: { minutesPerTick: manifest.tickMinutes, spreadScale },
++      ignition: manifest.ignitionCell,
++      startedAtMs,
++      snapshotTimesMs,
++      bbox: manifest.grid.bbox,
++    },
++    inputs,
++  );
++
++  const observedRasters = manifest.observed.map((observation, index) => ({
++    timestampMs: snapshotTimesMs[index],
++    raster: rasterizeBurnedExtent(manifest.grid, observation.geometry),
++  }));
++  const predictedRasters = replay.snapshots.map((snapshot) => ({ timestampMs: snapshot.timestampMs, raster: snapshot.raster }));
++  return scoreTimestampedReplay(predictedRasters, observedRasters, manifest.grid.cellSizeM, replay.arrivalMs, horizonMs);
++}
+diff --git a/src/engine/calibration/report.ts b/src/engine/calibration/report.ts
+new file mode 100644
+index 0000000..f9b236e
+--- /dev/null
++++ b/src/engine/calibration/report.ts
+@@ -0,0 +1,47 @@
++/**
++ * T15 — training report: the honesty-required companion to the candidate
++ * manifest. States its scope explicitly (one training fire, no held-out
++ * comparison, no cross-validation claim) — mirrors T7's report.ts pattern
++ * (`HISTORICAL_BENCHMARK_SCOPE`) but for the training-only calibration run.
++ */
++import type { CandidateParameterManifest } from './candidate';
++
++const SCOPE = 'Single-training-fire calibration objective (Northern California Douglas-fir historical replay, T7 fixture "hirz-2018"). No cross-validation claim: n=1 training fire. This report is training-objective + sensitivity only; it makes no held-out claim. Held-out improvement is evaluated exactly once, only as part of an explicit adoption record (see adoptionGate.ts).' as const;
++
++export interface CalibrationTrainingReport {
++  readonly schemaVersion: 1;
++  readonly scope: typeof SCOPE;
++  readonly candidateId: string;
++  readonly trainingIncidentId: string;
++  readonly objective: { readonly trainingLoss: number; readonly penalty: number; readonly total: number };
++  readonly sweepsUsed: number;
++  readonly clampedProposals: number;
++  readonly boundarySuspect: readonly string[];
++}
++
++export function buildCalibrationTrainingReport(manifest: CandidateParameterManifest): CalibrationTrainingReport {
++  return {
++    schemaVersion: 1,
++    scope: SCOPE,
++    candidateId: manifest.id,
++    trainingIncidentId: manifest.trainingFixture.incidentId,
++    objective: manifest.objective,
++    sweepsUsed: manifest.sweepsUsed,
++    clampedProposals: manifest.clampedProposals,
++    boundarySuspect: manifest.boundarySuspect,
++  };
++}
++
++export function stableMachineReport(value: unknown): string {
++  return `${JSON.stringify(value)}\n`;
++}
++
++export function conciseHumanSummary(report: CalibrationTrainingReport): string {
++  const suspect = report.boundarySuspect.length === 0 ? 'no parameters landed on a bound' : `boundary-suspect: ${report.boundarySuspect.join(', ')}`;
++  return [
++    `CALIBRATE ${report.candidateId} · training ${report.trainingIncidentId}`,
++    `objective total ${report.objective.total.toFixed(6)} (training loss ${report.objective.trainingLoss.toFixed(6)} + L2 penalty ${report.objective.penalty.toFixed(6)})`,
++    `${report.sweepsUsed} sweeps, ${report.clampedProposals} clamped proposals, ${suspect}`,
++    report.scope,
++  ].join('\n');
++}
+diff --git a/src/engine/calibration/runCalibration.ts b/src/engine/calibration/runCalibration.ts
+new file mode 100644
+index 0000000..e231ea6
+--- /dev/null
++++ b/src/engine/calibration/runCalibration.ts
+@@ -0,0 +1,81 @@
++/**
++ * T15 — top-level offline calibration orchestrator. `scripts/calibrate.ts`
++ * calls this directly (no extra logic between them beyond stdout
++ * formatting), and so do the determinism/recovery/reproducibility tests —
++ * matching T7's own direct-import test convention (no CLI subprocess
++ * spawning needed to prove correctness).
++ */
++import { finalizeCandidateManifest, type CandidateParameterManifest } from './candidate';
++import { buildTrainingObjective } from './objective';
++import { runDerivativeFreeSearch, type OptimizerConfig } from './optimizer';
++import { buildCalibrationTrainingReport, type CalibrationTrainingReport } from './report';
++import { CALIBRATION_SCHEMA_V1, type CalibrationSchema } from './schema';
++import { buildSensitivityTable, type SensitivityRow } from './sensitivity';
++import { loadTrainingFixture } from './trainingFixture';
++
++export interface CalibrationRunConfig {
++  readonly seed: number;
++  readonly maxSweeps: number;
++  readonly initialStepFraction: number;
++  readonly stepShrinkFactor: number;
++  readonly minStepFraction: number;
++  readonly sensitivityPerturbationFraction: number;
++}
++
++/**
++ * Production defaults for `npm run calibrate`. Tests that only need to prove
++ * determinism/recovery/reproducibility (not fit quality) pass a smaller
++ * `maxSweeps` to keep the real-fixture replay cost bounded — the algorithm
++ * exercised is identical either way.
++ */
++export const DEFAULT_CALIBRATION_RUN_CONFIG: CalibrationRunConfig = {
++  seed: 20180809, // Hirz Fire ignition date (2018-08-09) — arbitrary but fixed and traceable, not tuned.
++  maxSweeps: 20,
++  initialStepFraction: 0.25,
++  stepShrinkFactor: 0.5,
++  minStepFraction: 0.01,
++  sensitivityPerturbationFraction: 0.05,
++};
++
++export interface CalibrationRunResult {
++  readonly manifest: CandidateParameterManifest;
++  readonly report: CalibrationTrainingReport;
++  readonly sensitivity: readonly SensitivityRow[];
++}
++
++export async function runCalibration(
++  config: CalibrationRunConfig = DEFAULT_CALIBRATION_RUN_CONFIG,
++  schema: CalibrationSchema = CALIBRATION_SCHEMA_V1,
++): Promise<CalibrationRunResult> {
++  const fixture = loadTrainingFixture();
++  const objective = buildTrainingObjective(fixture, schema);
++  const scalarObjective = async (theta: Readonly<Record<string, number>>) => (await objective(theta)).total;
++
++  const initialTheta = Object.fromEntries(schema.parameters.map((parameter) => [parameter.id, parameter.default]));
++  const optimizerConfig: OptimizerConfig = {
++    seed: config.seed,
++    maxSweeps: config.maxSweeps,
++    initialStepFraction: config.initialStepFraction,
++    stepShrinkFactor: config.stepShrinkFactor,
++    minStepFraction: config.minStepFraction,
++  };
++  const optimized = await runDerivativeFreeSearch(schema.parameters, initialTheta, scalarObjective, optimizerConfig);
++  const finalBreakdown = await objective(optimized.theta);
++  const sensitivity = await buildSensitivityTable(schema, optimized.theta, finalBreakdown.total, scalarObjective, config.sensitivityPerturbationFraction);
++
++  const manifest = finalizeCandidateManifest({
++    schemaVersion: 1,
++    seed: config.seed,
++    maxSweeps: config.maxSweeps,
++    penaltyStrength: schema.penalty.strength,
++    trainingFixture: { incidentId: fixture.manifest.incidentId, manifestSha256: fixture.manifestSha256 },
++    candidate: optimized.theta,
++    objective: finalBreakdown,
++    trajectory: optimized.trajectory,
++    clampedProposals: optimized.clampedProposals,
++    sweepsUsed: optimized.sweepsUsed,
++    boundarySuspect: optimized.boundarySuspect,
++  });
++  const report = buildCalibrationTrainingReport(manifest);
++  return { manifest, report, sensitivity };
++}
+diff --git a/src/engine/calibration/schema.ts b/src/engine/calibration/schema.ts
+new file mode 100644
+index 0000000..2952ff2
+--- /dev/null
++++ b/src/engine/calibration/schema.ts
+@@ -0,0 +1,195 @@
++/**
++ * T15 — versioned, bounded calibratable-parameter schema.
++ *
++ * Calibratable set v1 (5 scalars, per the T15 card): the global ROS scale
++ * plus one blending weight per registered spread factor (wind/slope/fuel/
++ * moisture). `maxSpreadProb` is explicitly EXCLUDED — it doubles as the
++ * CFL-style front-speed ceiling (types.ts `SimTuning.maxSpreadProb`), a
++ * physics guard rather than a fit parameter — and every cited literature
++ * constant in rothermel.ts/crown.ts/spotting.ts stays fixed (see
++ * `CALIBRATION_FIXED_CONSTANTS`).
++ *
++ * Architectural note (read the code, not just the card): the production
++ * factor registry is empty (`store.ts` constructs every engine generation
++ * with `factors: []`, and `completeProfile.ts`'s `SUPPORTED_FACTOR_IDS` is
++ * `[]`), and T7's headless replay harness (`validation/replay.ts`) also
++ * hardcodes `factors: []`. No `wind`/`slope`/`fuel`/`moisture` `SpreadFactor`
++ * is registered anywhere today — those inputs already flow into Rothermel
++ * directly, not through `FactorRegistry`. The four `factorWeight:*`
++ * parameters below are still declared (bounds identical to
++ * `FactorRegistry.setWeight`'s runtime clamp) so the schema, the adoption
++ * machinery, and the provenance badges are ready the moment a real factor is
++ * registered; until then the training objective is structurally incapable of
++ * being sensitive to them (see `objective.ts`), and the optimizer honestly
++ * reports that in the sensitivity table rather than fabricating a gradient.
++ */
++import { BYRAM_1959_FLAME_LENGTH_CITATION } from '../rothermel';
++import { VAN_WAGNER_1977_CITATION } from '../crown';
++
++export class CalibrationSchemaError extends Error {
++  constructor(message: string) {
++    super(message);
++    this.name = 'CalibrationSchemaError';
++  }
++}
++
++export type CalibrationParameterKind = 'spreadScale' | 'factorWeight';
++
++export interface CalibrationParameterBounds {
++  readonly min: number;
++  readonly max: number;
++}
++
++export interface CalibrationParameterSpec {
++  /** Unique within the schema; `spreadScale` or `factorWeight:<factorId>`. */
++  readonly id: string;
++  readonly kind: CalibrationParameterKind;
++  /** Present only for `kind: 'factorWeight'`; the `FactorRegistry`/`FactorView` id this weight would bind to. */
++  readonly factorId?: string;
++  readonly bounds: CalibrationParameterBounds;
++  /** How the optimizer parameterizes the search interior — spreadScale is searched log-uniform. */
++  readonly scale: 'linear' | 'log';
++  /** Literature default; also the L2 penalty's anchor. */
++  readonly default: number;
++  readonly provenance: 'literature';
++}
++
++export interface CalibrationFixedConstant {
++  readonly id: string;
++  readonly citation: string;
++}
++
++export interface CalibrationSchema {
++  readonly version: 1;
++  readonly parameters: readonly CalibrationParameterSpec[];
++  /** L2 penalty strength toward literature defaults, recorded so the objective is reproducible from the schema alone. */
++  readonly penalty: { readonly strength: number };
++  readonly fixedConstants: readonly CalibrationFixedConstant[];
++}
++
++export const CALIBRATION_FIXED_CONSTANTS: readonly CalibrationFixedConstant[] = [
++  {
++    id: 'maxSpreadProb',
++    citation: 'SimTuning.maxSpreadProb (types.ts) is the CFL-style front-speed ceiling — a physics guard bounding the fastest representable front, fixed independent of calibration, not a literature-fit target.',
++  },
++  {
++    id: 'rothermelSurfaceFireModel',
++    citation: 'Rothermel (1972) USDA Forest Service Research Paper INT-115 surface-fire spread model, with Albini (1976) FIREMOD weighting corrections and the Scott & Burgan (2005) RMRS-GTR-153 40-fuel-model catalog (rothermel.ts). Every coefficient is a published literature constant; none is a calibration target.',
++  },
++  { id: 'byramFlameLength', citation: BYRAM_1959_FLAME_LENGTH_CITATION },
++  { id: 'vanWagnerCrownInitiation', citation: VAN_WAGNER_1977_CITATION },
++  {
++    id: 'albiniEmberTransport',
++    citation: 'Albini (1983) INT-RP-309 Table 4 ember-transport coefficients (spotting.ts ALBINI_SURFACE_FUEL_METADATA).',
++  },
++];
++
++const FACTOR_WEIGHT_IDS = ['wind', 'slope', 'fuel', 'moisture'] as const;
++
++/**
++ * spreadScale bounds sit strictly inside CompleteProfileConfiguration's
++ * validity domain (0, 100] (completeProfile.ts: `tuning.spreadScale <= 0 ||
++ * tuning.spreadScale > 100`) and are searched log-scale per the T15 card.
++ * factorWeight bounds are identical to `FactorRegistry.setWeight`'s runtime
++ * clamp (`Math.max(0, Math.min(1, weight))`, factors.ts) — proven by test.
++ */
++export const CALIBRATION_SCHEMA_V1: CalibrationSchema = Object.freeze({
++  version: 1,
++  parameters: Object.freeze([
++    Object.freeze({ id: 'spreadScale', kind: 'spreadScale', bounds: Object.freeze({ min: 0.5, max: 2 }), scale: 'log', default: 1, provenance: 'literature' }),
++    // default 0.5, not 1: FactorRegistry's `defaultWeight: 1` convention is a
++    // per-implementation choice (see factors.ts's SpreadFactor docstring
++    // example), not a literature constant for a not-yet-implemented factor.
++    // Sitting the calibration schema's "literature default" AT the [0,1]
++    // bound would make the L2 penalty always pull an unmoved parameter onto
++    // a bound, permanently defeating "boundary-landing fits are flagged in
++    // the report" as a real signal.
++    ...FACTOR_WEIGHT_IDS.map((factorId) =>
++      Object.freeze({ id: `factorWeight:${factorId}`, kind: 'factorWeight', factorId, bounds: Object.freeze({ min: 0, max: 1 }), scale: 'linear', default: 0.5, provenance: 'literature' }),
++    ),
++  ]) as readonly CalibrationParameterSpec[],
++  penalty: Object.freeze({ strength: 0.05 }),
++  fixedConstants: CALIBRATION_FIXED_CONSTANTS,
++});
++
++function record(value: unknown, label: string): Record<string, unknown> {
++  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new CalibrationSchemaError(`${label} is malformed`);
++  return value as Record<string, unknown>;
++}
++
++function exactKeys(value: Record<string, unknown>, keys: readonly string[], label: string): void {
++  const actual = Object.keys(value).sort();
++  const expected = [...keys].sort();
++  if (actual.length !== expected.length || actual.some((key, index) => key !== expected[index])) {
++    throw new CalibrationSchemaError(`${label} has unsupported or missing fields`);
++  }
++}
++
++function finiteNumber(value: unknown, label: string): number {
++  if (typeof value !== 'number' || !Number.isFinite(value)) throw new CalibrationSchemaError(`${label} must be a finite number`);
++  return value;
++}
++
++function parseBounds(value: unknown, label: string): CalibrationParameterBounds {
++  const source = record(value, label);
++  exactKeys(source, ['min', 'max'], label);
++  const min = finiteNumber(source.min, `${label}.min`);
++  const max = finiteNumber(source.max, `${label}.max`);
++  if (min >= max) throw new CalibrationSchemaError(`${label}.min must be less than ${label}.max`);
++  return { min, max };
++}
++
++function parseParameter(value: unknown, label: string): CalibrationParameterSpec {
++  const source = record(value, label);
++  const kind = source.kind;
++  if (kind !== 'spreadScale' && kind !== 'factorWeight') throw new CalibrationSchemaError(`${label}.kind is invalid`);
++  exactKeys(source, kind === 'factorWeight' ? ['id', 'kind', 'factorId', 'bounds', 'scale', 'default', 'provenance'] : ['id', 'kind', 'bounds', 'scale', 'default', 'provenance'], label);
++  if (typeof source.id !== 'string' || !source.id) throw new CalibrationSchemaError(`${label}.id is required`);
++  if (kind === 'factorWeight' && (typeof source.factorId !== 'string' || !source.factorId)) throw new CalibrationSchemaError(`${label}.factorId is required for factorWeight parameters`);
++  const bounds = parseBounds(source.bounds, `${label}.bounds`);
++  if (source.scale !== 'linear' && source.scale !== 'log') throw new CalibrationSchemaError(`${label}.scale is invalid`);
++  if (source.scale === 'log' && bounds.min <= 0) throw new CalibrationSchemaError(`${label}.bounds.min must be positive for a log-scale parameter`);
++  const value_ = finiteNumber(source.default, `${label}.default`);
++  if (value_ < bounds.min || value_ > bounds.max) throw new CalibrationSchemaError(`${label}.default must lie within bounds`);
++  if (source.provenance !== 'literature') throw new CalibrationSchemaError(`${label}.provenance must be 'literature'`);
++  return kind === 'factorWeight'
++    ? { id: source.id, kind, factorId: source.factorId as string, bounds, scale: source.scale, default: value_, provenance: 'literature' }
++    : { id: source.id, kind, bounds, scale: source.scale, default: value_, provenance: 'literature' };
++}
++
++/** Strict canonical-JSON parser (exactKeys pattern), matching the repo-wide manifest-parsing convention. */
++export function parseCalibrationSchema(value: unknown): CalibrationSchema {
++  const source = record(value, 'schema');
++  exactKeys(source, ['version', 'parameters', 'penalty', 'fixedConstants'], 'schema');
++  if (source.version !== 1) throw new CalibrationSchemaError('schema.version must be 1');
++  if (!Array.isArray(source.parameters) || source.parameters.length === 0) throw new CalibrationSchemaError('schema.parameters must be a non-empty array');
++  const parameters = source.parameters.map((parameter, index) => parseParameter(parameter, `schema.parameters[${index}]`));
++  const ids = new Set(parameters.map((parameter) => parameter.id));
++  if (ids.size !== parameters.length) throw new CalibrationSchemaError('schema.parameters ids must be unique');
++  const penaltySource = record(source.penalty, 'schema.penalty');
++  exactKeys(penaltySource, ['strength'], 'schema.penalty');
++  const strength = finiteNumber(penaltySource.strength, 'schema.penalty.strength');
++  if (strength < 0) throw new CalibrationSchemaError('schema.penalty.strength must be non-negative');
++  if (!Array.isArray(source.fixedConstants)) throw new CalibrationSchemaError('schema.fixedConstants must be an array');
++  const fixedConstants = source.fixedConstants.map((entry, index) => {
++    const label = `schema.fixedConstants[${index}]`;
++    const entrySource = record(entry, label);
++    exactKeys(entrySource, ['id', 'citation'], label);
++    if (typeof entrySource.id !== 'string' || !entrySource.id) throw new CalibrationSchemaError(`${label}.id is required`);
++    if (typeof entrySource.citation !== 'string' || !entrySource.citation) throw new CalibrationSchemaError(`${label}.citation is required`);
++    return { id: entrySource.id, citation: entrySource.citation };
++  });
++  return { version: 1, parameters, penalty: { strength }, fixedConstants };
++}
++
++export function findParameter(schema: CalibrationSchema, id: string): CalibrationParameterSpec {
++  const parameter = schema.parameters.find((candidate) => candidate.id === id);
++  if (!parameter) throw new CalibrationSchemaError(`unknown calibration parameter '${id}'`);
++  return parameter;
++}
++
++/** Clamps a raw value into a parameter's bounds; returns whether clamping was necessary (an out-of-bounds proposal). */
++export function clampToParameterBounds(parameter: CalibrationParameterSpec, value: number): { value: number; clamped: boolean } {
++  const clamped = Math.min(parameter.bounds.max, Math.max(parameter.bounds.min, value));
++  return { value: clamped, clamped: clamped !== value };
++}
+diff --git a/src/engine/calibration/sensitivity.ts b/src/engine/calibration/sensitivity.ts
+new file mode 100644
+index 0000000..0264866
+--- /dev/null
++++ b/src/engine/calibration/sensitivity.ts
+@@ -0,0 +1,65 @@
++/**
++ * T15 — one-at-a-time ± perturbation sensitivity table around the candidate,
++ * per the T15 card's "Reporting honesty" decision (no cross-validation claim
++ * at n=1 training fire; sensitivity is the honest substitute).
++ */
++import type { CalibrationParameterSpec, CalibrationSchema } from './schema';
++
++export interface SensitivityRow {
++  readonly parameterId: string;
++  readonly perturbationFraction: number;
++  readonly baseline: { readonly theta: number; readonly objective: number };
++  readonly minus: { readonly theta: number; readonly objective: number };
++  readonly plus: { readonly theta: number; readonly objective: number };
++  /** True when either perturbation had to clamp at a schema bound (e.g. the candidate already sits near a bound). */
++  readonly boundaryClamped: boolean;
++}
++
++function normalize(parameter: CalibrationParameterSpec, value: number): number {
++  if (parameter.scale === 'log') {
++    const lo = Math.log(parameter.bounds.min);
++    const hi = Math.log(parameter.bounds.max);
++    return (Math.log(value) - lo) / (hi - lo);
++  }
++  return (value - parameter.bounds.min) / (parameter.bounds.max - parameter.bounds.min);
++}
++
++function denormalize(parameter: CalibrationParameterSpec, u: number): number {
++  const clampedU = Math.min(1, Math.max(0, u));
++  if (parameter.scale === 'log') {
++    const lo = Math.log(parameter.bounds.min);
++    const hi = Math.log(parameter.bounds.max);
++    return Math.exp(lo + clampedU * (hi - lo));
++  }
++  return parameter.bounds.min + clampedU * (parameter.bounds.max - parameter.bounds.min);
++}
++
++export async function buildSensitivityTable(
++  schema: CalibrationSchema,
++  candidateTheta: Readonly<Record<string, number>>,
++  candidateObjective: number,
++  objective: (theta: Readonly<Record<string, number>>) => Promise<number>,
++  perturbationFraction: number,
++): Promise<readonly SensitivityRow[]> {
++  const rows: SensitivityRow[] = [];
++  for (const parameter of schema.parameters) {
++    const baseU = normalize(parameter, candidateTheta[parameter.id]);
++    const minusURaw = baseU - perturbationFraction;
++    const plusURaw = baseU + perturbationFraction;
++    const minusU = Math.min(1, Math.max(0, minusURaw));
++    const plusU = Math.min(1, Math.max(0, plusURaw));
++    const minusTheta = { ...candidateTheta, [parameter.id]: denormalize(parameter, minusU) };
++    const plusTheta = { ...candidateTheta, [parameter.id]: denormalize(parameter, plusU) };
++    const minusObjective = await objective(minusTheta);
++    const plusObjective = await objective(plusTheta);
++    rows.push({
++      parameterId: parameter.id,
++      perturbationFraction,
++      baseline: { theta: candidateTheta[parameter.id], objective: candidateObjective },
++      minus: { theta: minusTheta[parameter.id], objective: minusObjective },
++      plus: { theta: plusTheta[parameter.id], objective: plusObjective },
++      boundaryClamped: minusU !== minusURaw || plusU !== plusURaw,
++    });
++  }
++  return rows;
++}
+diff --git a/src/engine/calibration/trainingFixture.ts b/src/engine/calibration/trainingFixture.ts
+new file mode 100644
+index 0000000..1f8d4e0
+--- /dev/null
++++ b/src/engine/calibration/trainingFixture.ts
+@@ -0,0 +1,51 @@
++/**
++ * T15 — the ONLY fixture-loading module the calibration objective/optimizer
++ * path may import. It is structurally incapable of returning held-out data:
++ * it opens exactly one hardcoded manifest path (the committed training
++ * fixture) and never reads, references, or names the held-out fixture's
++ * directory anywhere in this file. This is the "module separation" that
++ * `calibrationHygiene.test.ts` proves (source-text + behavioral), not a
++ * comment-only convention.
++ *
++ * The one-shot held-out comparison required for adoption lives ONLY in
++ * `scripts/seedCalibrationAdoption.ts`, which imports T7's own
++ * `scripts/historicalFixtures.ts` (training + held-out) directly — that
++ * script is never imported by anything under `src/engine/calibration/`.
++ *
++ * Read-only reuse of T7's validation primitives (manifest type/validator);
++ * no forked manifest definition.
++ */
++import { createHash } from 'node:crypto';
++import { readFileSync } from 'node:fs';
++import { join } from 'node:path';
++import { validateHistoricalReplayManifest } from '../validation/manifest';
++import type { HistoricalReplayManifest } from '../validation/types';
++
++export const CALIBRATION_FIXTURE_ROOT = join(process.cwd(), 'src', 'engine', '__fixtures__', 'historical');
++
++/** The single fixture this module can ever load. Committed by T7 with `role: 'training'`. */
++const TRAINING_MANIFEST_RELATIVE_PATH = 'hirz-2018/manifest.json';
++
++export interface TrainingFixture {
++  readonly manifest: HistoricalReplayManifest;
++  /** Directory containing the manifest; relative artifact paths inside it resolve here. */
++  readonly root: string;
++  /** SHA-256 of the committed manifest bytes; pins every referenced artifact hash for the candidate manifest. */
++  readonly manifestSha256: string;
++}
++
++/** Loads and validates the T7 training fixture only. Throws if the committed manifest is not role 'training'. */
++export function loadTrainingFixture(): TrainingFixture {
++  const manifestPath = join(CALIBRATION_FIXTURE_ROOT, TRAINING_MANIFEST_RELATIVE_PATH);
++  const bytes = readFileSync(manifestPath);
++  const manifest = JSON.parse(bytes.toString('utf8')) as HistoricalReplayManifest;
++  validateHistoricalReplayManifest(manifest);
++  if (manifest.role !== 'training') {
++    throw new Error('calibration training fixture must have role training; the committed hirz-2018 manifest changed unexpectedly');
++  }
++  return {
++    manifest,
++    root: join(manifestPath, '..'),
++    manifestSha256: createHash('sha256').update(bytes).digest('hex'),
++  };
++}
+diff --git a/src/state/store.ts b/src/state/store.ts
+index 0ff5443..7cd01d0 100644
+--- a/src/state/store.ts
++++ b/src/state/store.ts
+@@ -18,7 +18,7 @@ import { FBFM40_ALBINI_APPROXIMATION_DISCLOSURE, type EmberEvent } from '../engi
+ import { CROWN_INITIATION_DISCLOSURE, CROWN_MIXED_VINTAGE_PROVENANCE, type CrownThresholdEvent } from '../engine/crown';
+ import { TerrainWindEnvironmentField, type WindFieldMesh, type WindFieldSeries } from '../engine/data/windField';
+ import { preparedWindFieldProvider, WIND_FIELD_PROVIDER_ID, type TerrainWindCaptureInputs, type WindFieldProviderInput } from '../engine/data/windFieldProvider';
+-import { ConstantEnvironmentField, DEFAULT_ENV, REFERENCE_CELL_M, CellState, FUEL_BURNABLE } from '../engine/types';
++import { ConstantEnvironmentField, DEFAULT_ENV, DEFAULT_TUNING, REFERENCE_CELL_M, CellState, FUEL_BURNABLE } from '../engine/types';
+ import type { BBox, EnvironmentField, EnvironmentState, GridConfig, TickStats } from '../engine/types';
+ import { buildElevationColorScale, type ElevationColorScale } from '../ui/elevationLayer';
+ import type { MoistureClass } from '../ui/moistureLayer';
+@@ -35,9 +35,11 @@ import {
+   canonicalDetectionSnapshot, confirmDetections as resolveDetectionConfirm, filterFirmsRows, parseDetectionSnapshot, parseFirmsCsv,
+   type DetectionCandidate, type DetectionFilters, type DetectionSnapshot, type DetectionUnburnableMarker, type FirmsDetectionRow, type FirmsMalformedRow,
+ } from '../engine/data/firmsDetections';
++import { ADOPTED_CALIBRATION_MANIFEST } from '../engine/calibration/adoptedManifest';
++import { LITERATURE_ORIGIN, MANUAL_ORIGIN, type ParameterOrigin } from '../engine/calibration/provenance';
+ 
+ export interface GridInfo { rows: number; cols: number; cellSizeM: number; seed: number; bbox: BBox }
+-export interface FactorView { id: string; label: string; description: string; sourceName: string; sourceMode: SourceMode | EngineStatus; enabled: boolean; weight: number }
++export interface FactorView { id: string; label: string; description: string; sourceName: string; sourceMode: SourceMode | EngineStatus; enabled: boolean; weight: number; origin: ParameterOrigin }
+ export type EnvironmentMode = 'manual' | 'live';
+ export type WeatherStatus = 'idle' | 'loading' | 'live' | 'error';
+ /** `superseded` retains a prior visual run but blocks every state-advancing action. */
+@@ -69,7 +71,7 @@ export type AppMode = 'live' | 'ensemble' | 'detections';
+ export interface SimStore {
+   running: boolean; speedTps: number; stats: TickStats; env: EnvironmentState; risk: RiskIndex;
+   environmentMode: EnvironmentMode; weatherStatus: WeatherStatus; weatherError: string | null; weatherSampleLabel: 'ACTIVE-FRONT MAX' | 'GRID CENTER'; windFieldStatus: 'unavailable' | 'terrain-solved' | 'error'; windFieldDetail: string;
+-  factors: FactorView[]; gridInfo: GridInfo; spreadScale: number; fuelData: FuelDataStatus; elevationData: ElevationDataStatus;
++  factors: FactorView[]; gridInfo: GridInfo; spreadScale: number; spreadScaleOrigin: ParameterOrigin; factorOrigins: Readonly<Record<string, ParameterOrigin>>; fuelData: FuelDataStatus; elevationData: ElevationDataStatus;
+   engineStatus: EngineStatus; engineDetail: string; inputProfile: InputProfileMode; runManifest: RunManifest | null;
+   elevationScale: ElevationColorScale | null; minutesPerTick: number; displayMode: DisplayMode; moistureClass: MoistureClass;
+   /** FIRE OUTPUTS mode (T14): active quantity sub-selector + the currently-hovered cell's exact values (null outside the mode / off-grid). */
+@@ -171,7 +173,17 @@ const profileStorage = new IndexedDbCompleteProfileStore();
+ 
+ function stopTimer(): void { if (timer !== null) { window.clearInterval(timer); timer = null; } }
+ function gridInfoOf(engine: SimulationEngine): GridInfo { const { grid } = engine; return { rows: grid.rows, cols: grid.cols, cellSizeM: grid.cellSizeM, seed: grid.seed, bbox: grid.bbox }; }
+-function factorViews(engine: SimulationEngine, environmentMode: EnvironmentMode): FactorView[] { return engine.registry.list().map((slot) => ({ id: slot.factor.id, label: slot.factor.label, description: slot.factor.description, sourceName: slot.factor.source.name, sourceMode: slot.factor.id === 'wind' || slot.factor.id === 'moisture' ? environmentMode : slot.factor.id === 'slope' && engine.readiness !== 'ready' ? engine.readiness : slot.factor.source.mode, enabled: slot.enabled, weight: slot.weight })); }
++function factorViews(engine: SimulationEngine, environmentMode: EnvironmentMode, factorOrigins: Readonly<Record<string, ParameterOrigin>>): FactorView[] { return engine.registry.list().map((slot) => ({ id: slot.factor.id, label: slot.factor.label, description: slot.factor.description, sourceName: slot.factor.source.name, sourceMode: slot.factor.id === 'wind' || slot.factor.id === 'moisture' ? environmentMode : slot.factor.id === 'slope' && engine.readiness !== 'ready' ? engine.readiness : slot.factor.source.mode, enabled: slot.enabled, weight: slot.weight, origin: factorOrigins[slot.factor.id] ?? LITERATURE_ORIGIN })); }
++/** Initial parameter provenance derived from the single T15 adoption constant — literature/empty when nothing is adopted. */
++function initialParameterOrigins(): { spreadScaleOrigin: ParameterOrigin; factorOrigins: Record<string, ParameterOrigin> } {
++  if (!ADOPTED_CALIBRATION_MANIFEST) return { spreadScaleOrigin: LITERATURE_ORIGIN, factorOrigins: {} };
++  const fitted: ParameterOrigin = { kind: 'fitted', manifestId: ADOPTED_CALIBRATION_MANIFEST.id };
++  const factorOrigins: Record<string, ParameterOrigin> = {};
++  for (const key of Object.keys(ADOPTED_CALIBRATION_MANIFEST.candidate)) {
++    if (key.startsWith('factorWeight:')) factorOrigins[key.slice('factorWeight:'.length)] = fitted;
++  }
++  return { spreadScaleOrigin: 'spreadScale' in ADOPTED_CALIBRATION_MANIFEST.candidate ? fitted : LITERATURE_ORIGIN, factorOrigins };
++}
+ function factorOverrides(engine: SimulationEngine): Record<string, { enabled: boolean; weight: number }> { return Object.fromEntries(engine.registry.list().map((slot) => [slot.factor.id, { enabled: slot.enabled, weight: slot.weight }])); }
+ function configuration(spec: GenerationSpec, engine: SimulationEngine): CompleteProfileConfiguration { return { seed: engine.grid.seed, rows: engine.grid.rows, cols: engine.grid.cols, cellSizeM: engine.grid.cellSizeM, bbox: { ...engine.grid.bbox }, crs: 'EPSG:4326', environment: { ...spec.env }, tuning: { spreadScale: engine.tuning.spreadScale, maxSpreadProb: engine.tuning.maxSpreadProb, minutesPerTick: engine.tuning.minutesPerTick }, factorOverrides: spec.factorOverrides, spottingEnabled: spec.spottingEnabled }; }
+ function expectedProfileConfiguration(spec: GenerationSpec): CompleteProfileConfiguration { return { seed: spec.grid.seed, rows: spec.grid.rows, cols: spec.grid.cols, cellSizeM: spec.grid.cellSizeM, bbox: { ...spec.grid.bbox }, crs: 'EPSG:4326', environment: { ...spec.env }, tuning: { ...spec.tuning }, factorOverrides: spec.factorOverrides, spottingEnabled: spec.spottingEnabled }; }
+@@ -253,7 +265,7 @@ function makeSpec(grid: GridConfig, base?: Generation, patch?: GenerationPatch):
+   const env = { ...(patch?.env ?? base?.spec.env ?? engine?.env ?? DEFAULT_ENV) };
+   /** An explicit `terrainWind: null` patch is a clear; only an absent key inherits the base selection. */
+   const terrainWind = patch !== undefined && 'terrainWind' in patch ? patch.terrainWind ?? null : base?.spec.terrainWind ?? null;
+-  return { grid, env, weather: patch?.weather ?? base?.spec.weather ?? manualWeather(env), terrainWind, tuning: { spreadScale: patch?.tuning?.spreadScale ?? base?.spec.tuning.spreadScale ?? engine?.tuning.spreadScale ?? 1, maxSpreadProb: patch?.tuning?.maxSpreadProb ?? base?.spec.tuning.maxSpreadProb ?? engine?.tuning.maxSpreadProb ?? 1, minutesPerTick: patch?.tuning?.minutesPerTick ?? base?.spec.tuning.minutesPerTick ?? engine?.tuning.minutesPerTick ?? grid.cellSizeM / REFERENCE_CELL_M }, factorOverrides: patch?.factorOverrides ?? (engine ? factorOverrides(engine) : {}), spottingEnabled: patch?.spottingEnabled ?? base?.spec.spottingEnabled ?? engine?.spottingEnabled ?? false, profile: 'live', profileId: null, importedBundle: null };
++  return { grid, env, weather: patch?.weather ?? base?.spec.weather ?? manualWeather(env), terrainWind, tuning: { spreadScale: patch?.tuning?.spreadScale ?? base?.spec.tuning.spreadScale ?? engine?.tuning.spreadScale ?? ADOPTED_CALIBRATION_MANIFEST?.candidate.spreadScale ?? DEFAULT_TUNING.spreadScale, maxSpreadProb: patch?.tuning?.maxSpreadProb ?? base?.spec.tuning.maxSpreadProb ?? engine?.tuning.maxSpreadProb ?? 1, minutesPerTick: patch?.tuning?.minutesPerTick ?? base?.spec.tuning.minutesPerTick ?? engine?.tuning.minutesPerTick ?? grid.cellSizeM / REFERENCE_CELL_M }, factorOverrides: patch?.factorOverrides ?? (engine ? factorOverrides(engine) : {}), spottingEnabled: patch?.spottingEnabled ?? base?.spec.spottingEnabled ?? engine?.spottingEnabled ?? false, profile: 'live', profileId: null, importedBundle: null };
+ }
+ function updatePending(generation: Generation): void {
+   if (!storeCreated || preparing !== generation) return;
+@@ -623,7 +635,7 @@ function publishState(generation: Generation): Partial<SimStore> {
+     windFieldDetail: generation.resolvedTerrainWind ? `WFIELD-1.1 3-D terrain-solved 10 m · ${generation.resolvedTerrainWind.series.frames.length} frames · exact replay` : 'No validated NBM capture selected; ordinary weather is not labelled as raw NBM.',
+     env,
+     risk: computeRisk(env),
+-    factors: factorViews(engine, environmentMode),
++    factors: factorViews(engine, environmentMode, useSimStore.getState().factorOrigins),
+     stats: engine.stats(),
+     gridInfo: gridInfoOf(engine),
+     environmentMode,
+@@ -775,8 +787,9 @@ export const useSimStore = create<SimStore>()((set, get) => {
+       set({ running: false, windFieldStatus: 'error', windFieldDetail: error instanceof Error ? error.message : String(error) });
+     }
+   };
++  const { spreadScaleOrigin: initialSpreadScaleOrigin, factorOrigins: initialFactorOrigins } = initialParameterOrigins();
+   return {
+-    running: false, speedTps: 10, stats: initial.engine.stats(), env: { ...initial.engine.env }, risk: computeRisk(initial.engine.env), environmentMode: 'manual', weatherStatus: 'idle', weatherError: null, weatherSampleLabel: 'GRID CENTER', factors: factorViews(initial.engine, 'manual'), gridInfo: gridInfoOf(initial.engine), spreadScale: initial.engine.tuning.spreadScale, fuelData: initial.fuel, elevationData: initial.elevation, engineStatus: 'loading', engineDetail: statusDetail('loading'), inputProfile: 'live', runManifest: null, elevationScale: null, minutesPerTick: initial.engine.tuning.minutesPerTick, displayMode: 'fuel', moistureClass: '1h', fireOutputQuantity: 'arrival', hoveredFireOutputCell: null, moistureData: initial.moisture, moistureLivePolicy, moistureSnapshots: [], completeProfiles: [], captureStatus: 'idle', captureDetail: '', viewBbox: initial.engine.grid.bbox, spottingEnabled: initial.engine.spottingEnabled, spottingData: initial.spotting, spottingTransportDisclosure: initial.engine.spottingDisclosure, spottingAlbiniApproximationDisclosure: initial.engine.spottingAlbiniApproximationDisclosure, emberEvents: initial.engine.emberEvents.entries(),
++    running: false, speedTps: 10, stats: initial.engine.stats(), env: { ...initial.engine.env }, risk: computeRisk(initial.engine.env), environmentMode: 'manual', weatherStatus: 'idle', weatherError: null, weatherSampleLabel: 'GRID CENTER', factors: factorViews(initial.engine, 'manual', initialFactorOrigins), gridInfo: gridInfoOf(initial.engine), spreadScale: initial.engine.tuning.spreadScale, spreadScaleOrigin: initialSpreadScaleOrigin, factorOrigins: initialFactorOrigins, fuelData: initial.fuel, elevationData: initial.elevation, engineStatus: 'loading', engineDetail: statusDetail('loading'), inputProfile: 'live', runManifest: null, elevationScale: null, minutesPerTick: initial.engine.tuning.minutesPerTick, displayMode: 'fuel', moistureClass: '1h', fireOutputQuantity: 'arrival', hoveredFireOutputCell: null, moistureData: initial.moisture, moistureLivePolicy, moistureSnapshots: [], completeProfiles: [], captureStatus: 'idle', captureDetail: '', viewBbox: initial.engine.grid.bbox, spottingEnabled: initial.engine.spottingEnabled, spottingData: initial.spotting, spottingTransportDisclosure: initial.engine.spottingDisclosure, spottingAlbiniApproximationDisclosure: initial.engine.spottingAlbiniApproximationDisclosure, emberEvents: initial.engine.emberEvents.entries(),
+     windFieldStatus: 'unavailable',
+     windFieldDetail: 'No validated NBM capture selected; terrain-solved mode requires a complete trusted decoded capture.',
+     archiveStatus: 'idle',
+@@ -856,8 +869,8 @@ export const useSimStore = create<SimStore>()((set, get) => {
+       }
+     },
+     setFactorEnabled(id, enabled) { if (!interactive() || !published) return; const overrides = factorOverrides(published.engine); if (!overrides[id]) return; overrides[id] = { ...overrides[id], enabled }; rebuild({ ...published.spec.grid, bbox: { ...published.spec.grid.bbox } }, { factorOverrides: overrides }); },
+-    setFactorWeight(id, weight) { if (!interactive() || !published) return; const overrides = factorOverrides(published.engine); if (!overrides[id]) return; overrides[id] = { ...overrides[id], weight }; rebuild({ ...published.spec.grid, bbox: { ...published.spec.grid.bbox } }, { factorOverrides: overrides }); },
+-    setSpreadScale(scale) { if (!interactive() || !published) return; rebuild({ ...published.spec.grid, bbox: { ...published.spec.grid.bbox } }, { tuning: { spreadScale: scale, maxSpreadProb: published.engine.tuning.maxSpreadProb } }); },
++    setFactorWeight(id, weight) { if (!interactive() || !published) return; const overrides = factorOverrides(published.engine); if (!overrides[id]) return; overrides[id] = { ...overrides[id], weight }; set((state) => ({ factorOrigins: { ...state.factorOrigins, [id]: MANUAL_ORIGIN } })); rebuild({ ...published.spec.grid, bbox: { ...published.spec.grid.bbox } }, { factorOverrides: overrides }); },
++    setSpreadScale(scale) { if (!interactive() || !published) return; set({ spreadScaleOrigin: MANUAL_ORIGIN }); rebuild({ ...published.spec.grid, bbox: { ...published.spec.grid.bbox } }, { tuning: { spreadScale: scale, maxSpreadProb: published.engine.tuning.maxSpreadProb } }); },
+     setDisplayMode(mode) { if ((mode === 'elevation' || mode === 'moisture' || mode === 'outputs') && !published && get().displayMode !== mode) return; if (mode === get().displayMode) return; if (mode !== 'outputs') set({ hoveredFireOutputCell: null }); set({ displayMode: mode }); simEvents.emit('invalidate'); },
+     setMoistureClass(moistureClass) { if (moistureClass !== get().moistureClass) { set({ moistureClass }); simEvents.emit('invalidate'); } },
+     setFireOutputQuantity(quantity) { if (quantity !== get().fireOutputQuantity) { set({ fireOutputQuantity: quantity }); simEvents.emit('invalidate'); } },
+diff --git a/src/styles/global.css b/src/styles/global.css
+index c462597..16fb3bb 100644
+--- a/src/styles/global.css
++++ b/src/styles/global.css
+@@ -545,6 +545,16 @@ input[type='range']::-moz-range-thumb {
+   border-color: rgba(143, 182, 217, 0.4);
+ }
+ 
++.badge-literature {
++  color: var(--ok);
++  border-color: rgba(55, 201, 119, 0.5);
++}
++
++.badge-fitted {
++  color: var(--ember-hi);
++  border-color: rgba(255, 179, 71, 0.45);
++}
++
+ .badge-live {
+   color: var(--ok);
+   border-color: rgba(55, 201, 119, 0.5);
+diff --git a/src/ui/__tests__/FactorsPanelCalibrationBadge.test.ts b/src/ui/__tests__/FactorsPanelCalibrationBadge.test.ts
+new file mode 100644
+index 0000000..1140b8c
+--- /dev/null
++++ b/src/ui/__tests__/FactorsPanelCalibrationBadge.test.ts
+@@ -0,0 +1,54 @@
++import { createElement } from 'react';
++import { renderToStaticMarkup } from 'react-dom/server';
++import { describe, expect, it, vi } from 'vitest';
++import type { ParameterOrigin } from '../../engine/calibration/provenance';
++
++interface TestFactorView {
++  id: string; label: string; description: string; sourceName: string; sourceMode: string;
++  enabled: boolean; weight: number; origin: ParameterOrigin;
++}
++
++const view = vi.hoisted(() => ({
++  state: {
++    factors: [] as TestFactorView[],
++    fuelData: { mode: 'live', detail: 'LANDFIRE ready' },
++    setFactorEnabled: vi.fn(),
++    setFactorWeight: vi.fn(),
++  },
++}));
++vi.mock('../../state/store', () => ({ useSimStore: (selector: (state: typeof view.state) => unknown) => selector(view.state) }));
++import { FactorsPanel } from '../panels/FactorsPanel';
++
++function factor(id: string, origin: ParameterOrigin): TestFactorView {
++  return { id, label: id, description: 'test factor', sourceName: 'test', sourceMode: 'synthetic', enabled: true, weight: 0.5, origin };
++}
++
++describe('T15 FactorsPanel: per-weight provenance badge', () => {
++  it('renders LITERATURE for a literature-default factor weight', () => {
++    view.state.factors = [factor('wind', { kind: 'literature' })];
++    expect(renderToStaticMarkup(createElement(FactorsPanel))).toContain('LITERATURE');
++  });
++
++  it('renders FITTED·<manifest-id> for an adopted fitted factor weight', () => {
++    view.state.factors = [factor('wind', { kind: 'fitted', manifestId: 'cal1-abcdefabcdefabcdefabcdef' })];
++    const markup = renderToStaticMarkup(createElement(FactorsPanel));
++    expect(markup).toContain('FITTED·cal1-abcdef');
++  });
++
++  it('renders MANUAL after an operator moves that factor\'s weight slider', () => {
++    view.state.factors = [factor('wind', { kind: 'manual' })];
++    expect(renderToStaticMarkup(createElement(FactorsPanel))).toContain('MANUAL');
++  });
++
++  it('badges each factor independently — one literature, one fitted, one manual, side by side', () => {
++    view.state.factors = [
++      factor('wind', { kind: 'literature' }),
++      factor('slope', { kind: 'fitted', manifestId: 'cal1-111111111111111111111111' }),
++      factor('fuel', { kind: 'manual' }),
++    ];
++    const markup = renderToStaticMarkup(createElement(FactorsPanel));
++    expect(markup).toContain('LITERATURE');
++    expect(markup).toContain('FITTED·cal1-111111');
++    expect(markup).toContain('MANUAL');
++  });
++});
+diff --git a/src/ui/__tests__/SimulationPanelCalibrationBadge.test.ts b/src/ui/__tests__/SimulationPanelCalibrationBadge.test.ts
+new file mode 100644
+index 0000000..8ceb18f
+--- /dev/null
++++ b/src/ui/__tests__/SimulationPanelCalibrationBadge.test.ts
+@@ -0,0 +1,52 @@
++import { createElement } from 'react';
++import { renderToStaticMarkup } from 'react-dom/server';
++import { describe, expect, it, vi } from 'vitest';
++
++const view = vi.hoisted(() => ({
++  state: {
++    mode: 'live' as const,
++    detectionCandidates: [] as unknown[],
++    gridInfo: { rows: 2, cols: 3, cellSizeM: 30, seed: 1 },
++    spreadScale: 1,
++    spreadScaleOrigin: { kind: 'literature' } as { kind: 'literature' } | { kind: 'fitted'; manifestId: string } | { kind: 'manual' },
++    fuelData: { mode: 'live', detail: 'LANDFIRE ready' },
++    elevationData: { mode: 'ready', detail: '3DEP ready' },
++    moistureData: { mode: 'ready', detail: 'REPLAY retained inputs', replay: true, gridMetValidDayMs: undefined as number | undefined, gridMetAgeMs: undefined as number | undefined },
++    moistureLivePolicy: 'verified' as 'verified' | 'degraded',
++    moistureSnapshots: [],
++    setSpreadScale: vi.fn(),
++    rerollSeed: vi.fn(),
++    captureViewArea: vi.fn(),
++    refreshMoistureSnapshots: vi.fn(),
++    replayMoistureSnapshot: vi.fn(),
++    deleteMoistureSnapshot: vi.fn(),
++    setMoistureLivePolicy: vi.fn(),
++  },
++}));
++vi.mock('../../state/store', () => ({ useSimStore: (selector: (state: typeof view.state) => unknown) => selector(view.state) }));
++import { SimulationPanel } from '../panels/SimulationPanel';
++
++function render(): string {
++  return renderToStaticMarkup(createElement(SimulationPanel));
++}
++
++describe('T15 SimulationPanel: ROS scale provenance badge', () => {
++  it('renders LITERATURE for the literature-default origin', () => {
++    view.state.spreadScaleOrigin = { kind: 'literature' };
++    expect(render()).toContain('LITERATURE');
++  });
++
++  it('renders FITTED·<manifest-id> for an adopted fitted manifest, truncated with the id visible', () => {
++    view.state.spreadScaleOrigin = { kind: 'fitted', manifestId: 'cal1-0123456789abcdef01234567' };
++    const markup = render();
++    expect(markup).toContain('FITTED·cal1-012345');
++    expect(markup).toContain('cal1-0123456789abcdef01234567'); // full id present in the tooltip
++  });
++
++  it('renders MANUAL after the operator moves the slider (manual origin)', () => {
++    view.state.spreadScaleOrigin = { kind: 'manual' };
++    const markup = render();
++    expect(markup).toContain('MANUAL');
++    expect(markup).not.toContain('LITERATURE');
++  });
++});
+diff --git a/src/ui/panels/FactorsPanel.tsx b/src/ui/panels/FactorsPanel.tsx
+index f994e5a..2edc8e9 100644
+--- a/src/ui/panels/FactorsPanel.tsx
++++ b/src/ui/panels/FactorsPanel.tsx
+@@ -1,5 +1,6 @@
+ import { useSimStore } from '../../state/store';
+ import { PUBLIC_SOURCES } from '../../engine/data/sources';
++import { originBadgeClass, originBadgeText, originBadgeTooltip } from '../../engine/calibration/provenance';
+ import { Slider } from '../controls/Slider';
+ import { Toggle } from '../controls/Toggle';
+ 
+@@ -44,6 +45,7 @@ export function FactorsPanel() {
+                 step={0.05}
+                 display={f.weight.toFixed(2)}
+                 disabled={!f.enabled}
++                badge={{ text: originBadgeText(f.origin), className: originBadgeClass(f.origin), title: originBadgeTooltip(f.origin) }}
+                 onChange={(w) => setFactorWeight(f.id, w)}
+               />
+             </div>
+diff --git a/src/ui/panels/SimulationPanel.tsx b/src/ui/panels/SimulationPanel.tsx
+index 8217e50..84f8985 100644
+--- a/src/ui/panels/SimulationPanel.tsx
++++ b/src/ui/panels/SimulationPanel.tsx
+@@ -1,6 +1,7 @@
+ import { useSimStore } from '../../state/store';
+ import { Slider } from '../controls/Slider';
+ import { FBFM40_ALBINI_APPROXIMATION_DISCLOSURE } from '../../engine/spotting';
++import { LITERATURE_ORIGIN, originBadgeClass, originBadgeText, originBadgeTooltip } from '../../engine/calibration/provenance';
+ const UNAVAILABLE_SPOTTING = { mode: 'unavailable' as const, detail: 'LF2024 EVT eligibility unavailable', eligibleCells: 0, uncalibratedCells: 0 };
+ /** Static pointer to the model card's methodology/disclosures/licensing — no bundled markdown renderer. */
+ const MODEL_CARD_URL = 'https://github.com/ecoTechnologygit/wildfire-sim/blob/main/docs/MODEL_CARD.md';
+@@ -11,6 +12,7 @@ export function SimulationPanel() {
+   const detectionCandidateCount = useSimStore((s) => s.detectionCandidates?.length ?? 0);
+   const gridInfo = useSimStore((s) => s.gridInfo);
+   const spreadScale = useSimStore((s) => s.spreadScale);
++  const spreadScaleOrigin = useSimStore((s) => s.spreadScaleOrigin ?? LITERATURE_ORIGIN);
+   const fuelData = useSimStore((s) => s.fuelData);
+   const elevationData = useSimStore((s) => s.elevationData);
+   const moistureData = useSimStore((s) => s.moistureData);
+@@ -257,6 +259,7 @@ export function SimulationPanel() {
+         max={3}
+         step={0.05}
+         display={`×${spreadScale.toFixed(2)}`}
++        badge={{ text: originBadgeText(spreadScaleOrigin), className: originBadgeClass(spreadScaleOrigin), title: originBadgeTooltip(spreadScaleOrigin) }}
+         onChange={setSpreadScale}
+       />
