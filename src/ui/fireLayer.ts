@@ -1,5 +1,5 @@
 import maplibregl from 'maplibre-gl';
-import { CellState, FUEL_GROUPS, FUEL_MODELS } from '../engine/types';
+import { CellState, FUEL_GROUPS, FUEL_MODELS, type BBox } from '../engine/types';
 import type { SimulationEngine } from '../engine/engine';
 import { CrownClassification } from '../engine/crown';
 import type { SimGrid } from '../engine/grid';
@@ -116,6 +116,34 @@ export function writeRasterCell(
 const OPACITY = 0.92;
 const HIDDEN_FLUSH_MS = 150;
 const DEG2RAD = Math.PI / 180;
+
+/** Mercator quad corners + latitude bounds for a bbox — TRIANGLE_STRIP order NW, NE, SW, SE. */
+export interface FireQuadProjection {
+  readonly quad: readonly [number, number, number, number, number, number, number, number];
+  readonly mercWest: number;
+  readonly mercEast: number;
+  readonly latNorth: number;
+  readonly latSouth: number;
+}
+
+/**
+ * Pure projection of a bbox to the fire layer's screen quad + latitude
+ * bounds. Row 0 of the grid (the NORTH edge, see grid.ts) is what the
+ * fragment shader samples at `latNorth` — swapping north/south here
+ * misplaces the raster onto the mirrored latitude.
+ */
+export function projectFireQuad(bbox: BBox): FireQuadProjection {
+  const { west, south, east, north } = bbox;
+  const nw = maplibregl.MercatorCoordinate.fromLngLat({ lng: west, lat: north });
+  const se = maplibregl.MercatorCoordinate.fromLngLat({ lng: east, lat: south });
+  return {
+    quad: [nw.x, nw.y, se.x, nw.y, nw.x, se.y, se.x, se.y],
+    mercWest: nw.x,
+    mercEast: se.x,
+    latNorth: north * DEG2RAD,
+    latSouth: south * DEG2RAD,
+  };
+}
 
 const VERTEX_BODY = `
 in vec2 a_pos;
@@ -290,15 +318,12 @@ export class FireRasterLayer implements maplibregl.CustomLayerInterface {
       this.prevBurning = new Int32Array(grid.size);
     }
     this.prevBurningCount = 0;
-    const { west, south, east, north } = grid.bbox;
-    const nw = maplibregl.MercatorCoordinate.fromLngLat({ lng: west, lat: north });
-    const se = maplibregl.MercatorCoordinate.fromLngLat({ lng: east, lat: south });
-    // TRIANGLE_STRIP: NW, NE, SW, SE
-    this.quad.set([nw.x, nw.y, se.x, nw.y, nw.x, se.y, se.x, se.y]);
-    this.mercWest = nw.x;
-    this.mercEast = se.x;
-    this.latNorth = north * DEG2RAD;
-    this.latSouth = south * DEG2RAD;
+    const projection = projectFireQuad(grid.bbox);
+    this.quad.set(projection.quad);
+    this.mercWest = projection.mercWest;
+    this.mercEast = projection.mercEast;
+    this.latNorth = projection.latNorth;
+    this.latSouth = projection.latSouth;
     this.quadDirty = true;
     this.invalidate();
   }
