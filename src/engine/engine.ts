@@ -170,7 +170,7 @@ export class SimulationEngine {
     this.environmentField.resolveTick(0);
     this.sampleGridCenter(this.env);
     this.spottingEnabled = opts.spottingEnabled ?? false;
-    this.rng = mulberry32(deriveSeed(opts.grid.seed, 0));
+    this.rng = mulberry32(deriveSeed(this.grid.simSeed, 0));
 
     // Attack window per fuel: traversal at the documented 6/7/8% benchmark
     // no-wind/no-slope Rothermel ROS, plus the catalog flaming residence.
@@ -451,7 +451,7 @@ export class SimulationEngine {
         // sequential local stream. Active spotting uses addressed values so its
         // frozen two-phase result is independent of frontier/neighbor ordering.
         const localRandom = spottingActive
-          ? mulberry32At(deriveSeed(deriveSeed(grid.seed, this.tick + 1), (from * grid.size + to) >>> 0))
+          ? mulberry32At(deriveSeed(deriveSeed(grid.simSeed, this.tick + 1), (from * grid.size + to) >>> 0))
           : this.rng();
         if (localRandom < probability) {
           if (this.localProposal[to] === 0 && this.emberProposal[to] === 0) this.proposalTargets.push(to);
@@ -551,7 +551,7 @@ export class SimulationEngine {
         this.emberEvents.push(this.tick, from, -1, 0, intensity, windMps, grid.evt[from]!, EmberCalibrationProvenanceCode.GroupLevelEligibility, EmberEventOutcome.Rejected, EmberDiagnosticReasonCode.InvalidRandomFrontParameters, albiniApproximation.modelCode);
         continue;
       }
-      const emberRng = mulberry32(deriveSeed(deriveSeed(grid.seed, 0x454d4245), ((this.tick + 1) * grid.size + from) >>> 0));
+      const emberRng = mulberry32(deriveSeed(deriveSeed(grid.simSeed, 0x454d4245), ((this.tick + 1) * grid.size + from) >>> 0));
       const count = samplePoisson(expectedEmberCandidates(intensity, grid.cellSizeM, tuning.minutesPerTick * 60), emberRng);
       for (let candidate = 0; candidate < count; candidate++) {
         const distanceM = sampleConditionalRandomFrontDistanceM(parameters, dmaxM, emberRng);
@@ -629,7 +629,7 @@ export class SimulationEngine {
     this.burnedCount = 0;
     this.lastIgnited = 0;
     this.tick = 0;
-    this.rng = mulberry32(deriveSeed(this.grid.seed, 0));
+    this.rng = mulberry32(deriveSeed(this.grid.simSeed, 0));
     this.environmentField.resolveTick(0);
     this.sampleGridCenter(this.env);
     this.emit();

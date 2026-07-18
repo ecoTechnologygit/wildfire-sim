@@ -26,8 +26,17 @@ export interface GridConfig {
   /** Approximate meters per cell edge (cells are ~square by construction). */
   cellSizeM: number;
   bbox: BBox;
-  /** Seed for terrain generation AND the simulation RNG stream. */
+  /** Seed for terrain generation (and the simulation RNG stream when `simSeed` is absent). */
   seed: number;
+  /**
+   * Optional identity split: when present, overrides `seed` for every
+   * simulation-RNG-derived stream (sequential local proposals and
+   * counter-based ember addressing) while terrain generation always keys
+   * off `seed`. Additive — omitting it reproduces today's single-seed
+   * streams bit-for-bit. Lets an ensemble member vary its randomness
+   * without perturbing the shared terrain/input identity.
+   */
+  simSeed?: number;
 }
 
 export const CellState = {

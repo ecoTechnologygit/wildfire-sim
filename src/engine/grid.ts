@@ -39,6 +39,8 @@ export class SimGrid {
   readonly cellSizeM: number;
   readonly bbox: BBox;
   readonly seed: number;
+  /** Simulation-RNG identity: `config.simSeed ?? config.seed` (see `GridConfig.simSeed`). */
+  readonly simSeed: number;
 
   /** CellState per cell. */
   readonly state: Uint8Array;
@@ -81,6 +83,7 @@ export class SimGrid {
     this.cellSizeM = config.cellSizeM;
     this.bbox = config.bbox;
     this.seed = config.seed;
+    this.simSeed = config.simSeed ?? config.seed;
 
     this.state = new Uint8Array(this.size);
     this.fuel = new Uint8Array(this.size);
@@ -141,5 +144,16 @@ export class SimGrid {
     const col = Math.min(this.cols - 1, Math.floor(((lng - west) / (east - west)) * this.cols));
     const row = Math.min(this.rows - 1, Math.floor(((north - lat) / (north - south)) * this.rows));
     return { row, col };
+  }
+
+  /** Geographic center of a cell (flat `row * cols + col` index) — the inverse of `lngLatToCell`. */
+  cellCenterLngLat(cell: number): { lng: number; lat: number } {
+    const row = this.rowOf(cell);
+    const col = this.colOf(cell);
+    const { west, east, south, north } = this.bbox;
+    return {
+      lng: west + ((col + 0.5) / this.cols) * (east - west),
+      lat: north - ((row + 0.5) / this.rows) * (north - south),
+    };
   }
 }
