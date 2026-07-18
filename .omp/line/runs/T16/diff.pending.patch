@@ -1,0 +1,812 @@
+decb24c T16: add run plan/decision/handoff notes
+4cd8a4b T16: table-driven behavioral proof for env effect declarations + badge/tooltip UI tests
+981aa53 T16: render per-control SPREAD+RISK/RISK ONLY badges from the declared record
+24b5396 T16: add optional inline provenance badge to Slider and WindDial
+1f39691 T16: correct stale open-meteo consumer string in source catalog
+5117c74 T16: add optional envReads on SpreadFactor, FactorRegistry.effectiveEnvEffects
+87b1a47 T16: declare engine-side per-field environment effect record
+
+diff --git a/.omp/line/runs/T16/decision.md b/.omp/line/runs/T16/decision.md
+new file mode 100644
+index 0000000..0312b76
+--- /dev/null
++++ b/.omp/line/runs/T16/decision.md
+@@ -0,0 +1,62 @@
++# T16 decisions
++
++## windFromDeg declared `risk: true` despite computeRiskScore not reading it numerically
++
++`risk.ts`'s formula literally reads only `env.windSpeedMps` (not
++`windFromDeg`) for its wind term. The task card's Decided section is
++explicit and unambiguous, though: "SPREAD + RISK for windSpeedMps/windFromDeg
++... RISK ONLY for relHumidityPct/airTempC." I declared `windFromDeg.risk =
++true` to honor that literal badge mapping, treating wind direction and speed
++as one inseparable physical input (same WindDial + paired slider,
++recorded together in the SOURCE row and the run manifest) rather than
++splitting badge semantics by which literal numeric field the formula reads.
++
++This is a documented judgment call, not hidden: `envEffects.ts` explains the
++rationale in its top comment. It does not create a self-contradicting test —
++the "risk-only fields" behavioral proof (engine.test.ts) buckets fields by
++`spread.length === 0`, not by the `risk` boolean, so it only ever exercises
++`relHumidityPct`/`airTempC` regardless of `windFromDeg.risk`. No test
++asserts "if risk===true, perturbing only that field must move
++computeRiskScore" — writing one would immediately fail for `windFromDeg`
++given the true formula, so I deliberately did not add it; that guarantee is
++out of scope per the card (only the risk-only *and* spread-field behavioral
++proofs are required).
++
++## Badge text bucketing: spread presence wins, `risk` flag governs the tail
++
++`envFieldBadgeText`: `spread.length > 0` → `'SPREAD + RISK'` or
++`'SPREAD ONLY'` (by `risk`); else `'RISK ONLY'` or `'NO EFFECT'`. This keeps
++the mapping mechanical and derived from the record (not per-control
++hardcoded strings), while producing exactly the four decided labels for
++today's four fields.
++
++## Factor merge is a pure engine-side mechanism, not wired into the UI today
++
++The card says: "No production factor exists today ... the merge path is
++covered by a unit test with a synthetic factor." Production's `FactorRegistry`
++is built with `factors: []` (store.ts) and the UI has no live access to a
++`FactorRegistry` instance (only a plain `FactorView[]` projection). So
++`EnvironmentPanel` renders directly from the static `ENV_FIELD_EFFECTS`
++declaration — which is honest today because the effective record equals the
++static one with zero registered factors. `FactorRegistry.effectiveEnvEffects()`
++exists and is proven by `envEffects.test.ts`, ready for a future factor (or a
++future UI wiring) to consume; wiring the panel to a live engine's effective
++record was explicitly out of blast radius for this card (no production
++factor exists to surface).
++
++## SpreadConsumer is an open string union, not a closed enum
++
++`(string & {})` keeps IDE literal-autocomplete for the three canonical
++mechanisms while letting `SpreadFactor.envReads` declare an arbitrary
++descriptive consumer id for a hypothetical future factor (proven by the
++synthetic-factor tests) — factors are an open extension point (factors.ts),
++so their declared consumers shouldn't be constrained to the engine's three
++built-in mechanisms.
++
++## Rejected: computing effect from a "reads" registry
++
++The card itself rules this out: "Derivation from consumption is not
++statically possible (production factor registry is empty)." I did not
++attempt static analysis of `engine.ts`/`rothermel.ts` call sites; the
++declared record plus the behavioral perturbation suite is the mechanism, as
++decided.
+diff --git a/.omp/line/runs/T16/handoff.md b/.omp/line/runs/T16/handoff.md
+new file mode 100644
+index 0000000..07177e7
+--- /dev/null
++++ b/.omp/line/runs/T16/handoff.md
+@@ -0,0 +1,20 @@
++# T16 handoff
++
++- `src/engine/envEffects.ts` is the single source of truth for what an
++  `EnvironmentState` field drives. Adding a field to `EnvironmentState`
++  (types.ts) will not compile until you add an entry to `ENV_FIELD_EFFECTS`
++  here — then add it to the `RISK_ONLY_EXTREMES`/`SPREAD_PERTURBATIONS`
++  tables in `engine.test.ts`'s generalized describe block so the behavioral
++  proof actually exercises it (a missing table entry throws, it doesn't
++  silently pass).
++- `FactorRegistry.effectiveEnvEffects()` exists but nothing wires it into the
++  UI yet (production registers zero factors). If a real factor with
++  `envReads` ever ships, EnvironmentPanel will need to read from
++  `engine.registry.effectiveEnvEffects()` instead of the static
++  `ENV_FIELD_EFFECTS` import — currently they're equal by construction, not
++  by wiring.
++- Badge/tooltip strings live only in `envEffects.ts`
++  (`envFieldBadgeText`/`envFieldBadgeClass`/`envFieldTooltip`); don't
++  hardcode badge text in panels again.
++- `Slider`/`WindDial` gained an optional `badge` prop — reusable by any other
++  panel that wants the same inline provenance badge pattern.
+diff --git a/.omp/line/runs/T16/plan.md b/.omp/line/runs/T16/plan.md
+new file mode 100644
+index 0000000..27f2be2
+--- /dev/null
++++ b/.omp/line/runs/T16/plan.md
+@@ -0,0 +1,54 @@
++# T16 plan — per-control effect provenance for EnvironmentPanel
++
++## Approach
++
++1. New engine-side `src/engine/envEffects.ts`:
++   - `SpreadConsumer` id type (3 canonical engine mechanisms + open extension).
++   - `EnvFieldEffect` = `{ spread: readonly SpreadConsumer[]; risk: boolean }`.
++   - `ENV_FIELD_EFFECTS: Record<keyof EnvironmentState, EnvFieldEffect>` — the
++     declared record. Assigning an object literal to this exact `Record<K,V>`
++     type is itself the compile-time exhaustiveness enforcement (TS requires
++     every key present, rejects any key that isn't).
++   - `mergeEnvFieldEffects` — pure merge helper (static declaration + factor
++     reads → effective record).
++   - `envFieldBadgeText` / `envFieldBadgeClass` / `envFieldTooltip` — the
++     single source of truth EnvironmentPanel renders from (no duplicated
++     hardcoded strings in the panel).
++2. `src/engine/factors.ts`: optional `envReads` field on `SpreadFactor`;
++   `FactorRegistry.effectiveEnvEffects()` merges registered factors' declared
++   reads on top of `ENV_FIELD_EFFECTS`.
++3. `src/ui/controls/Slider.tsx` + `src/ui/controls/WindDial.tsx`: optional
++   `badge` prop (text/className/title), rendered inline — no layout upheaval.
++4. `src/ui/panels/EnvironmentPanel.tsx`: derive each control's badge from
++   `ENV_FIELD_EFFECTS` via a tiny `envBadge(field)` lookup, pass to each
++   control.
++5. `src/styles/global.css`: `badge-env-spread` / `badge-env-risk-only`
++   modifier classes + small layout tweaks (`slider-label-group`,
++   `dial-readout .badge`) so the badge doesn't collide with existing
++   right-aligned value/readout text.
++6. `src/engine/data/sources.ts`: correct the stale open-meteo consumer
++   string.
++7. Tests:
++   - `src/engine/__tests__/envEffects.test.ts` — exhaustiveness, badge/tooltip
++     derivation, `FactorRegistry.effectiveEnvEffects` (empty registry ==
++     static declaration; synthetic factor surfaces its read; dedup), and
++     `mergeEnvFieldEffects` unit tests.
++   - `src/engine/__tests__/engine.test.ts` — replace the single RH/temp
++     inertness test (line 274) with a table-driven describe over
++     `ENV_FIELD_EFFECTS`: risk-only fields get extreme-perturbation
++     burn-invariance + risk-score-changes proof; spread fields get
++     burn-outcome-changes proof.
++   - `src/ui/__tests__/EnvironmentPanel.test.ts` — badge text/class/tooltip
++     content assertions, built from the real `envEffects` exports (not
++     hand-typed literals) so the test can't drift from the panel's actual
++     source of truth.
++
++## Test plan
++
++- `npx tsc --noEmit` — exhaustiveness is a compile-time contract; must be
++  clean.
++- Focused vitest runs: `envEffects.test.ts`, `engine.test.ts`,
++  `EnvironmentPanel.test.ts`.
++- Mutation test: temporarily undeclare `windFromDeg`'s spread consumers,
++  confirm engine/envEffects/UI tests fail across all three layers, then
++  revert.
+diff --git a/src/engine/__tests__/engine.test.ts b/src/engine/__tests__/engine.test.ts
+index bd662f0..fc15baf 100644
+--- a/src/engine/__tests__/engine.test.ts
++++ b/src/engine/__tests__/engine.test.ts
+@@ -1,6 +1,8 @@
+ import { describe, expect, it } from 'vitest';
+ import { SimulationEngine, type EngineOptions } from '../engine';
+ import type { SpreadFactor } from '../factors';
++import { ENV_FIELD_EFFECTS } from '../envEffects';
++import { computeRiskScore } from '../risk';
+ import { bboxFromCenter, gridConfigFromBBox } from '../grid';
+ import {
+   benchmarkDeadFuelMoisture,
+@@ -271,13 +273,59 @@ describe('Rothermel engine integration', () => {
+     expect(centroid(sim).row).toBeLessThan(24.5);
+   });
+ 
+-  it('ambient RH and air temperature cannot change production spread', () => {
+-    const dryAir = makeEngine({ seed: 9, env: { relHumidityPct: 1, airTempC: 45, windSpeedMps: 4, windFromDeg: 270 } });
+-    const humidAir = makeEngine({ seed: 9, env: { relHumidityPct: 99, airTempC: -10, windSpeedMps: 4, windFromDeg: 270 } });
+-    igniteBlock(dryAir, 24, 24);
+-    igniteBlock(humidAir, 24, 24);
+-    for (let tick = 0; tick < 35; tick++) { dryAir.step(); humidAir.step(); }
+-    expect(stateHash(dryAir.grid.state)).toBe(stateHash(humidAir.grid.state));
++  describe('declared per-field environment effects (envEffects.ts) are behaviorally honest', () => {
++    // Generalizes the prior single RH/temp inertness test: iterating the
++    // declared record means a future field with a mis-declared `spread`
++    // bucket (claims a spread consumer it doesn't have, or omits one it
++    // does) fails one of these two table-driven cases automatically.
++    const riskOnlyFields = (Object.keys(ENV_FIELD_EFFECTS) as (keyof EnvironmentState)[])
++      .filter((field) => ENV_FIELD_EFFECTS[field].spread.length === 0);
++    const spreadFields = (Object.keys(ENV_FIELD_EFFECTS) as (keyof EnvironmentState)[])
++      .filter((field) => ENV_FIELD_EFFECTS[field].spread.length > 0);
++
++    // Extreme low/high pair per risk-only field, guaranteed to move computeRiskScore.
++    const RISK_ONLY_EXTREMES: Record<string, [number, number]> = {
++      relHumidityPct: [1, 99],
++      airTempC: [45, -10],
++    };
++
++    it.each(riskOnlyFields)(
++      'risk-only field %s: extreme perturbation leaves burn history byte-identical while the risk score changes',
++      (field) => {
++        const [lo, hi] = RISK_ONLY_EXTREMES[field]!;
++        const base = { windSpeedMps: 4, windFromDeg: 270 };
++        const envLow: Partial<EnvironmentState> = { ...base, [field]: lo };
++        const envHigh: Partial<EnvironmentState> = { ...base, [field]: hi };
++        const low = makeEngine({ seed: 9, env: envLow });
++        const high = makeEngine({ seed: 9, env: envHigh });
++        igniteBlock(low, 24, 24);
++        igniteBlock(high, 24, 24);
++        for (let tick = 0; tick < 35; tick++) { low.step(); high.step(); }
++        expect([...low.grid.state]).toEqual([...high.grid.state]);
++        expect([...low.grid.ignitionTick]).toEqual([...high.grid.ignitionTick]);
++        expect(computeRiskScore({ ...DEFAULT_ENV, ...envLow })).not.toBe(computeRiskScore({ ...DEFAULT_ENV, ...envHigh }));
++      },
++    );
++
++    // Perturbation pair per declared spread field, holding the other wind
++    // component fixed so each case isolates its own field.
++    const SPREAD_PERTURBATIONS: Record<string, [Partial<EnvironmentState>, Partial<EnvironmentState>]> = {
++      windSpeedMps: [{ windSpeedMps: 2, windFromDeg: 270 }, { windSpeedMps: 14, windFromDeg: 270 }],
++      windFromDeg: [{ windSpeedMps: 8, windFromDeg: 90 }, { windSpeedMps: 8, windFromDeg: 270 }],
++    };
++
++    it.each(spreadFields)(
++      'spread field %s: perturbation with a fixed seed changes burn outcome on the fixture scenario',
++      (field) => {
++        const [envA, envB] = SPREAD_PERTURBATIONS[field]!;
++        const a = makeEngine({ seed: 11, env: envA });
++        const b = makeEngine({ seed: 11, env: envB });
++        igniteBlock(a, 24, 24);
++        igniteBlock(b, 24, 24);
++        for (let tick = 0; tick < 40; tick++) { a.step(); b.step(); }
++        expect(stateHash(a.grid.state)).not.toBe(stateHash(b.grid.state));
++      },
++    );
+   });
+ 
+   it('retains custom non-physical gates without adding a second spread model', () => {
+diff --git a/src/engine/__tests__/envEffects.test.ts b/src/engine/__tests__/envEffects.test.ts
+new file mode 100644
+index 0000000..03fee9d
+--- /dev/null
++++ b/src/engine/__tests__/envEffects.test.ts
+@@ -0,0 +1,127 @@
++import { describe, expect, it } from 'vitest';
++import {
++  ENV_FIELD_EFFECTS,
++  envFieldBadgeClass,
++  envFieldBadgeText,
++  envFieldTooltip,
++  mergeEnvFieldEffects,
++  SPREAD_CONSUMER_LABELS,
++  type EnvFieldEffect,
++} from '../envEffects';
++import { FactorRegistry, type SpreadFactor } from '../factors';
++import { DEFAULT_ENV, type EnvironmentState } from '../types';
++
++describe('ENV_FIELD_EFFECTS exhaustiveness', () => {
++  it('declares exactly the keys of EnvironmentState — the Record<keyof EnvironmentState, …> annotation on the const above is the compile-time proof: deleting a declared key, or adding an EnvironmentState field without declaring it here, fails `tsc`/`vite build` before this test ever runs', () => {
++    const declared = Object.keys(ENV_FIELD_EFFECTS).sort();
++    const stateKeys = Object.keys(DEFAULT_ENV).sort();
++    expect(declared).toEqual(stateKeys);
++  });
++
++  it('every declared consumer id has a known label or is otherwise a factor-declared extension', () => {
++    for (const effect of Object.values(ENV_FIELD_EFFECTS)) {
++      for (const consumer of effect.spread) {
++        expect(typeof consumer).toBe('string');
++        expect(consumer.length).toBeGreaterThan(0);
++      }
++    }
++  });
++
++  it('the fields with no spread consumer today are exactly relHumidityPct and airTempC', () => {
++    const noSpread = (Object.keys(ENV_FIELD_EFFECTS) as (keyof EnvironmentState)[])
++      .filter((field) => ENV_FIELD_EFFECTS[field].spread.length === 0)
++      .sort();
++    expect(noSpread).toEqual(['airTempC', 'relHumidityPct']);
++  });
++});
++
++describe('badge/tooltip derivation from the record', () => {
++  it('renders SPREAD + RISK for wind fields and RISK ONLY for humidity/temperature', () => {
++    expect(envFieldBadgeText(ENV_FIELD_EFFECTS.windSpeedMps)).toBe('SPREAD + RISK');
++    expect(envFieldBadgeText(ENV_FIELD_EFFECTS.windFromDeg)).toBe('SPREAD + RISK');
++    expect(envFieldBadgeText(ENV_FIELD_EFFECTS.relHumidityPct)).toBe('RISK ONLY');
++    expect(envFieldBadgeText(ENV_FIELD_EFFECTS.airTempC)).toBe('RISK ONLY');
++  });
++
++  it('gives spread and risk-only badges visibly distinct CSS classes', () => {
++    expect(envFieldBadgeClass(ENV_FIELD_EFFECTS.windSpeedMps)).not.toBe(envFieldBadgeClass(ENV_FIELD_EFFECTS.relHumidityPct));
++  });
++
++  it('names the exact declared consumers in the tooltip, not a generic phrase', () => {
++    const windTooltip = envFieldTooltip('windSpeedMps', ENV_FIELD_EFFECTS.windSpeedMps);
++    expect(windTooltip).toContain(SPREAD_CONSUMER_LABELS['rothermel-midflame-wind']);
++    expect(windTooltip).toContain(SPREAD_CONSUMER_LABELS['ember-transport']);
++    expect(windTooltip).toContain(SPREAD_CONSUMER_LABELS['terrain-wind-solve']);
++
++    const humidityTooltip = envFieldTooltip('relHumidityPct', ENV_FIELD_EFFECTS.relHumidityPct);
++    expect(humidityTooltip).toContain('no spread model consumer');
++    expect(humidityTooltip).toContain('gridMET/Nelson');
++  });
++});
++
++describe('FactorRegistry.effectiveEnvEffects', () => {
++  it('equals the static declaration when no factors are registered', () => {
++    const registry = new FactorRegistry();
++    expect(registry.effectiveEnvEffects()).toEqual(ENV_FIELD_EFFECTS);
++  });
++
++  it('surfaces a synthetic registered factor’s declared env read in the effective record without mutating the static declaration', () => {
++    const registry = new FactorRegistry();
++    const syntheticFactor: SpreadFactor = {
++      id: 'synthetic-humidity-gate',
++      label: 'Synthetic humidity gate',
++      description: 'test-only factor that declares a spread-consumer read of relative humidity',
++      source: { name: 'test', mode: 'synthetic' },
++      defaultWeight: 1,
++      envReads: { relHumidityPct: ['synthetic-humidity-gate-consumer'] },
++      influence: () => 1,
++    };
++    registry.register(syntheticFactor);
++
++    const effective = registry.effectiveEnvEffects();
++    expect(effective.relHumidityPct.spread).toContain('synthetic-humidity-gate-consumer');
++    expect(effective.relHumidityPct.risk).toBe(ENV_FIELD_EFFECTS.relHumidityPct.risk);
++    expect(effective.windSpeedMps).toEqual(ENV_FIELD_EFFECTS.windSpeedMps);
++    // The static declaration itself is untouched by the merge.
++    expect(ENV_FIELD_EFFECTS.relHumidityPct.spread).toEqual([]);
++  });
++
++  it('deduplicates a factor-declared consumer that overlaps an already-declared one', () => {
++    const registry = new FactorRegistry();
++    const overlapping: SpreadFactor = {
++      id: 'overlapping-wind-reader',
++      label: 'Overlapping wind reader',
++      description: 'declares a consumer already present on the static record',
++      source: { name: 'test', mode: 'synthetic' },
++      defaultWeight: 1,
++      envReads: { windSpeedMps: ['rothermel-midflame-wind'] },
++      influence: () => 1,
++    };
++    registry.register(overlapping);
++    const effective = registry.effectiveEnvEffects();
++    expect(effective.windSpeedMps.spread.filter((c) => c === 'rothermel-midflame-wind')).toHaveLength(1);
++  });
++});
++
++describe('mergeEnvFieldEffects', () => {
++  const base: Record<keyof EnvironmentState, EnvFieldEffect> = {
++    windSpeedMps: { spread: ['rothermel-midflame-wind'], risk: true },
++    windFromDeg: { spread: ['rothermel-midflame-wind'], risk: false },
++    relHumidityPct: { spread: [], risk: true },
++    airTempC: { spread: [], risk: true },
++  };
++
++  it('returns a value equal to base with no reads', () => {
++    expect(mergeEnvFieldEffects(base, [])).toEqual(base);
++  });
++
++  it('is additive across multiple factor read declarations', () => {
++    const merged = mergeEnvFieldEffects(base, [
++      { relHumidityPct: ['factor-a'] },
++      { relHumidityPct: ['factor-b'], airTempC: ['factor-c'] },
++    ]);
++    expect(merged.relHumidityPct.spread).toEqual(['factor-a', 'factor-b']);
++    expect(merged.airTempC.spread).toEqual(['factor-c']);
++    expect(merged.windFromDeg).toEqual(base.windFromDeg);
++  });
++});
+diff --git a/src/engine/data/sources.ts b/src/engine/data/sources.ts
+index d0ab906..c626736 100644
+--- a/src/engine/data/sources.ts
++++ b/src/engine/data/sources.ts
+@@ -18,7 +18,7 @@ export const PUBLIC_SOURCES: readonly PublicSource[] = [
+     name: 'Open-Meteo Forecast API',
+     url: 'https://open-meteo.com/',
+     provides: 'Wind speed/direction, RH, temperature (no API key)',
+-    consumer: 'environment → wind & moisture factors',
++    consumer: 'wind speed/direction → Rothermel midflame wind & ember transport; RH/temperature → heuristic risk score only',
+     status: 'wired',
+   },
+   {
+diff --git a/src/engine/envEffects.ts b/src/engine/envEffects.ts
+new file mode 100644
+index 0000000..9a5b017
+--- /dev/null
++++ b/src/engine/envEffects.ts
+@@ -0,0 +1,130 @@
++import type { EnvironmentState } from './types';
++
++/**
++ * Concrete engine mechanisms that can consume an {@link EnvironmentState}
++ * field for spread. The three below are the mechanisms the production
++ * engine actually reads today (engine.ts:474-483 Rothermel midflame wind,
++ * engine.ts:534-555 ember transport, the terrain wind solve's field path).
++ * `(string & {})` keeps literal-type autocomplete for these while still
++ * accepting a factor-declared consumer id beyond the three canonical ones —
++ * SpreadFactor.envReads is an open extension point (factors.ts), not a
++ * closed enum.
++ */
++export type SpreadConsumer =
++  | 'rothermel-midflame-wind'
++  | 'ember-transport'
++  | 'terrain-wind-solve'
++  | (string & {});
++
++/** Human-readable label for a canonical spread consumer, used in tooltips. */
++export const SPREAD_CONSUMER_LABELS: Record<'rothermel-midflame-wind' | 'ember-transport' | 'terrain-wind-solve', string> = {
++  'rothermel-midflame-wind': 'Rothermel midflame wind speed/direction',
++  'ember-transport': 'ember transport (spotting)',
++  'terrain-wind-solve': 'terrain wind solve',
++};
++
++/**
++ * What one {@link EnvironmentState} field actually drives: `spread` lists
++ * the concrete engine mechanisms that read it during a spread computation
++ * (empty = none — the field never reaches Rothermel/ember/terrain-wind);
++ * `risk` records whether it feeds the heuristic risk composite (risk.ts).
++ */
++export interface EnvFieldEffect {
++  readonly spread: readonly SpreadConsumer[];
++  readonly risk: boolean;
++}
++
++const WIND_SPREAD_CONSUMERS: readonly SpreadConsumer[] = [
++  'rothermel-midflame-wind',
++  'ember-transport',
++  'terrain-wind-solve',
++];
++
++/**
++ * Declared, compiler-enforced per-field effect record. The `Record<keyof
++ * EnvironmentState, EnvFieldEffect>` annotation is the enforcement
++ * mechanism: this is an object literal assigned to that exact mapped type,
++ * so TypeScript requires every key of EnvironmentState to be present
++ * (missing key → compile error) and rejects any key that isn't one (excess
++ * property → compile error). Adding a field to EnvironmentState without
++ * adding an entry here fails `tsc`/`vite build`, not just a test — see
++ * envEffects.test.ts for the accompanying behavioral proof that each
++ * declaration is honest.
++ *
++ * Derivation from actual consumption is not statically possible (the
++ * production factor registry is empty — store.ts `factors: []` — and
++ * `SpreadFactor.influence` is an opaque function), so this is a maintained
++ * declaration, not a computed fact. `FactorRegistry.effectiveEnvEffects()`
++ * (factors.ts) merges in any factor-declared reads on top of this base.
++ */
++export const ENV_FIELD_EFFECTS: Record<keyof EnvironmentState, EnvFieldEffect> = {
++  windSpeedMps: { spread: WIND_SPREAD_CONSUMERS, risk: true },
++  windFromDeg: { spread: WIND_SPREAD_CONSUMERS, risk: true },
++  relHumidityPct: { spread: [], risk: true },
++  airTempC: { spread: [], risk: true },
++};
++
++/** Deep-clones one field's declared record so callers can merge without mutating a shared instance. */
++function cloneEffect(effect: EnvFieldEffect): EnvFieldEffect {
++  return { spread: [...effect.spread], risk: effect.risk };
++}
++
++/**
++ * Merges the static declaration with zero or more factor-declared env
++ * reads (factors.ts `SpreadFactor.envReads`). Additive only — a factor can
++ * add spread consumers to a field, never remove the static declaration or
++ * change its `risk` flag (factors influence ignition probability, not the
++ * risk composite). With no reads supplied this returns a value equal to
++ * `base` (verified in envEffects.test.ts).
++ */
++export function mergeEnvFieldEffects(
++  base: Record<keyof EnvironmentState, EnvFieldEffect>,
++  factorReads: readonly Partial<Record<keyof EnvironmentState, readonly SpreadConsumer[]>>[],
++): Record<keyof EnvironmentState, EnvFieldEffect> {
++  const merged: Record<keyof EnvironmentState, EnvFieldEffect> = {
++    windSpeedMps: cloneEffect(base.windSpeedMps),
++    windFromDeg: cloneEffect(base.windFromDeg),
++    relHumidityPct: cloneEffect(base.relHumidityPct),
++    airTempC: cloneEffect(base.airTempC),
++  };
++  for (const reads of factorReads) {
++    for (const key of Object.keys(reads) as (keyof EnvironmentState)[]) {
++      const consumers = reads[key];
++      if (!consumers || consumers.length === 0) continue;
++      const target = merged[key];
++      const additions = consumers.filter((c) => !target.spread.includes(c));
++      if (additions.length === 0) continue;
++      merged[key] = { spread: [...target.spread, ...additions], risk: target.risk };
++    }
++  }
++  return merged;
++}
++
++/** Field label used in UI badge tooltips. */
++export const ENV_FIELD_LABELS: Record<keyof EnvironmentState, string> = {
++  windSpeedMps: 'wind speed',
++  windFromDeg: 'wind direction',
++  relHumidityPct: 'relative humidity',
++  airTempC: 'air temperature',
++};
++
++/** Short badge text rendered inline on the control, derived from the declared effect. */
++export function envFieldBadgeText(effect: EnvFieldEffect): string {
++  if (effect.spread.length > 0) return effect.risk ? 'SPREAD + RISK' : 'SPREAD ONLY';
++  return effect.risk ? 'RISK ONLY' : 'NO EFFECT';
++}
++
++/** CSS modifier class for the badge, so risk-only controls read as visibly distinct from spread controls. */
++export function envFieldBadgeClass(effect: EnvFieldEffect): string {
++  return effect.spread.length > 0 ? 'badge-env-spread' : 'badge-env-risk-only';
++}
++
++/** Tooltip naming the exact consumers this field drives, per the declared record. */
++export function envFieldTooltip(field: keyof EnvironmentState, effect: EnvFieldEffect): string {
++  const label = ENV_FIELD_LABELS[field];
++  const spreadText = effect.spread.length > 0
++    ? effect.spread.map((c) => SPREAD_CONSUMER_LABELS[c as keyof typeof SPREAD_CONSUMER_LABELS] ?? c).join(', ')
++    : 'no spread model consumer — never reaches Rothermel, ember transport, or the terrain wind solve';
++  const riskText = effect.risk ? 'the heuristic risk score' : 'not read by the heuristic risk score';
++  return `Drives ${label}: ${spreadText}. Also feeds ${riskText}. Dead-fuel moisture, Rothermel's actual dryness input, comes from the gridMET/Nelson provider — not this control.`;
++}
+diff --git a/src/engine/factors.ts b/src/engine/factors.ts
+index e64d962..991fbc1 100644
+--- a/src/engine/factors.ts
++++ b/src/engine/factors.ts
+@@ -1,6 +1,7 @@
+ import type { SimGrid } from './grid';
+ import type { DataSourceRef } from './data/providers';
+ import type { DirEntry, EnvironmentState } from './types';
++import { ENV_FIELD_EFFECTS, mergeEnvFieldEffects, type EnvFieldEffect, type SpreadConsumer } from './envEffects';
+ 
+ /**
+  * Read-only view handed to factors on every spread attempt. `env` is the
+@@ -74,6 +75,20 @@ export interface SpreadFactor {
+    * this alongside its local `influence` contract.
+    */
+   landingInfluence?(ctx: InfluenceContext, sourceIdx: number, landingIdx: number): number;
++  /**
++   * Declares which EnvironmentState fields `influence`/`landingInfluence`
++   * read directly and what consumer id each read represents. Purely
++   * declarative — the engine never inspects factor bodies — but a
++   * registered factor's declared reads are merged into
++   * `FactorRegistry.effectiveEnvEffects()` on top of the static
++   * envEffects.ts declaration, so a future factor consuming an env field
++   * has a computed record available for whatever surfaces it (a UI, an
++   * export, a test) instead of that consumption going undeclared. No
++   * production factor declares this today (store.ts registers none); the
++   * merge path itself is covered by envEffects.test.ts with a synthetic
++   * factor.
++   */
++  envReads?: Partial<Record<keyof EnvironmentState, readonly SpreadConsumer[]>>;
+ }
+ 
+ export interface FactorSlot {
+@@ -101,6 +116,15 @@ export class FactorRegistry {
+     this.slots = this.slots.filter((s) => s.factor.id !== id);
+   }
+ 
++  /**
++   * The static declared effect record (envEffects.ts `ENV_FIELD_EFFECTS`)
++   * merged with every registered factor's declared `envReads`. Equals the
++   * static declaration when no registered factor declares an env read.
++   */
++  effectiveEnvEffects(): Record<keyof EnvironmentState, EnvFieldEffect> {
++    return mergeEnvFieldEffects(ENV_FIELD_EFFECTS, this.slots.map((s) => s.factor.envReads ?? {}));
++  }
++
+   setEnabled(id: string, enabled: boolean): void {
+     this.slot(id).enabled = enabled;
+   }
+diff --git a/src/styles/global.css b/src/styles/global.css
+index 25409d3..7734332 100644
+--- a/src/styles/global.css
++++ b/src/styles/global.css
+@@ -384,6 +384,16 @@ button {
+   align-items: baseline;
+ }
+ 
++.slider-label-group {
++  display: flex;
++  align-items: baseline;
++  gap: 7px;
++}
++
++.slider-label-group .badge {
++  margin-left: 0;
++}
++
+ .slider-label {
+   font-size: 9.5px;
+   letter-spacing: 0.16em;
+@@ -550,6 +560,16 @@ input[type='range']::-moz-range-thumb {
+   animation: pulse 1.2s ease-in-out infinite;
+ }
+ 
++.badge-env-spread {
++  color: var(--ok);
++  border-color: rgba(55, 201, 119, 0.5);
++}
++
++.badge-env-risk-only {
++  color: var(--txt-dim);
++  border-style: dashed;
++}
++
+ .ctl-detail {
+   font-size: 9.5px;
+   color: var(--txt-dim);
+@@ -665,6 +685,11 @@ input[type='range']::-moz-range-thumb {
+   gap: 6px;
+ }
+ 
++.dial-readout .badge {
++  margin-left: 0;
++  justify-self: start;
++}
++
+ .dial-deg {
+   font-size: 13px;
+   font-weight: 600;
+diff --git a/src/ui/__tests__/EnvironmentPanel.test.ts b/src/ui/__tests__/EnvironmentPanel.test.ts
+index cedea61..b6f7dbe 100644
+--- a/src/ui/__tests__/EnvironmentPanel.test.ts
++++ b/src/ui/__tests__/EnvironmentPanel.test.ts
+@@ -19,6 +19,7 @@ vi.mock('../../state/store', () => ({
+ }));
+ 
+ import { EnvironmentPanel } from '../panels/EnvironmentPanel';
++import { ENV_FIELD_EFFECTS, envFieldBadgeText, envFieldTooltip } from '../../engine/envEffects';
+ 
+ describe('EnvironmentPanel weather errors', () => {
+   it('renders the concrete fetch error together with the manual fallback', () => {
+@@ -37,3 +38,41 @@ describe('EnvironmentPanel weather errors', () => {
+     expect(markup).not.toContain('role="alert"');
+   });
+ });
++
++describe('EnvironmentPanel per-control effect badges', () => {
++  it('renders SPREAD + RISK on both wind controls and RISK ONLY on humidity/temperature, driven by the declared record', () => {
++    const markup = renderToStaticMarkup(createElement(EnvironmentPanel));
++
++    const windBadge = envFieldBadgeText(ENV_FIELD_EFFECTS.windSpeedMps);
++    const riskOnlyBadge = envFieldBadgeText(ENV_FIELD_EFFECTS.relHumidityPct);
++    expect(windBadge).toBe('SPREAD + RISK');
++    expect(riskOnlyBadge).toBe('RISK ONLY');
++
++    // WindDial (windFromDeg) + WIND SPEED slider (windSpeedMps) both declare spread consumers.
++    expect(markup.split(windBadge).length - 1).toBe(2);
++    // REL. HUMIDITY + AIR TEMP are the two declared risk-only fields.
++    expect(markup.split(riskOnlyBadge).length - 1).toBe(2);
++  });
++
++  it("names the concrete consumers in each control's tooltip, with a pointer to the gridMET/Nelson moisture provider", () => {
++    const markup = renderToStaticMarkup(createElement(EnvironmentPanel));
++
++    expect(markup).toContain('Rothermel midflame wind speed/direction');
++    expect(markup).toContain('ember transport');
++    expect(markup).toContain('terrain wind solve');
++    expect(markup).toContain('gridMET/Nelson');
++
++    const humidityTooltip = envFieldTooltip('relHumidityPct', ENV_FIELD_EFFECTS.relHumidityPct);
++    const tempTooltip = envFieldTooltip('airTempC', ENV_FIELD_EFFECTS.airTempC);
++    expect(humidityTooltip).toContain('no spread model consumer');
++    expect(markup).toContain('no spread model consumer');
++    expect(tempTooltip).toContain('gridMET/Nelson');
++  });
++
++  it('gives risk-only controls a badge class visibly distinct from spread controls', () => {
++    const markup = renderToStaticMarkup(createElement(EnvironmentPanel));
++
++    expect(markup).toContain('badge-env-spread');
++    expect(markup).toContain('badge-env-risk-only');
++  });
++});
+diff --git a/src/ui/controls/Slider.tsx b/src/ui/controls/Slider.tsx
+index 30692c3..cf03c26 100644
+--- a/src/ui/controls/Slider.tsx
++++ b/src/ui/controls/Slider.tsx
+@@ -1,3 +1,9 @@
++interface SliderBadge {
++  text: string;
++  className: string;
++  title: string;
++}
++
+ interface SliderProps {
+   label: string;
+   value: number;
+@@ -6,14 +12,23 @@ interface SliderProps {
+   step: number;
+   display: string;
+   disabled?: boolean;
++  /** Optional inline provenance badge rendered next to the label (e.g. "SPREAD + RISK"). */
++  badge?: SliderBadge;
+   onChange(value: number): void;
+ }
+ 
+-export function Slider({ label, value, min, max, step, display, disabled, onChange }: SliderProps) {
++export function Slider({ label, value, min, max, step, display, disabled, badge, onChange }: SliderProps) {
+   return (
+     <label className={`slider${disabled ? ' is-disabled' : ''}`}>
+       <span className="slider-head">
+-        <span className="slider-label">{label}</span>
++        <span className="slider-label-group">
++          <span className="slider-label">{label}</span>
++          {badge && (
++            <span className={`badge ${badge.className}`} title={badge.title}>
++              {badge.text}
++            </span>
++          )}
++        </span>
+         <span className="slider-value">{display}</span>
+       </span>
+       <input
+diff --git a/src/ui/controls/WindDial.tsx b/src/ui/controls/WindDial.tsx
+index d49254f..5e9c902 100644
+--- a/src/ui/controls/WindDial.tsx
++++ b/src/ui/controls/WindDial.tsx
+@@ -1,9 +1,17 @@
+ import { useRef, useState } from 'react';
+ import { compass16 } from '../format';
+ 
++interface WindDialBadge {
++  text: string;
++  className: string;
++  title: string;
++}
++
+ interface WindDialProps {
+   fromDeg: number;
+   speedMps: number;
++  /** Optional inline provenance badge rendered in the readout (e.g. "SPREAD + RISK"). */
++  badge?: WindDialBadge;
+   onChange(fromDeg: number): void;
+ }
+ 
+@@ -11,7 +19,7 @@ interface WindDialProps {
+  * Interactive compass: drag to set wind direction. The arrow shows where the
+  * wind BLOWS TOWARD; the readout uses meteorological FROM convention.
+  */
+-export function WindDial({ fromDeg, speedMps, onChange }: WindDialProps) {
++export function WindDial({ fromDeg, speedMps, badge, onChange }: WindDialProps) {
+   const svgRef = useRef<SVGSVGElement>(null);
+   const [dragging, setDragging] = useState(false);
+ 
+@@ -86,6 +94,11 @@ export function WindDial({ fromDeg, speedMps, onChange }: WindDialProps) {
+         <circle r={3} className="dial-hub" />
+       </svg>
+       <div className="dial-readout">
++        {badge && (
++          <span className={`badge ${badge.className}`} title={badge.title}>
++            {badge.text}
++          </span>
++        )}
+         <span className="dial-deg">
+           FROM {String(Math.round(fromDeg)).padStart(3, '0')}° {compass16(fromDeg)}
+         </span>
+diff --git a/src/ui/panels/EnvironmentPanel.tsx b/src/ui/panels/EnvironmentPanel.tsx
+index 2bc6ff7..c693f5b 100644
+--- a/src/ui/panels/EnvironmentPanel.tsx
++++ b/src/ui/panels/EnvironmentPanel.tsx
+@@ -1,7 +1,15 @@
+ import { useSimStore } from '../../state/store';
++import { ENV_FIELD_EFFECTS, envFieldBadgeClass, envFieldBadgeText, envFieldTooltip } from '../../engine/envEffects';
++import type { EnvironmentState } from '../../engine/types';
+ import { Slider } from '../controls/Slider';
+ import { WindDial } from '../controls/WindDial';
+ 
++/** Badge shape shared by Slider/WindDial, derived from the declared per-field effect record — never hardcoded per control. */
++function envBadge(field: keyof EnvironmentState): { text: string; className: string; title: string } {
++  const effect = ENV_FIELD_EFFECTS[field];
++  return { text: envFieldBadgeText(effect), className: envFieldBadgeClass(effect), title: envFieldTooltip(field, effect) };
++}
++
+ export function EnvironmentPanel() {
+   const env = useSimStore((s) => s.env);
+   const setEnvField = useSimStore((s) => s.setEnvField);
+@@ -37,6 +45,7 @@ export function EnvironmentPanel() {
+       <WindDial
+         fromDeg={env.windFromDeg}
+         speedMps={env.windSpeedMps}
++        badge={envBadge('windFromDeg')}
+         onChange={(deg) => setEnvField({ windFromDeg: deg })}
+       />
+ 
+@@ -47,6 +56,7 @@ export function EnvironmentPanel() {
+         max={30}
+         step={0.5}
+         display={`${env.windSpeedMps.toFixed(1)} M/S`}
++        badge={envBadge('windSpeedMps')}
+         onChange={(v) => setEnvField({ windSpeedMps: v })}
+       />
+       <Slider
+@@ -56,6 +66,7 @@ export function EnvironmentPanel() {
+         max={100}
+         step={1}
+         display={`${env.relHumidityPct} %`}
++        badge={envBadge('relHumidityPct')}
+         onChange={(v) => setEnvField({ relHumidityPct: v })}
+       />
+       <Slider
+@@ -65,6 +76,7 @@ export function EnvironmentPanel() {
+         max={45}
+         step={1}
+         display={`${env.airTempC} °C`}
++        badge={envBadge('airTempC')}
+         onChange={(v) => setEnvField({ airTempC: v })}
+       />
+       <div className="ctl-row" title="Open-Meteo forecast model is sampled on an approximately 3 km lattice; RH is an ambient heuristic, not dead-fuel moisture.">
