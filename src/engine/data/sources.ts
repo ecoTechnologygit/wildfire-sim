@@ -18,7 +18,7 @@ export const PUBLIC_SOURCES: readonly PublicSource[] = [
     name: 'Open-Meteo Forecast API',
     url: 'https://open-meteo.com/',
     provides: 'Wind speed/direction, RH, temperature (no API key)',
-    consumer: 'environment → wind & moisture factors',
+    consumer: 'wind speed/direction → Rothermel midflame wind & ember transport; RH/temperature → heuristic risk score only',
     status: 'wired',
   },
   {
