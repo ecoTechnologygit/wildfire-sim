@@ -4,6 +4,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const view = vi.hoisted(() => ({
   state: {
+    mode: 'live' as 'live' | 'ensemble',
+    ensembleLayer: 'probability' as 'probability' | 'arrival',
+    ensembleArrivalQuantile: 'p50' as 'p10' | 'p50' | 'p90',
+    ensembleAggregate: null as null | { memberCount: number; supportThreshold: number },
+    ensembleManifest: null as null | { memberCount: number; supportThreshold: number },
     displayMode: 'base' as 'base' | 'fuel' | 'elevation' | 'moisture',
     engineStatus: 'loading' as 'loading' | 'ready' | 'error',
     elevationScale: null as null | { minM: number; maxM: number },
@@ -29,6 +34,11 @@ beforeEach(() => {
   view.state.setMoistureClass.mockReset();
   view.state.moistureClass = '1h';
   view.state.moistureData.replay = false;
+  view.state.mode = 'live';
+  view.state.ensembleLayer = 'probability';
+  view.state.ensembleArrivalQuantile = 'p50';
+  view.state.ensembleAggregate = null;
+  view.state.ensembleManifest = null;
 });
 
 describe('exclusive base data legend', () => {
@@ -99,5 +109,27 @@ describe('exclusive base data legend', () => {
     expect(markup).toContain('CROWN-INITIATED SOURCE');
     expect(markup).toContain('INITIATION DIAGNOSTIC ONLY · NO CROWN SPREAD MODEL');
     expect(markup).toContain('MIXED-VINTAGE · LF2022 CBH / LF2024 FUEL-VEGETATION');
+  });
+});
+
+describe('ensemble mode legend', () => {
+  it('describes the probability layer and hides live-only fire/crown rows while in Ensemble mode', () => {
+    view.state.mode = 'ensemble';
+    view.state.ensembleLayer = 'probability';
+    view.state.ensembleAggregate = { memberCount: 64, supportThreshold: 7 };
+    const markup = renderToStaticMarkup(createElement(Legend));
+    expect(markup).toContain('P(IGNITED BY HORIZON)');
+    expect(markup).toContain('FRACTION OF 64 MEMBERS IGNITED');
+    expect(markup).not.toContain('ACTIVE FIRE');
+  });
+
+  it('describes the arrival layer, the active quantile, and the support-mask threshold', () => {
+    view.state.mode = 'ensemble';
+    view.state.ensembleLayer = 'arrival';
+    view.state.ensembleArrivalQuantile = 'p90';
+    view.state.ensembleAggregate = { memberCount: 64, supportThreshold: 7 };
+    const markup = renderToStaticMarkup(createElement(Legend));
+    expect(markup).toContain('ARRIVAL P90');
+    expect(markup).toContain('MASKED — NEVER IGNITED OR BELOW 7-MEMBER SUPPORT');
   });
 });

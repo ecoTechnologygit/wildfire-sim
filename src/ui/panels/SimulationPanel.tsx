@@ -4,6 +4,8 @@ import { FBFM40_ALBINI_APPROXIMATION_DISCLOSURE } from '../../engine/spotting';
 const UNAVAILABLE_SPOTTING = { mode: 'unavailable' as const, detail: 'LF2024 EVT eligibility unavailable', eligibleCells: 0, uncalibratedCells: 0 };
 
 export function SimulationPanel() {
+  const mode = useSimStore((s) => s.mode);
+  const ensembleIgnitionCount = useSimStore((s) => s.ensembleIgnitionCells?.length ?? 0);
   const gridInfo = useSimStore((s) => s.gridInfo);
   const spreadScale = useSimStore((s) => s.spreadScale);
   const fuelData = useSimStore((s) => s.fuelData);
@@ -65,6 +67,11 @@ export function SimulationPanel() {
         <h2 className="panel-title">SIMULATION</h2>
         <span className="panel-sub">DETERMINISTIC CA</span>
       </header>
+      {mode === 'ensemble' && (
+        <div className="panel-note" role="status">
+          <strong>ENSEMBLE MODE ACTIVE</strong> · this panel is read-only context · {ensembleIgnitionCount} ignition marker{ensembleIgnitionCount === 1 ? '' : 's'} placed · pickers and Run/Cancel live in the Ensemble bar
+        </div>
+      )}
       <div className="ctl-row" title={engineDetail}>
         <span className="ctl-label">INPUT GENERATION</span>
         <span className="ctl-value ctl-detail">{engineDetail}</span>

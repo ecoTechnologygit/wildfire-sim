@@ -772,6 +772,116 @@ input[type='range']::-moz-range-thumb {
   padding-left: 12px;
 }
 
+.mode-toggle {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 18px;
+  border-right: 1px solid var(--line);
+}
+
+.mode-toggle-btn {
+  font-family: var(--font-display);
+  font-weight: 600;
+  font-size: 11px;
+  letter-spacing: 0.1em;
+  padding: 6px 12px;
+  background: var(--bg2);
+  border: 1px solid var(--line2);
+  color: var(--txt-dim);
+  cursor: pointer;
+  transition: color 0.15s, border-color 0.15s, background 0.15s;
+}
+
+.mode-toggle-btn:first-child {
+  border-right: none;
+}
+
+.mode-toggle-btn:hover:not(:disabled) {
+  color: var(--ember);
+  border-color: var(--ember);
+}
+
+.mode-toggle-btn.is-active {
+  background: var(--ember);
+  border-color: var(--ember);
+  color: #0b0d10;
+}
+
+.mode-toggle-btn:disabled {
+  cursor: default;
+}
+
+.ensemblebar {
+  gap: 20px;
+  padding: 10px 20px;
+  max-width: min(92vw, 920px);
+  flex-wrap: wrap;
+}
+
+.eb-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.eb-presets {
+  display: flex;
+  gap: 4px;
+}
+
+.eb-preset-btn {
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  padding: 5px 9px;
+  background: var(--bg2);
+  border: 1px solid var(--line2);
+  color: var(--txt-dim);
+  cursor: pointer;
+  transition: color 0.15s, border-color 0.15s, background 0.15s;
+}
+
+.eb-preset-btn:hover:not(:disabled) {
+  color: var(--ember);
+  border-color: var(--ember);
+}
+
+.eb-preset-btn.is-active {
+  background: var(--ember);
+  border-color: var(--ember);
+  color: #0b0d10;
+}
+
+.eb-preset-btn:disabled {
+  cursor: not-allowed;
+  color: var(--txt-faint);
+  border-color: var(--line);
+  filter: grayscale(0.7);
+}
+
+.eb-progress {
+  font-size: 10.5px;
+  letter-spacing: 0.1em;
+  color: var(--txt-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.eb-cancel,
+.eb-exit {
+  width: auto;
+  height: 34px;
+  padding: 0 14px;
+  font-size: 10px;
+  letter-spacing: 0.1em;
+}
+
+.eb-error {
+  font-size: 9.5px;
+  letter-spacing: 0.05em;
+  color: var(--danger);
+  max-width: 260px;
+}
+
 .legend {
   position: absolute;
   left: 14px;

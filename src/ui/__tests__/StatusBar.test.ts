@@ -4,6 +4,9 @@ import { describe, expect, it, vi } from 'vitest';
 
 const view = vi.hoisted(() => ({
   state: {
+    mode: 'live' as 'live' | 'ensemble',
+    enterEnsembleMode: vi.fn(),
+    exitEnsembleMode: vi.fn(),
     stats: { tick: 0, simMinutes: 0, burningCount: 0, burnedCount: 0, ignitedThisTick: 0, footprintHa: 0 },
     risk: { score: 51, band: 'HIGH' },
     running: false,
@@ -77,5 +80,27 @@ describe('StatusBar weather provenance', () => {
     expect(markup).toContain('CROWN INITIATION · UNAVAILABLE');
     expect(markup).toContain('MIXED-VINTAGE · LF2022 CBH / LF2024 FUEL-VEGETATION');
     expect(markup).toContain('INITIATION DIAGNOSTIC ONLY · NO CROWN SPREAD MODEL');
+  });
+});
+
+describe('StatusBar mode toggle', () => {
+  it('shows LIVE active and ENSEMBLE enabled/inert when the published generation is ready', () => {
+    view.state.mode = 'live';
+    view.state.engineStatus = 'ready';
+    const markup = renderToStaticMarkup(createElement(StatusBar));
+    expect(markup).toMatch(/mode-toggle-btn is-active"[^>]*>\s*LIVE/);
+    expect(markup).not.toMatch(/ENSEMBLE<\/button>[^]*disabled=""/);
+  });
+
+  it('disables ENSEMBLE entry while the engine is not ready, and marks ENSEMBLE active once entered', () => {
+    view.state.mode = 'live';
+    view.state.engineStatus = 'loading';
+    let markup = renderToStaticMarkup(createElement(StatusBar));
+    expect(markup).toContain('Ensemble mode requires a complete published generation');
+
+    view.state.mode = 'ensemble';
+    view.state.engineStatus = 'ready';
+    markup = renderToStaticMarkup(createElement(StatusBar));
+    expect(markup).toMatch(/mode-toggle-btn is-active"[^>]*>\s*ENSEMBLE/);
   });
 });

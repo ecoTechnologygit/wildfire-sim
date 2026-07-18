@@ -17,6 +17,11 @@ const MODES: readonly { value: DisplayMode; label: string }[] = [
 ];
 
 export function Legend() {
+  const appMode = useSimStore((state) => state.mode);
+  const ensembleLayer = useSimStore((state) => state.ensembleLayer);
+  const ensembleArrivalQuantile = useSimStore((state) => state.ensembleArrivalQuantile);
+  const ensembleAggregate = useSimStore((state) => state.ensembleAggregate);
+  const ensembleManifest = useSimStore((state) => state.ensembleManifest);
   const displayMode = useSimStore((state) => state.displayMode);
   const setDisplayMode = useSimStore((state) => state.setDisplayMode);
   const engineStatus = useSimStore((state) => state.engineStatus);
@@ -59,15 +64,35 @@ export function Legend() {
           })}
         </div>
       </div>
-      <div className="legend-row" aria-label="Fire state legend">
-        <span className="lg-chip"><span className="lg-swatch lg-active" /> ACTIVE FIRE</span>
-        <span className="lg-chip"><span className="lg-swatch" style={{ background: 'rgb(24,19,15)' }} /> BURNED</span>
-      </div>
-      <div className="legend-row" aria-label="Crown initiation diagnostic legend">
-        <span className="lg-chip"><span className="lg-swatch" style={{ background: 'rgb(255,64,210)' }} /> CROWN-INITIATED SOURCE</span>
-        <span className="lg-chip">{CROWN_INITIATION_DISCLOSURE}</span>
-        <span className="lg-chip">{CROWN_MIXED_VINTAGE_PROVENANCE}</span>
-      </div>
+      {appMode === 'ensemble' ? (
+        <div className="legend-row" aria-label="Ensemble aggregate layer legend">
+          {ensembleLayer === 'probability' ? (
+            <>
+              <span className="lg-chip"><span className="lg-swatch" style={{ background: 'rgb(255,120,40)' }} /> P(IGNITED BY HORIZON)</span>
+              <span className="lg-chip">FRACTION OF {ensembleAggregate?.memberCount ?? ensembleManifest?.memberCount ?? '—'} MEMBERS IGNITED; STILL-BURNING-AT-HORIZON COUNTS AS IGNITED</span>
+            </>
+          ) : (
+            <>
+              <span className="lg-chip"><span className="lg-swatch" style={{ background: 'rgb(90,180,220)' }} /> EARLY ARRIVAL</span>
+              <span className="lg-chip"><span className="lg-swatch" style={{ background: 'rgb(220,90,60)' }} /> LATE ARRIVAL</span>
+              <span className="lg-chip"><span className="lg-swatch" style={{ background: 'rgb(40,44,52)' }} /> MASKED — NEVER IGNITED OR BELOW {ensembleAggregate?.supportThreshold ?? ensembleManifest?.supportThreshold ?? '—'}-MEMBER SUPPORT</span>
+              <span className="lg-chip">ARRIVAL {ensembleArrivalQuantile.toUpperCase()} · NEAREST-RANK, CONDITIONAL ON IGNITION</span>
+            </>
+          )}
+        </div>
+      ) : (
+        <>
+          <div className="legend-row" aria-label="Fire state legend">
+            <span className="lg-chip"><span className="lg-swatch lg-active" /> ACTIVE FIRE</span>
+            <span className="lg-chip"><span className="lg-swatch" style={{ background: 'rgb(24,19,15)' }} /> BURNED</span>
+          </div>
+          <div className="legend-row" aria-label="Crown initiation diagnostic legend">
+            <span className="lg-chip"><span className="lg-swatch" style={{ background: 'rgb(255,64,210)' }} /> CROWN-INITIATED SOURCE</span>
+            <span className="lg-chip">{CROWN_INITIATION_DISCLOSURE}</span>
+            <span className="lg-chip">{CROWN_MIXED_VINTAGE_PROVENANCE}</span>
+          </div>
+        </>
+      )}
       {displayMode === 'fuel' && (
         <div className="legend-row" aria-label="LANDFIRE fuel groups">
           {GROUP_ORDER.map((key) => {

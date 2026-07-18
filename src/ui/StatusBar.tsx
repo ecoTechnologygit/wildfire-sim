@@ -6,6 +6,9 @@ const UNAVAILABLE_SPOTTING = { mode: 'unavailable' as const, detail: 'LF2024 EVT
 import { WIND_FIELD_DISCLOSURE } from '../engine/data/windField';
 
 export function StatusBar() {
+  const mode = useSimStore((s) => s.mode);
+  const enterEnsembleMode = useSimStore((s) => s.enterEnsembleMode);
+  const exitEnsembleMode = useSimStore((s) => s.exitEnsembleMode);
   const stats = useSimStore((s) => s.stats);
   const risk = useSimStore((s) => s.risk);
   const windFieldStatus = useSimStore((s) => s.windFieldStatus ?? 'raw-nbm');
@@ -34,6 +37,26 @@ export function StatusBar() {
           <span className="wordmark-flame">▲</span> EMBERLINE
         </div>
         <div className="wordmark-sub">WILDFIRE SPREAD SIMULATION FRAMEWORK · v0.1</div>
+      </div>
+
+      <div className="mode-toggle" role="group" aria-label="Simulation mode">
+        <button
+          type="button"
+          className={`mode-toggle-btn${mode === 'live' ? ' is-active' : ''}`}
+          onClick={exitEnsembleMode}
+          disabled={mode === 'live'}
+        >
+          LIVE
+        </button>
+        <button
+          type="button"
+          className={`mode-toggle-btn${mode === 'ensemble' ? ' is-active' : ''}`}
+          onClick={enterEnsembleMode}
+          disabled={mode === 'ensemble' || engineStatus !== 'ready'}
+          title={engineStatus !== 'ready' ? 'Ensemble mode requires a complete published generation' : 'Run N deterministic members against a frozen scenario'}
+        >
+          ENSEMBLE
+        </button>
       </div>
 
       <div className="metric">
