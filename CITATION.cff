@@ -1,0 +1,25 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+type: software
+title: "emberline"
+version: "0.1.0"
+date-released: "2026-07-18"
+url: "https://github.com/ecoTechnologygit/wildfire-sim"
+repository-code: "https://github.com/ecoTechnologygit/wildfire-sim"
+abstract: >-
+  emberline is a reference probabilistic cellular-automaton wildfire spread
+  simulator implementing the Rothermel (1972) surface-fire model on Scott &
+  Burgan FBFM40 fuel beds, with diagnostic-only Van Wagner crown initiation,
+  research-only Albini ember spotting, a Nelson/NFDRS4 dead-fuel-moisture
+  pipeline, and a 3-D mass-consistent terrain wind solve. See
+  docs/MODEL_CARD.md for full methodology, bibliography, and benchmark
+  results.
+authors:
+  - name: "ecoTechnologygit"
+    # Placeholder derived from the GitHub organization that owns this
+    # repository (github.com/ecoTechnologygit). Replace with the actual
+    # maintainer's/author's preferred name(s), given-names/family-names,
+    # and/or ORCID before any external release or citation use.
+# No `license:` field: this repository does not (yet) commit a LICENSE
+# file, so no license is declared here rather than invented. Add one once
+# the repository owner selects a license, and set `license:` to match.
