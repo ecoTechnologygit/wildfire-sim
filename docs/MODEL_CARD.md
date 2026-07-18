@@ -331,7 +331,7 @@ is the mechanical source of truth for "implemented" (`wired`) vs. "planned":
 <!-- GENERATED:PUBLIC_SOURCES:START -->
 | Key | Name | Status | Provides | Consumer | URL |
 | --- | --- | --- | --- | --- | --- |
-| open-meteo | Open-Meteo Forecast API | wired | Wind speed/direction, RH, temperature (no API key) | environment → wind & moisture factors | https://open-meteo.com/ |
+| open-meteo | Open-Meteo Forecast API | wired | Wind speed/direction, RH, temperature (no API key) | wind speed/direction → Rothermel midflame wind & ember transport; RH/temperature → heuristic risk score only | https://open-meteo.com/ |
 | usgs-3dep | USGS 3DEP Elevation | wired | Best-available multi-resolution Bare Earth DEM · documented meters · strict 100% target coverage | mandatory elevation provider → slope factor | https://www.usgs.gov/3d-elevation-program |
 | landfire | LANDFIRE LF2024 FBFM40 | wired | 40 Scott & Burgan fire behavior fuel models (ImageServer GeoTIFF); FBFM40→Albini selection is an approximation, not a direct cited crosswalk | fuel provider → fuel factor (synthetic fallback offline); research-only spotting approximation, not an operational prediction | https://landfire.gov/fuel/fbfm40 |
 | landfire-evt | LANDFIRE LF2024 Existing Vegetation Type | wired | 30 m thematic EVT ecological groups; mandatory Douglas-fir GROUP-LEVEL ELIGIBILITY companion to FBFM40; FBFM40→Albini selection is an approximation, not a direct cited crosswalk | research-only spherical-proxy ember spotting eligibility; FBFM40→Albini approximation is not an operational spotting prediction | https://lfps.usgs.gov/arcgis/rest/services/Landfire_LF2024/LF2024_EVT_CONUS/ImageServer |
