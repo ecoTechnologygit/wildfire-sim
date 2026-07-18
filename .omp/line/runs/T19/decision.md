@@ -81,3 +81,118 @@ against the literal worktree path) instead of relying on `edit`'s
 changes; this worktree's copies were never affected by that revert since
 they were separately, correctly written. No main-checkout file was touched
 by me after this was diagnosed.
+
+
+## Rework #1 (review defect 1): §1.1 SpreadFactor seam + CA formula corrected
+
+The card previously claimed the `SpreadFactor` extension seam provides
+"wind/slope/fuel/moisture influence multipliers on top of the Rothermel
+rate" — this directly contradicted `src/engine/factors.ts`'s own docstring
+("Fuel, dead-fuel moisture, wind, and slope are not factors: the engine
+combines them only through Rothermel"). Re-read `factors.ts` in full
+(including the `roadFirebreakFactor` doc example) and `engine.ts:439-448`
+directly before rewriting — did not guess. Fixed `docs/MODEL_CARD.md` §1.1:
+
+1. The seam sentence now states the extension point is for **non-physical
+   probability gates** (road firebreaks, suppression lines, per the
+   `roadFirebreakFactor` example in `factors.ts`'s own registration guide)
+   layered on top of the already-computed Rothermel ignition probability —
+   never an alternate spread-rate source, and explicitly never wind/slope/
+   fuel/moisture (those are Rothermel-only, per `factors.ts`'s own
+   docstring).
+2. The printed CA probability formula now includes the
+   `F = registry.combined(ctx, from, to, dir)` term that `engine.ts:448`
+   actually multiplies in (previously silently dropped), and states that
+   production has zero registered factors today (`factors: []`,
+   `src/state/store.ts:329` — verified directly), so `F ≡ 1` and the
+   printed rate reduces to Rothermel-only until a factor is registered.
+
+Verified: `npx vitest run src/engine/__tests__/docs.test.ts` stays green
+(3/3) after the prose-only edit (the `checkModelCard` byte-exact table
+check and the frozen-string verbatim check only cover the four
+`GENERATED:*` marker regions and the 9 frozen disclosure/citation strings —
+neither of which this edit touched).
+
+## Rework #1 (review defect 2): drift demonstration actually executed and captured
+
+The original pass only *stated the intent* to demonstrate drift in
+plan.md; it was never actually run or captured anywhere auditable. Executed
+now, in this worktree, exactly as follows:
+
+**1. Baseline checksum** (`src/engine/data/runManifest.ts`, which owns
+`ENGINE_IDENTITY`):
+
+```
+$ md5 -q src/engine/data/runManifest.ts
+3f8bb398fe9d88ed525c59ff20919810
+```
+
+**2. Mutation.** Changed line 10 from
+
+```
+  modelVersion: 'rothermel-1972+albini-spotting-research-v1',
+```
+
+to
+
+```
+  modelVersion: 'rothermel-1972+albini-spotting-research-v2-DRIFT-TEST',
+```
+
+with no other change to the file (git-diff-confirmed single-line change at
+mutation time).
+
+**3. Ran `npx vitest run src/engine/__tests__/docs.test.ts` against the
+mutated file — captured actual failing output:**
+
+```
+ ❯ src/engine/__tests__/docs.test.ts (3 tests | 2 failed) 5ms
+   × docs anti-drift > every generated table in docs/MODEL_CARD.md matches the source-of-truth modules byte-exact 3ms
+     → line 550:
+  - actual:   | modelVersion | rothermel-1972+albini-spotting-research-v1 | physics/heuristics identifier bound into every run manifest |
+  - expected: | modelVersion | rothermel-1972+albini-spotting-research-v2-DRIFT-TEST | physics/heuristics identifier bound into every run manifest |: expected false to be true // Object.is equality
+   × docs anti-drift > docs/MODEL_CARD.md quotes every frozen disclosure and citation verbatim 1ms
+     → missing verbatim: rothermel-1972+albini-spotting-research-v2-DRIFT-TEST: expected '# emberline model card\n\nThis is the…' to contain 'rothermel-1972+albini-spotting-resear…'
+   ✓ docs anti-drift > CITATION.cff version tracks ENGINE_IDENTITY.version 0ms
+
+ FAIL  src/engine/__tests__/docs.test.ts > docs anti-drift > every generated table in docs/MODEL_CARD.md matches the source-of-truth modules byte-exact
+AssertionError: line 550:
+  - actual:   | modelVersion | rothermel-1972+albini-spotting-research-v1 | physics/heuristics identifier bound into every run manifest |
+  - expected: | modelVersion | rothermel-1972+albini-spotting-research-v2-DRIFT-TEST | physics/heuristics identifier bound into every run manifest |: expected false to be true // Object.is equality
+
+ FAIL  src/engine/__tests__/docs.test.ts > docs anti-drift > docs/MODEL_CARD.md quotes every frozen disclosure and citation verbatim
+AssertionError: missing verbatim: rothermel-1972+albini-spotting-research-v2-DRIFT-TEST: expected '# emberline model card\n\nThis is the…' to contain 'rothermel-1972+albini-spotting-resear…'
+
+Test Files  1 failed (1)
+     Tests  2 failed | 1 passed (3)
+```
+
+Both the generator's byte-exact `ENGINE_IDENTITY` table check
+(`checkModelCard`) and the frozen-verbatim-string check fail independently
+on the mutated `modelVersion`, exactly as the acceptance criterion
+requires; the unrelated `CITATION.cff` version-tracking test correctly
+stayed green (it checks `version`, not `modelVersion`).
+
+**4. Reverted the mutation exactly** (`write` restored the pre-mutation
+file content captured in step 1, byte-for-byte):
+
+```
+$ md5 -q src/engine/data/runManifest.ts
+3f8bb398fe9d88ed525c59ff20919810   # matches baseline exactly
+$ git diff src/engine/data/runManifest.ts
+                                     # (empty — zero diff)
+$ git status --porcelain
+                                     # (empty)
+```
+
+**5. Re-ran the suite green after revert:**
+
+```
+ ✓ src/engine/__tests__/docs.test.ts (3 tests) 2ms
+ Test Files  1 passed (1)
+      Tests  3 passed (3)
+```
+
+This closes the acceptance criterion: "changing `ENGINE_IDENTITY.modelVersion`
+(or any disclosure) without touching docs fails the suite" is now
+demonstrated, captured, and auditable from this file — not just claimed.
