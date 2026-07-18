@@ -489,6 +489,15 @@ export class SimulationEngine {
         sourceRosMPerMin,
       );
       this.sourceByramIntensityMWPerM[from] = intensityMWPerM;
+      // Write-once persistence (T14): the exact wind-aligned head-fire ROS
+      // and Byram intensity crown/ember diagnostics already trust, stored
+      // for the FIRST source tick only. NaN is the "never evaluated" sentinel
+      // (see grid.ts) so a later re-evaluation of an already-burning cell
+      // never overwrites it. RNG-neutral: two typed-array stores, no RNG use.
+      if (Number.isNaN(grid.headFireRosMPerMin[from])) {
+        grid.headFireRosMPerMin[from] = sourceRosMPerMin;
+        grid.firelineIntensityMWPerM[from] = intensityMWPerM;
+      }
       classifyCrownInitiationInto(
         this.crownThresholdResult,
         grid.canopyBaseHeightM[from],
@@ -619,6 +628,8 @@ export class SimulationEngine {
     this.grid.ignitionAttribution.fill(0);
     this.grid.emberSourceCell.fill(-1);
     this.grid.localSourceCell.fill(-1);
+    this.grid.headFireRosMPerMin.fill(Number.NaN);
+    this.grid.firelineIntensityMWPerM.fill(Number.NaN);
     this.emberEvents.clear();
     this.grid.crownClassification.fill(0);
     this.grid.crownDiagnosticReason.fill(0);

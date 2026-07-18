@@ -393,6 +393,23 @@ export function byramFirelineIntensityMWPerM(
   return Math.max(0, heatPerAreaBtuFt2 * (spreadRateMPerMin / FT_TO_M) * BTU_PER_FT_MIN_TO_MW_PER_M);
 }
 
+/**
+ * Byram (1959) flame-length relation in its standard metric form —
+ * L(m) = 0.0775 × I(kW/m)^0.46 — as reproduced by Rothermel (1983, USDA
+ * Forest Service GTR-INT-143, "How to Predict the Spread and Intensity of
+ * Forest and Range Fires") and the NWCG Fireline Handbook Appendix B
+ * fire-behavior interpretation table (PMS 410-1). Pinned in rothermel.test.ts
+ * against that table's I=100 and I=1,000 Btu ft⁻¹ s⁻¹ rows.
+ */
+export const BYRAM_1959_FLAME_LENGTH_CITATION =
+  'Byram (1959) flame length L(m) = 0.0775 × I(kW/m)^0.46, via Rothermel (1983, GTR-INT-143) / NWCG Fireline Handbook (PMS 410-1)' as const;
+
+/** Takes the kW/m unit already used at the Van Wagner crown boundary (crown.ts `byramIntensityKWPerM`). NaN/non-positive intensity is explicit no-data. */
+export function flameLengthM(intensityKWPerM: number): number {
+  if (!(intensityKWPerM > 0) || !Number.isFinite(intensityKWPerM)) return Number.NaN;
+  return 0.0775 * Math.pow(intensityKWPerM, 0.46);
+}
+
 /** Typed Byram result for the once-per-source spotting phase. */
 export function rothermelResult(
   fuelCode: number,

@@ -72,6 +72,16 @@ export class SimGrid {
   readonly burnTimer: Uint16Array;
   /** Tick at which the cell ignited (-1 = never). Used for rendering fire age. */
   readonly ignitionTick: Int32Array;
+  /**
+   * Head-fire (wind-aligned) Rothermel ROS, m/min, and Byram fireline
+   * intensity, MW/m — written ONCE per cell at its first tick as a frozen-
+   * frontier source (the exact Phase-2 values crown/ember diagnostics use;
+   * see engine.ts). NaN means never evaluated as a source: either the cell
+   * never ignited, or it ignited too late in the run for a source tick to
+   * follow (final-tick edge case) — distinguishable from a real zero.
+   */
+  readonly headFireRosMPerMin: Float32Array;
+  readonly firelineIntensityMWPerM: Float32Array;
 
   /** Precomputed geometry for the 8 neighbor directions. */
   readonly dirs: readonly DirEntry[];
@@ -102,6 +112,8 @@ export class SimGrid {
     this.ignitionAttribution = new Uint8Array(this.size);
     this.emberSourceCell = new Int32Array(this.size).fill(-1);
     this.localSourceCell = new Int32Array(this.size).fill(-1);
+    this.headFireRosMPerMin = new Float32Array(this.size).fill(Number.NaN);
+    this.firelineIntensityMWPerM = new Float32Array(this.size).fill(Number.NaN);
 
     const dirs: DirEntry[] = [];
     for (let dr = -1; dr <= 1; dr++) {
