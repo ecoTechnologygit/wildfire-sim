@@ -9,6 +9,8 @@ export function StatusBar() {
   const mode = useSimStore((s) => s.mode);
   const enterEnsembleMode = useSimStore((s) => s.enterEnsembleMode);
   const exitEnsembleMode = useSimStore((s) => s.exitEnsembleMode);
+  const enterDetectionsMode = useSimStore((s) => s.enterDetectionsMode);
+  const exitDetectionsMode = useSimStore((s) => s.exitDetectionsMode);
   const stats = useSimStore((s) => s.stats);
   const risk = useSimStore((s) => s.risk);
   const windFieldStatus = useSimStore((s) => s.windFieldStatus ?? 'raw-nbm');
@@ -43,7 +45,7 @@ export function StatusBar() {
         <button
           type="button"
           className={`mode-toggle-btn${mode === 'live' ? ' is-active' : ''}`}
-          onClick={exitEnsembleMode}
+          onClick={() => { if (mode === 'ensemble') exitEnsembleMode(); else if (mode === 'detections') exitDetectionsMode(); }}
           disabled={mode === 'live'}
         >
           LIVE
@@ -56,6 +58,15 @@ export function StatusBar() {
           title={engineStatus !== 'ready' ? 'Ensemble mode requires a complete published generation' : 'Run N deterministic members against a frozen scenario'}
         >
           ENSEMBLE
+        </button>
+        <button
+          type="button"
+          className={`mode-toggle-btn${mode === 'detections' ? ' is-active' : ''}`}
+          onClick={enterDetectionsMode}
+          disabled={mode === 'detections' || engineStatus !== 'ready'}
+          title={engineStatus !== 'ready' ? 'Detections mode requires a complete published generation' : 'Import a FIRMS active-fire CSV and review candidate ignitions'}
+        >
+          DETECTIONS
         </button>
       </div>
 

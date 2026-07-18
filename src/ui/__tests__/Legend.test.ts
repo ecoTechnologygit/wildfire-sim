@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const view = vi.hoisted(() => ({
   state: {
-    mode: 'live' as 'live' | 'ensemble',
+    mode: 'live' as 'live' | 'ensemble' | 'detections',
     ensembleLayer: 'probability' as 'probability' | 'arrival',
     ensembleArrivalQuantile: 'p50' as 'p10' | 'p50' | 'p90',
     ensembleAggregate: null as null | { memberCount: number; supportThreshold: number },
@@ -131,5 +131,17 @@ describe('ensemble mode legend', () => {
     const markup = renderToStaticMarkup(createElement(Legend));
     expect(markup).toContain('ARRIVAL P90');
     expect(markup).toContain('MASKED — NEVER IGNITED OR BELOW 7-MEMBER SUPPORT');
+  });
+});
+
+describe('detections mode legend', () => {
+  it('describes candidate/excluded markers and discloses the footprint ellipse as display-only, hiding live-only rows', () => {
+    view.state.mode = 'detections';
+    const markup = renderToStaticMarkup(createElement(Legend));
+    expect(markup).toContain('CANDIDATE (ACCEPTED)');
+    expect(markup).toContain('CANDIDATE (REJECTED)');
+    expect(markup).toContain('EXCLUDED — UNBURNABLE AT CONFIRM');
+    expect(markup).toContain('DISPLAY-ONLY');
+    expect(markup).not.toContain('ACTIVE FIRE');
   });
 });

@@ -6,6 +6,7 @@ import { getEngine, useSimStore } from '../state/store';
 import { simEvents } from '../state/events';
 import { FireRasterLayer } from './fireLayer';
 import { EnsembleRasterOverlay, ensureIgnitionMarkerLayer, removeIgnitionMarkerLayer, setIgnitionMarkers } from './ensembleLayer';
+import { DETECTION_CANDIDATE_LAYER_ID, ensureDetectionLayers, removeDetectionLayers, setDetectionCandidates } from './detectionsLayer';
 import type { BBox } from '../engine/types';
 
 const BASEMAP_STYLE: maplibregl.StyleSpecification = {
@@ -98,6 +99,11 @@ export function MapView() {
       fireLayer.setGrid(getEngine().grid);
       ensembleOverlay.attach(map);
       syncEnsemble();
+      syncDetections();
+      map.on('click', DETECTION_CANDIDATE_LAYER_ID, (e) => {
+        const rowIndex = e.features?.[0]?.properties?.rowIndex;
+        if (typeof rowIndex === 'number') useSimStore.getState().toggleDetectionCandidate(rowIndex);
+      });
     });
 
     function syncEnsemble(): void {
@@ -114,10 +120,21 @@ export function MapView() {
       ensembleOverlay.render(engine.grid.bbox, engine.grid.rows, engine.grid.cols, state.ensembleAggregate, state.ensembleLayer, state.ensembleArrivalQuantile, horizonTicks);
     }
 
+    function syncDetections(): void {
+      if (!map.isStyleLoaded()) return;
+      const state = useSimStore.getState();
+      if (state.mode === 'detections') {
+        ensureDetectionLayers(map);
+        setDetectionCandidates(map, state.detectionCandidates, new Set(state.detectionRejectedRows));
+      } else {
+        removeDetectionLayers(map);
+      }
+    }
+
     map.on('click', (e) => {
       const store = useSimStore.getState();
       if (store.mode === 'ensemble') store.toggleEnsembleIgnitionAtLngLat(e.lngLat.lng, e.lngLat.lat);
-      else store.igniteAtLngLat(e.lngLat.lng, e.lngLat.lat);
+      else if (store.mode === 'live') store.igniteAtLngLat(e.lngLat.lng, e.lngLat.lat);
     });
     const syncViewBbox = () => {
       const b = map.getBounds();
@@ -131,13 +148,14 @@ export function MapView() {
     map.on('moveend', syncViewBbox);
 
     const offPaint = simEvents.on('paint', () => fireLayer.tickUpdate());
-    const offInvalidate = simEvents.on('invalidate', () => { fireLayer.invalidate(); syncEnsemble(); });
+    const offInvalidate = simEvents.on('invalidate', () => { fireLayer.invalidate(); syncEnsemble(); syncDetections(); });
     const offGrid = simEvents.on('grid', () => {
       if (!map.isStyleLoaded()) return;
       fireLayer.setGrid(getEngine().grid);
       const outline = map.getSource('grid-outline') as maplibregl.GeoJSONSource | undefined;
       outline?.setData(outlineGeoJSON(getEngine().grid.bbox));
       syncEnsemble();
+      syncDetections();
     });
 
     return () => {

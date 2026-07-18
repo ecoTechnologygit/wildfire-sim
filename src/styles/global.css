@@ -882,6 +882,111 @@ input[type='range']::-moz-range-thumb {
   max-width: 260px;
 }
 
+.detectionsbar {
+  gap: 16px;
+  padding: 10px 16px;
+  max-width: min(94vw, 980px);
+  flex-wrap: wrap;
+}
+
+.db-file-label {
+  font-family: var(--font-display);
+  font-weight: 600;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  padding: 8px 14px;
+  background: var(--bg2);
+  border: 1px solid var(--line2);
+  color: var(--txt-dim);
+  cursor: pointer;
+  transition: color 0.15s, border-color 0.15s;
+}
+
+.db-file-label:hover {
+  color: var(--ember);
+  border-color: var(--ember);
+}
+
+.db-checkbox {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  color: var(--txt-dim);
+  cursor: pointer;
+}
+
+.db-candidates {
+  position: absolute;
+  left: 50%;
+  bottom: 78px;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-width: min(94vw, 980px);
+  max-height: 280px;
+  overflow-y: auto;
+  background: rgba(10, 13, 16, 0.9);
+  backdrop-filter: blur(12px);
+  border: 1px solid var(--line2);
+  padding: 8px;
+  box-shadow: 0 14px 44px rgba(0, 0, 0, 0.55);
+  z-index: 10;
+}
+
+.db-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 8px;
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  color: var(--txt-dim);
+  border-bottom: 1px solid var(--line);
+}
+
+.db-row.is-rejected {
+  opacity: 0.45;
+}
+
+.db-row-confidence {
+  width: 32px;
+  font-weight: 600;
+  color: var(--ember);
+}
+
+.db-row-coords {
+  width: 140px;
+  font-variant-numeric: tabular-nums;
+}
+
+.db-row-time {
+  width: 130px;
+  font-variant-numeric: tabular-nums;
+}
+
+.db-row-sat {
+  width: 40px;
+}
+
+.db-row-toggle {
+  margin-left: auto;
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  padding: 3px 8px;
+  background: var(--bg2);
+  border: 1px solid var(--line2);
+  color: var(--txt-dim);
+  cursor: pointer;
+}
+
+.db-row-toggle:hover {
+  color: var(--ember);
+  border-color: var(--ember);
+}
+
 .legend {
   position: absolute;
   left: 14px;

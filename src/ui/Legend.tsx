@@ -80,6 +80,13 @@ export function Legend() {
             </>
           )}
         </div>
+      ) : appMode === 'detections' ? (
+        <div className="legend-row" aria-label="Detections candidate legend">
+          <span className="lg-chip"><span className="lg-swatch" style={{ background: 'rgb(255,210,63)' }} /> CANDIDATE (ACCEPTED)</span>
+          <span className="lg-chip"><span className="lg-swatch" style={{ background: 'rgb(74,80,88)' }} /> CANDIDATE (REJECTED)</span>
+          <span className="lg-chip"><span className="lg-swatch" style={{ background: 'rgb(43,47,54)', borderColor: 'rgb(136,146,160)' }} /> EXCLUDED — UNBURNABLE AT CONFIRM</span>
+          <span className="lg-chip">SCAN×TRACK FOOTPRINT ELLIPSE IS DISPLAY-ONLY · IGNITION IS ALWAYS CENTER-CELL</span>
+        </div>
       ) : (
         <>
           <div className="legend-row" aria-label="Fire state legend">

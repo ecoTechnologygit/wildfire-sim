@@ -3,6 +3,7 @@ import { MapView } from './ui/MapView';
 import { StatusBar } from './ui/StatusBar';
 import { PlaybackBar } from './ui/PlaybackBar';
 import { EnsembleBar } from './ui/EnsembleBar';
+import { DetectionsBar } from './ui/DetectionsBar';
 import { Legend } from './ui/Legend';
 import { SimulationPanel } from './ui/panels/SimulationPanel';
 import { EnvironmentPanel } from './ui/panels/EnvironmentPanel';
@@ -16,6 +17,7 @@ export function App() {
   const engineDetail = useSimStore((s) => s.engineDetail);
   const mode = useSimStore((s) => s.mode);
   const ensembleIgnitionCount = useSimStore((s) => s.ensembleIgnitionCells.length);
+  const detectionCandidateCount = useSimStore((s) => s.detectionCandidates.length);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -23,8 +25,8 @@ export function App() {
       const tag = target?.tagName ?? '';
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON') return;
       const st = useSimStore.getState();
-      // Live hotkeys are app-global but must not fire while a scenario/run is being composed in Ensemble mode.
-      if (st.mode === 'ensemble') return;
+      // Live hotkeys are app-global but must not fire while a dedicated mode (Ensemble/Detections) is active.
+      if (st.mode !== 'live') return;
       if (e.code === 'Space') {
         e.preventDefault();
         st.toggleRun();
@@ -39,7 +41,7 @@ export function App() {
   }, []);
 
   return (
-    <div className={`app${mode === 'ensemble' ? ' app-ensemble' : ''}`}>
+    <div className={`app${mode === 'live' ? '' : ` app-${mode}`}`}>
       <StatusBar />
       <div className="app-body">
         <div className="map-stage">
@@ -56,7 +58,13 @@ export function App() {
               <span className="hint-sub">SET HORIZON &amp; MEMBERS · THEN RUN</span>
             </div>
           )}
-          {mode === 'ensemble' ? <EnsembleBar /> : <PlaybackBar />}
+          {mode === 'detections' && detectionCandidateCount === 0 && (
+            <div className="hint">
+              <span className="hint-key">IMPORT A FIRMS ACTIVE-FIRE CSV</span>
+              <span className="hint-sub">KEYLESS FILE-IMPORT · REVIEW &amp; CONFIRM TICK-0 IGNITIONS</span>
+            </div>
+          )}
+          {mode === 'ensemble' ? <EnsembleBar /> : mode === 'detections' ? <DetectionsBar /> : <PlaybackBar />}
           <Legend />
         </div>
         <aside className="rail">

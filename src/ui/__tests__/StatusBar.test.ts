@@ -4,9 +4,11 @@ import { describe, expect, it, vi } from 'vitest';
 
 const view = vi.hoisted(() => ({
   state: {
-    mode: 'live' as 'live' | 'ensemble',
+    mode: 'live' as 'live' | 'ensemble' | 'detections',
     enterEnsembleMode: vi.fn(),
     exitEnsembleMode: vi.fn(),
+    enterDetectionsMode: vi.fn(),
+    exitDetectionsMode: vi.fn(),
     stats: { tick: 0, simMinutes: 0, burningCount: 0, burnedCount: 0, ignitedThisTick: 0, footprintHa: 0 },
     risk: { score: 51, band: 'HIGH' },
     running: false,
@@ -102,5 +104,18 @@ describe('StatusBar mode toggle', () => {
     view.state.engineStatus = 'ready';
     markup = renderToStaticMarkup(createElement(StatusBar));
     expect(markup).toMatch(/mode-toggle-btn is-active"[^>]*>\s*ENSEMBLE/);
+  });
+
+  it('disables DETECTIONS entry while the engine is not ready, and marks DETECTIONS active once entered', () => {
+    view.state.mode = 'live';
+    view.state.engineStatus = 'loading';
+    let markup = renderToStaticMarkup(createElement(StatusBar));
+    expect(markup).toContain('Detections mode requires a complete published generation');
+
+    view.state.mode = 'detections';
+    view.state.engineStatus = 'ready';
+    markup = renderToStaticMarkup(createElement(StatusBar));
+    expect(markup).toMatch(/mode-toggle-btn is-active"[^>]*>\s*DETECTIONS/);
+    expect(markup).toMatch(/mode-toggle-btn"[^>]*>\s*LIVE/);
   });
 });
