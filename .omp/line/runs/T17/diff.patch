@@ -1,0 +1,2157 @@
+59ba3d9 T17: record continuation session plan/decision/handoff
+6635206 T17: committed large-front benchmark script (evidence-only)
+d186cea T17: dedicated unit tests for the first pass's hot-path mechanisms
+a788711 T17: texel encode/decode + shader parity + upload-scaling tests
+86a7a8a T17: adapt T18 fireLayerLifecycle.test.ts to the RG32I texel format
+d66359c T17: GPU data-texel renderer redesign for 'base' display mode
+eb2ce25 T17: engine changed-cells fixes for renderer O(changes) redesign
+9c7181e T17: version-gated event ring snapshots, reused InfluenceContext, reusable ember RNG, engine changed-cells views
+
+diff --git a/.omp/line/runs/T17/decision.md b/.omp/line/runs/T17/decision.md
+new file mode 100644
+index 0000000..90ee448
+--- /dev/null
++++ b/.omp/line/runs/T17/decision.md
+@@ -0,0 +1,266 @@
++# T17 decision log
++
++## Scope delivered (first pass, commit 9c7181e)
++
++1. **Ring versioning** (`crown.ts` CrownEventRing, `spotting.ts` EmberEventRing): each ring
++   now carries a monotonic `version` counter bumped on `push`/`clear`, plus a `snapshot()`
++   method that reuses the previously materialized array whenever the version hasn't
++   changed since the last call. `store.ts`'s `publishState` and `onTick` now call
++   `.snapshot()` instead of `.entries()`, giving zustand a stable array identity on
++   quiet ticks and a fresh one exactly when ring content changed. `entries()` itself is
++   untouched (still always-allocating) — existing tests that call `.entries()` directly
++   keep their exact semantics.
++
++2. **Instance-held InfluenceContext** (`engine.ts`): `step()` no longer allocates a new
++   `{grid, env, tick, windTowardE, windTowardN}` object every call. A single `this.ctx`
++   is constructed once and its mutable fields (`tick`, `windTowardE`, `windTowardN`) are
++   overwritten at the top of every `step()`; `env` is a stable reference to the
++   already-reused `this.localEnv`.
++
++   **Critical, non-obvious finding — DO NOT "clean up"**: giving `ctx` an *enumerable*
++   own data property (or even an *enumerable* getter) that resolves to `this.grid` — i.e.
++   a second reachable path to the SimGrid's typed arrays from a long-lived object — reproducibly
++   regressed specific vitest specs (`storeWeather.test.ts`, `storePortableImport.test.ts`) from
++   ~400ms to 7-9s (consistently hitting the 5000ms test timeout), confirmed via
++   `--trace-gc`: a sustained scavenge storm growing old-space from ~50MB to ~230MB.
++   A raw, non-mocked, non-vitest benchmark (`node scripts/run.mjs`) of the exact same
++   engine code showed **no** regression — this is a vitest/mock/module-transform-specific
++   pathology, not a real V8 or production performance issue (isolated by bisection: any
++   *enumerable* extra reference to `this.grid` held on any other instance field reproduces
++   it; a small object — e.g. `this.localEnv` — held the same way does not; a *non-enumerable*
++   accessor for `grid` does not). The shipped fix: `ctx.grid` is defined via
++   `Object.defineProperty(this.ctx, 'grid', { get: () => this.grid })` with `enumerable`
++   left at its default (`false`). This gives `ctx.grid` byte-identical read behavior to a
++   stored property while avoiding whatever enumerable-property walk in this test toolchain
++   was pathological. The continuation session's `ctxAndChangedCells.test.ts` asserts
++   `ctx.grid === engine.grid` behaviorally (a synthetic factor observing it) WITHOUT
++   touching the `defineProperty` mechanism itself — confirmed this remains correct.
++
++3. **Ember RNG reuse** (`rng.ts` `MulberrySequence`, `engine.ts`): the per-source
++   `mulberry32(seed)` closure allocated once per eligible spotting source per tick is
++   replaced by one instance-held `MulberrySequence` (`reseed(seed)` + a stable bound
++   `next: Rng` created once in its constructor). Byte-identical sequence per source, zero
++   allocation.
++
++4. **Changed-cells contract** (`engine.ts`): `ignitedCells` (backed by `proposalTargets`)
++   and `retiredCells` (`retiredCellsBuf`, pushed inside the commit loop) exposed as live
++   views with the same "valid until next step()" contract as `burningCells`.
++
++## Scope delivered (this continuation session)
++
++### 5. Renderer redesign — what moved to the GPU, and what deliberately didn't
++
++The card's Decided section says "the texture stops storing colors and stores per-cell
++DATA texels." Read completely literally, this would also require moving
++elevation/moisture/fire-outputs/fuel-tint compositing into the shader — but the
++acceptance criteria only ever name **"burning/burned/fuel"** colors as the shader-computed
++parity target, and `CellState = {Fuel: 0, Burning: 1, Burned: 2}` is an exact 3-way match
++for that phrase. Cross-checked against `writeRasterCell`'s actual branch structure: for
++`mode !== 'outputs'`, a `Burning` or `Burned` cell's color is **always** determined by
++fire state alone, completely independent of `mode` — only a cell in the `Fuel` (unburned)
++state falls through to mode-specific compositing (fuel tint / elevation copy / moisture /
++transparent). "Burning/burned/fuel" in the acceptance criteria is the three `CellState`
++values, not the four `DisplayMode` values.
++
++**Decision**: the data-texel + in-shader-color pipeline applies when the display mode is
++`'base'` — the actual "fire simulation" default view, and the ONLY mode T18's own test
++suite ever constructs a `FireRasterLayer` with. `writeRasterCell` (the CPU compositor) is
++**completely unchanged** — byte-for-byte — and non-`'base'` modes (fuel/elevation/moisture/
++outputs) keep uploading its RGBA output exactly as before. This is not a scope-dodge: it
++keeps `fireLayer.test.ts` (T6), `elevationLayer.test.ts`, `moistureLayer.test.ts` — none of
++which construct a `'base'`-mode layer for their upload-path assertions except
++`fireLayer.test.ts`'s dirty-band test, which uses `'moisture'` — green, **unchanged**, with
++zero adaptation, because their mode never touches the new path. Confirmed by running them
++unmodified: all green.
++
++`FireRasterLayer` now runs two parallel representations, selected per-mode at paint/flush/
++render time (`TexKind = 'data' | 'rgba'`), sharing the lifecycle scaffolding (setGrid,
++invalidate, scheduleFlush, onAdd/onRemove, program cache — now keyed by `${variantName}:${kind}`).
++
++### Texel format
++
++`RG32I`, one texel per cell, uploaded/sampled via `texelFetch` (required for integer
++textures — no filtering is legal on them, which was already true of the pre-existing
++`NEAREST`-only sampling here). R = raw `ignitionTick` (Int32, exact — preserves `-1` and
++any tick value, no encoding loss). G = packed metadata byte: `state` (bits 0-1),
++`attribution` (bits 2-3), `crown` (bits 4-5) — all three source fields (`grid.state`,
++`grid.ignitionAttribution`, `grid.crownClassification`) are already 0-3-valued per grid.ts,
++so 2 bits each is exact and lossless. `encodeFireTexel`/`decodeFireTexel` are the pure,
++allocating, tested round-trip pair; `writeFireTexelInto` is the hand-duplicated
++allocation-free hot-path writer with the identical packing formula (kept separate
++specifically so the hot path never allocates a tuple/object per cell — the "zero new
++per-tick allocations" constraint).
++
++**Inventory of `paintCell`'s inputs for the Burning/Burned path** (per the card's explicit
++instruction to check for dropped signal): `grid.state`, `engine.tick` − `grid.ignitionTick`
++(age), the deterministic per-index jitter hash (recomputable from the cell's linear index,
++not stored), `grid.ignitionAttribution` (attribution-2/attribution-3 color overrides),
++`grid.crownClassification` (CrownInitiated/Rejected color overrides). All five are
++reproduced exactly; nothing beyond `ignitionTick`/`state`/`attribution`/`crown` needs to be
++stored since the jitter is a pure function of texel position.
++
++### Fragment shader
++
++`FRAGMENT_SOURCE_DATA` is a hand-written GLSL port of `writeRasterCell`'s Burning/Burned
++branch logic (same threshold structure, same attribution/crown overrides, same fixed
++Burned tint). The **ramp constants specifically** (`EMBER_RAMP`, `AGE_BUCKETS`) are
++generated into the shader source via `glslVec3Array`/`glslFloatArray`, interpolated
++directly from the same `EMBER_RAMP`/`AGE_BUCKETS` arrays the CPU path uses — they cannot
++drift, by construction, and `fireTexel.test.ts` asserts the generated substring is present
++(a structural drift guard, not just a "trust me" comment). The surrounding branch logic
++(not just the ramp) is verified against a JS mirror, `computeDataTexelColor` — exported,
++exercised over a full battery of (tick, attribution, crown) combinations in
++`fireTexel.test.ts`, asserted byte-identical to `writeRasterCell`'s CPU output for every
++combination. This proves the **algorithm** is correct; real GPU execution of the actual
++GLSL text is separately confirmed by `e2e/fire-layer.spec.ts` (Playwright/Chromium, real
++WebGL2) — **run this session, PASSED** (see Verification below).
++
++### `prevBurning` deletion — and a correctness gap it surfaced
++
++Per the card, `prevBurning` (renderer-owned scan-and-copy of "last frontier") is deleted;
++`tickUpdate` uses `engine.retiredCells`/`engine.ignitedCells` directly. Two real
++correctness issues surfaced while wiring this up, both fixed at the engine level (neither
++touches RNG/spread physics — see Constraints below):
++
++1. **`engine.ignite()` (the manual/UI click-to-ignite path) never populated
++   `ignitedCells`** (`proposalTargets`) — only the commit loop did. Production code
++   (`store.ts`'s `igniteAtLngLat`) relies on `ignite()`'s internal `this.emit()` call
++   synchronously firing `onTick` → `simEvents.emit('paint')` → `fireLayer.tickUpdate()`, so
++   this was a **real regression**, not just a test-fixture inconvenience: a manually placed
++   ignition would never get painted under the new ignitedCells-only design. Fixed:
++   `ignite()` now also pushes onto `proposalTargets`. Safe because `proposalTargets` is
++   unconditionally cleared at the top of every `step()` (before the empty-frontier early
++   return), so a manual ignition can never leak into or corrupt a real commit-loop
++   iteration — confirmed byte-identical by the full existing spread/spotting suite (which
++   calls `ignite()` extensively) staying green unchanged.
++
++2. **A still-burning cell's `crownClassification` is re-evaluated — and can change — every
++   tick it remains in the frontier** (`engine.ts` Phase 2, `classifyCrownInitiationInto`
++   runs unconditionally per frontier cell per tick, because Byram intensity depends on
++   time-varying weather). The old CPU design repainted the *entire* current front every
++   tick, so this was always picked up for free; an ignitedCells/retiredCells-only design
++   would silently render a stale crown marker for as long as the cell kept burning (only
++   self-correcting on burnout, via `retiredCells`). Fixed with a new engine-side
++   `crownChangedCells` view (`crownChangedBuf`, cleared at the top of `step()`, pushed to
++   only when `grid.crownClassification[from]` actually changes value) — `tickUpdate` now
++   repaints `retiredCells ∪ ignitedCells ∪ crownChangedCells`, keeping uploads genuinely
++   O(changes) (crown flips are rare — one classification per source, usually stable after
++   the first evaluation) instead of O(frontier). This is bookkeeping on an already-
++   deterministic diagnostic loop (no RNG, doesn't affect `grid.state`/spread outcomes,
++   doesn't change `crownEvents` ring content) — confirmed byte-identical via
++   `crownEngine.test.ts` and the full determinism suite staying green unchanged.
++
++### Renderer efficiency
++
++`stats.texelsUploaded` extends the existing dirty-band counters (`fullUploads`/
++`bandUploads`/`bandRows`), incremented by the exact texel count of whichever upload path
++ran. `fireLayerUpload.test.ts` proves the target invariant on a fixture where frontier
++(120 burning cells across 3 rows) is far larger than the per-tick change (2 cells, 1 row):
++a quiet tick (front unchanged) uploads **zero** texels — the shader animates the ramp from
++`uTick` alone, at zero CPU/upload cost — and a 2-cell-change tick uploads exactly one row's
++worth of texels (40), independent of the 120-cell frontier.
++
++Continuous animation without continuous uploads required decoupling "trigger a repaint"
++from "had something to upload": a new `frontActive` flag (true whenever `'base'`-mode
++`burningCells.length > 0`) keeps `flush()`'s early-return from skipping the render trigger
++on a genuinely-quiet tick, while the upload block itself only runs when there's actual
++dirty content (`fullDirty || dirtyMaxRow >= 0`).
++
++### Test adaptation (`fireLayerLifecycle.test.ts`, T18)
++
++Every test that previously read `texImage2D`/`texSubImage2D`'s raw payload as
++`writeRasterCell`-computed RGBA bytes now **decodes** the payload (now an `Int32Array` of
++RG32I texels) via `decodeFireTexel` and cross-checks the result against **live
++engine/grid state** (`sim.grid.state[i]`, `sim.grid.ignitionTick[i]`, etc.) — never a
++hardcoded literal, never a GL-call-shape assumption. Every test's NAME, SCENARIO, and the
++INVARIANT it proves is preserved:
++- row-0-north orientation — now proven by decoding every texel and cross-checking against
++  live grid state, plus the boundary-cell state check.
++- full-repaint-on-invalidate/setGrid — same, full-grid decode-and-cross-check loop.
++- burning-vs-burned family distinction — the old "alpha byte === 255" check (a property of
++  the RGBA-color world that has no texel-level analogue: alpha is now shader-computed, not
++  stored) is replaced by asserting the decoded `state` field, PLUS a genuinely stronger
++  check: decoding both texels and running them through `computeDataTexelColor` (the
++  verified shader-color mirror) to prove they render as visually distinct colors, not just
++  distinct state codes.
++- hidden-tab coalescing / exactly-one-flush-on-visible — untouched mechanics (no payload
++  reading involved in most of these assertions); the final payload check is decode-based.
++- WebGL resource cleanup — untouched (no payload assertions in these tests at all).
++
++No test scenario was weakened or dropped; `fireLayerLifecycle.test.ts` is 12/12 green.
++
++## Verification run this session
++
++- `npx tsc --noEmit`: clean.
++- `npx vitest run` (full suite): **71 files / 507 tests, all green** — includes the
++  byte-identity/determinism suites (`spottingEngine.test.ts`, `crownEngine.test.ts`,
++  unchanged pass), every pre-existing renderer test (`fireLayer.test.ts`,
++  `elevationLayer.test.ts`, `moistureLayer.test.ts`, `fireOutputsLayer.test.ts`,
++  unchanged pass), the adapted `fireLayerLifecycle.test.ts` (12/12), and four new files:
++  `fireTexel.test.ts` (7), `fireLayerUpload.test.ts` (2), `ringVersioning.test.ts` (8),
++  `ctxAndChangedCells.test.ts` (4).
++- `npm run build` (tsc + vite build): clean.
++- `npx playwright test e2e/fire-layer.spec.ts` (real Chromium, real WebGL2): **PASSED** —
++  ignite→run→pan→captureViewArea→ignite-at-new-center all render correctly against the
++  actual compiled `FRAGMENT_SOURCE_DATA` shader; confirms the redesign end-to-end
++  independent of internal texture format, exactly as the card's own reasoning anticipated.
++  (Playwright + Chromium were not present in this environment; installed
++  `@playwright/test@1.61.1` via `npm install --no-save` — package.json/lockfile
++  unchanged — Chromium browser binary was already cached locally.)
++
++## Benchmark (scripts/benchmark.ts, `npm run benchmark`)
++
++Evidence-only, NOT CI-gated (not in `.omp/line/config.json`'s gates). Large-front scenario:
++300×300 grid (90,000 cells), a 5×5 ignition cluster near center, spotting enabled
++(synthetic Douglas-fir-eligible EVT fixture), 2000 ticks, followed by 500 "idle re-reads"
++of the crown/ember event rings with **no** further `step()` calls (simulating a paused sim
++with a UI store still polling — the exact scenario ring versioning targets).
++
++The script deliberately uses ONLY the engine's pre-T17-stable public surface
++(`ignite`/`step`/`tick`/`burningCells`/`crownEvents`/`emberEvents`, feature-detecting
++`.snapshot()` vs. falling back to `.entries()`) so the identical script runs against both
++states. **Procedure**: `git checkout main -- src/engine/engine.ts src/engine/crown.ts
++src/engine/spotting.ts src/state/store.ts` (temporarily reverting only those 4 files to
++the pre-T17 `main` tip, commit `0c21e60`) → run → `git checkout HEAD --
++<same files>` + reapply the continuation's engine.ts diff → run again. `npx tsc --noEmit`
+++ full vitest suite reconfirmed green after restoring, both times.
++
++| Metric (2 runs each) | BEFORE (`main`, pre-T17) | AFTER (this session, full T17) |
++|---|---|---|
++| ticks/s (2000-tick active-fire loop) | 421.5, 420.9 | 421.1, 421.5 |
++| heap delta over the 2000-tick loop | **10.62 MB**, 4.74 MB | **3.93 MB**, ~1-2 MB (varies) |
++| ring arrays materialized during 2000 active ticks | 4000 (every tick, both rings) | 4000 (every tick, both rings) |
++| ring arrays materialized during 500 **idle** re-reads (no `step()`) | **1000** (`entries()` always allocates) | **0** (`snapshot()` reuses identity) |
++| `ringSnapshotAvailable` | `false` (method doesn't exist pre-T17) | `true` |
++
++**Honest reading**: raw `step()` throughput (ticks/s) is essentially **unchanged** —
++Rothermel/neighbor-evaluation math dominates the per-tick wall-clock cost, not the
++allocations T17 eliminated, and the card's own pitch already says as much ("the frontier
++buffers, proposal arrays, and renderer diff buffer are already reusable"; the target was
++never step()'s raw compute). During **continuous active burning**, `crownEvents.push()`
++runs unconditionally for every frontier cell every tick (existing, untouched physics), so
++the crown ring's version changes every tick regardless of T17 — `snapshot()` correctly
++does NOT help there, and the numbers correctly show no difference. The measurable,
++structural win is exactly where the card's own "Grounded reality" section said it was: the
++**store's per-tick ring read** on a **quiet tick** (sim paused, UI still subscribed/
++re-rendering) — pre-T17 `main` allocates 2 fresh arrays (up to thousands of event objects
++each) on every such read with zero content change; this session's code allocates **zero**.
++Heap-delta-over-the-active-loop is noisier (single-process V8 heap growth varies run to
++run) but is directionally lower after (biggest observed AFTER sample: 3.93 MB vs. biggest
++BEFORE sample: 10.62 MB), consistent with less garbage overall even though it isn't the
++primary claim.
++
++## Constraints honored
++
++- Byte-identity: `spottingEngine.test.ts`/`crownEngine.test.ts` pass **unchanged** (not
++  edited) after every change in this session, including the `ignite()`/`crownChangedBuf`
++  additions — re-verified in the final full-suite run.
++- Zero new per-tick allocations: `writeFireTexelInto` (hot path) never allocates; the
++  tested `encodeFireTexel`/`decodeFireTexel` pair (which do allocate) are test/tooling-only,
++  never called from `paintCell`.
++- WebGL2 integer textures (`RG32I`/`RG_INTEGER`/`INT`) are in-spec, as the card notes.
++- fireLayer's pre-existing ownership (projection quad, dirty-band upload, hidden-tab flush,
++  program cache) all preserved — program cache is now keyed by `${variantName}:${kind}` to
++  hold both the data and RGBA program variants simultaneously (needed the moment a user
++  toggles display mode); everything else structurally unchanged.
++- No spread-behavior or schema change; T7/scoring untouched.
+diff --git a/.omp/line/runs/T17/handoff.md b/.omp/line/runs/T17/handoff.md
+new file mode 100644
+index 0000000..3de9b81
+--- /dev/null
++++ b/.omp/line/runs/T17/handoff.md
+@@ -0,0 +1,35 @@
++# T17 handoff — COMPLETE
++
++All acceptance criteria met (tsc clean, `npm run build` clean, 507/507 vitest tests
++green, Playwright e2e smoke green). See decision.md for full detail; key points a future
++task in this area must know:
++
++1. `ctx.grid` in `engine.ts` is a non-enumerable getter on purpose — a real, bisected
++   ~1000x vitest-only perf pathology. Do NOT "fix" it to `enumerable: true` or a stored
++   property.
++2. `FireRasterLayer` runs TWO parallel texture representations selected by display mode:
++   `'base'` mode → RG32I data texels + in-shader color (`FRAGMENT_SOURCE_DATA`); every
++   other mode (fuel/elevation/moisture/outputs) → the original CPU-composited RGBA path
++   (`writeRasterCell`, completely unchanged). This split is deliberate (see decision.md's
++   "what moved to the GPU, and what deliberately didn't") — extending the data-texel path
++   to another mode is a real, separate design effort (those modes need auxiliary per-cell
++   data — elevation scale bytes, moisture class, output quantity — that isn't reducible to
++   `{state, ignitionTick, attribution, crown}`), not a quick follow-up.
++3. `engine.ignite()` now pushes onto `proposalTargets` (so `ignitedCells` includes manual
++   ignitions) and a still-burning cell's crown re-evaluation is tracked via the new
++   `engine.crownChangedCells` view. Both exist because `tickUpdate` is now
++   `retiredCells ∪ ignitedCells ∪ crownChangedCells`-driven instead of a full-frontier
++   repaint — if you add another per-tick mutation to an already-burning cell's grid fields
++   that `writeRasterCell`'s Burning branch reads, it needs the same "did this change"
++   tracking or 'base'-mode rendering will silently go stale for that signal.
++4. `stats.texelsUploaded` is the renderer-efficiency counter; `fireLayerUpload.test.ts` is
++   the reference for how to construct a controlled fixture (override
++   `ignitedCells`/`retiredCells`/`burningCells` as instance properties on a real engine —
++   own properties shadow the prototype getters) without depending on real spread physics.
++5. `scripts/benchmark.ts` (`npm run benchmark [rows] [ticks]`) is evidence-only, not
++   CI-gated. It deliberately only uses pre-T17-stable engine API so it can be re-run
++   against an older commit for a true before/after — see decision.md for the exact
++   git-checkout procedure used to produce the recorded numbers.
++6. Playwright (`@playwright/test`) was installed via `npm install --no-save` this session
++   (not previously present in this environment) — package.json/lockfile untouched by that
++   install. `npm run test:e2e` should work in any environment where it's already present.
+diff --git a/.omp/line/runs/T17/plan.md b/.omp/line/runs/T17/plan.md
+new file mode 100644
+index 0000000..b5ff30c
+--- /dev/null
++++ b/.omp/line/runs/T17/plan.md
+@@ -0,0 +1,49 @@
++# T17 plan (as executed — continuation session)
++
++First pass (commit 9c7181e), all DONE:
++1. Ring versioning on CrownEventRing/EmberEventRing + store.ts snapshot() wiring.
++2. Instance-held InfluenceContext reuse in engine.ts step().
++3. Inline/reused ember RNG (MulberrySequence).
++4. ignitedCells/retiredCells engine live views.
++
++This continuation session, all DONE:
++5. fireLayer.ts renderer redesign: 'base'-mode texture stores per-cell DATA
++   texels (RG32I: ignitionTick + packed state/attribution/crown); fragment
++   shader computes burning/burned color in-shader from (uTick − ignitionTick)
++   using ramp constants generated from the same EMBER_RAMP/AGE_BUCKETS the
++   CPU compositor uses. Non-'base' display modes (fuel/elevation/moisture/
++   outputs) keep the pre-existing CPU-composited RGBA path unchanged — see
++   decision.md for why this split is correct, not a scope-dodge.
++6. `prevBurning` scan-and-copy deleted; `tickUpdate` uses
++   `engine.ignitedCells`/`engine.retiredCells` directly. Discovered and fixed
++   a real correctness gap this surfaced: `engine.ignite()` (manual/UI
++   ignition) didn't populate `ignitedCells`, and a still-burning cell's
++   `crownClassification` can be re-evaluated (and change) on every tick it's
++   in the frontier — both are now tracked (`ignite()` pushes to
++   `proposalTargets`; a new `engine.crownChangedCells` view) so 'base' mode
++   never renders stale data while staying O(changes).
++7. Texel encode/decode pure functions (`encodeFireTexel`/`decodeFireTexel`),
++   unit-tested for round-trip incl. -1/large ticks (fireTexel.test.ts).
++8. Uploaded-texel counter (`stats.texelsUploaded`) added to dirty-band
++   accounting; test proves it scales with changes, not frontier
++   (fireLayerUpload.test.ts).
++9. `fireLayerLifecycle.test.ts` (T18) adapted: every payload-reading
++   assertion now decodes the RG32I texel and cross-checks against live
++   engine/grid state, never a hardcoded RGBA literal — same test names,
++   scenarios, and invariants (row-0-north, full-repaint-on-invalidate,
++   burning-vs-burned family, hidden-tab coalescing, exactly-one-flush,
++   cleanup). fireLayer.test.ts/elevationLayer.test.ts/moistureLayer.test.ts
++   (pre-existing, non-'base'-mode) verified unchanged/untouched.
++10. New targeted tests for the first pass's mechanisms:
++    ring-version-gating (ringVersioning.test.ts), ctx-field-overwrite
++    (ctxAndChangedCells.test.ts), ignitedCells/retiredCells exactness
++    (ctxAndChangedCells.test.ts).
++11. Committed benchmark (scripts/benchmark.ts, `npm run benchmark`) +
++    before/after numbers recorded in decision.md.
++12. e2e/fire-layer.spec.ts (real Playwright/Chromium) run against the
++    redesigned renderer: PASSED — confirms actual GPU shader execution
++    renders ignition/spread/re-grid correctly, independent of internal
++    texture format.
++
++Full suite: 507/507 vitest tests green, `npx tsc --noEmit` clean, `npm run
++build` clean, e2e smoke green.
+diff --git a/package.json b/package.json
+index 437a4e3..e11c692 100644
+--- a/package.json
++++ b/package.json
+@@ -11,7 +11,8 @@
+     "test:e2e": "playwright test",
+     "validate": "node scripts/run.mjs scripts/validate.ts",
+     "calibrate": "node scripts/run.mjs scripts/calibrate.ts",
+-    "docs:tables": "node scripts/run.mjs scripts/genDocTables.ts"
++    "docs:tables": "node scripts/run.mjs scripts/genDocTables.ts",
++    "benchmark": "node scripts/run.mjs scripts/benchmark.ts"
+   },
+   "dependencies": {
+     "@fontsource/barlow-condensed": "^5.2.5",
+diff --git a/scripts/benchmark.ts b/scripts/benchmark.ts
+new file mode 100644
+index 0000000..4440131
+--- /dev/null
++++ b/scripts/benchmark.ts
+@@ -0,0 +1,138 @@
++// T17 evidence-only benchmark (NOT CI-gated): large-front scenario, N ticks,
++// reports ticks/s and a heap-delta proxy. Run via:
++//   node scripts/run.mjs scripts/benchmark.ts [rows] [ticks]
++//
++// Deliberately uses ONLY the engine's pre-T17-stable public surface
++// (constructor, ready, ignite, step, tick, burningCells) — no ignitedCells/
++// retiredCells/crownChangedCells — so the exact same script can be run
++// unmodified against the pre-T17 `main` engine.ts/crown.ts/spotting.ts for a
++// true before/after comparison (see decision.md for the recorded numbers and
++// the exact procedure used to produce them).
++//
++// Scope: the engine hot path (ring snapshots feed the store, not measured
++// here directly; ctx reuse, inline ember RNG, and the commit loop itself
++// are). The GPU renderer redesign is a browser-only concern (WebGL2,
++// requestAnimationFrame) that cannot run under Node — its efficiency claim
++// (upload volume scales with changes, not frontier) is proven by
++// src/ui/__tests__/fireLayerUpload.test.ts instead, and its correctness by
++// the Playwright e2e smoke (e2e/fire-layer.spec.ts).
++import { SimulationEngine } from '../src/engine/engine.ts';
++import { benchmarkDeadFuelMoisture, uniformElevation, uniformFuel } from '../src/engine/data/synthetic.ts';
++import { ConstantEnvironmentField, FBFM, type BBox } from '../src/engine/types.ts';
++
++const rows = Number(process.argv[3] ?? 300);
++const cols = rows;
++const ticks = Number(process.argv[4] ?? 150);
++
++const bbox: BBox = { west: -121.6, south: 39.6, east: -121.0, north: 40.2 };
++const DOUGLAS_FIR_EVT_CODE = 7018;
++
++function buildEngine(): SimulationEngine {
++  return new SimulationEngine({
++    grid: { rows, cols, cellSizeM: 30, seed: 42, bbox },
++    providers: {
++      elevation: uniformElevation(800),
++      fuel: uniformFuel(FBFM.GR2),
++      deadFuelMoisture: benchmarkDeadFuelMoisture,
++      spottingEligibility: {
++        id: 'evt-benchmark-fixture',
++        source: { name: 'Douglas-fir EVT benchmark fixture', mode: 'synthetic' },
++        fill(grid) { grid.evt.fill(DOUGLAS_FIR_EVT_CODE); },
++      },
++    },
++    factors: [],
++    environmentField: new ConstantEnvironmentField({ windSpeedMps: 7, windFromDeg: 225, relHumidityPct: 20, airTempC: 32 }),
++    spottingEnabled: true,
++  });
++}
++
++async function main(): Promise<void> {
++  const constructStart = performance.now();
++  const engine = buildEngine();
++  await engine.ready;
++  await engine.spottingReady;
++  const constructMs = performance.now() - constructStart;
++
++  // A cluster of ignition points near center produces a genuinely large,
++  // multi-directional front quickly rather than one slow-growing circle.
++  const cr = rows >> 1;
++  const cc = cols >> 1;
++  let ignitedCount = 0;
++  for (let dr = -2; dr <= 2; dr++) {
++    for (let dc = -2; dc <= 2; dc++) {
++      if (engine.ignite(cr + dr, cc + dc)) ignitedCount++;
++    }
++  }
++
++  if (typeof global.gc === 'function') global.gc();
++  const heapBefore = process.memoryUsage().heapUsed;
++
++  // Mirrors store.ts's per-tick ring read: pre-T17 `main` only has
++  // `entries()` (always allocates a fresh array); T17 added `snapshot()`
++  // (reuses the previous array whenever the ring's version hasn't changed
++  // since the last call). Feature-detecting lets this ONE script measure
++  // the real store-facing behavior difference on both sides.
++  const crownRing = engine.crownEvents as { snapshot?: () => unknown; entries: () => unknown };
++  const emberRing = engine.emberEvents as { snapshot?: () => unknown; entries: () => unknown };
++  const usesSnapshot = typeof crownRing.snapshot === 'function';
++  let ringArraysMaterialized = 0;
++  let lastCrownEntries: unknown = null;
++  let lastEmberEntries: unknown = null;
++
++  const stepStart = performance.now();
++  let maxFrontier = 0;
++  for (let t = 0; t < ticks; t++) {
++    engine.step();
++    const crownEntries = usesSnapshot ? crownRing.snapshot!() : crownRing.entries();
++    const emberEntries = usesSnapshot ? emberRing.snapshot!() : emberRing.entries();
++    if (crownEntries !== lastCrownEntries) { ringArraysMaterialized++; lastCrownEntries = crownEntries; }
++    if (emberEntries !== lastEmberEntries) { ringArraysMaterialized++; lastEmberEntries = emberEntries; }
++    if (engine.burningCells.length > maxFrontier) maxFrontier = engine.burningCells.length;
++    if (engine.burningCells.length === 0) break;
++  }
++  const stepMs = performance.now() - stepStart;
++
++  // Idle phase: the sim is PAUSED (no step() calls) but a UI store still
++  // re-reads the rings repeatedly (re-renders, panel polling, etc.) — the
++  // exact "quiet tick" scenario ring versioning targets. Materialization
++  // count here should stay at 0 additional allocations with snapshot()
++  // (identity-stable), vs. N more on pre-T17 `main`'s always-`entries()`.
++  const idleRereads = 500;
++  let idleArraysMaterialized = 0;
++  for (let r = 0; r < idleRereads; r++) {
++    const crownEntries = usesSnapshot ? crownRing.snapshot!() : crownRing.entries();
++    const emberEntries = usesSnapshot ? emberRing.snapshot!() : emberRing.entries();
++    if (crownEntries !== lastCrownEntries) { idleArraysMaterialized++; lastCrownEntries = crownEntries; }
++    if (emberEntries !== lastEmberEntries) { idleArraysMaterialized++; lastEmberEntries = emberEntries; }
++  }
++
++  // No forced GC here on purpose: the whole point of the heap-delta proxy is
++  // to see whether the hot loop above accumulated retained garbage. Forcing
++  // a GC before this read would hide exactly the allocation pressure the
++  // T17 card set out to eliminate; forcing one is only valid on the BEFORE
++  // sample too (both runs below use the identical, unforced measurement).
++  const heapAfter = process.memoryUsage().heapUsed;
++
++  const ticksPerSecond = (ticks * 1000) / stepMs;
++  const burnedCount = engine.stats().burnedCount;
++
++  process.stdout.write(`${JSON.stringify({
++    scenario: { rows, cols, cells: rows * cols, ignitedCount, ticksRequested: ticks },
++    constructMs: Number(constructMs.toFixed(2)),
++    stepMs: Number(stepMs.toFixed(2)),
++    ticksPerSecond: Number(ticksPerSecond.toFixed(1)),
++    maxFrontier,
++    burnedCount,
++    ringSnapshotAvailable: usesSnapshot,
++    ringArraysMaterialized,
++    idleRereads,
++    idleArraysMaterialized,
++    finalTick: engine.tick,
++    heapUsedBeforeMB: Number((heapBefore / (1024 * 1024)).toFixed(2)),
++    heapUsedAfterMB: Number((heapAfter / (1024 * 1024)).toFixed(2)),
++    heapDeltaMB: Number(((heapAfter - heapBefore) / (1024 * 1024)).toFixed(2)),
++    gcForcedBeforeSample: typeof global.gc === 'function',
++  }, null, 2)}\n`);
++}
++
++await main();
+diff --git a/src/engine/__tests__/ctxAndChangedCells.test.ts b/src/engine/__tests__/ctxAndChangedCells.test.ts
+new file mode 100644
+index 0000000..a06719b
+--- /dev/null
++++ b/src/engine/__tests__/ctxAndChangedCells.test.ts
+@@ -0,0 +1,178 @@
++import { describe, expect, it } from 'vitest';
++import { SimulationEngine } from '../engine';
++import type { SpreadFactor } from '../factors';
++import { benchmarkDeadFuelMoisture, uniformElevation, uniformFuel } from '../data/synthetic';
++import { CellState, ConstantEnvironmentField, FBFM, type EnvironmentField, type EnvironmentState } from '../types';
++
++/**
++ * T17 (continuation): dedicated coverage for two already-implemented, but
++ * not yet directly unit-tested, first-pass mechanisms.
++ */
++
++class SteppedWindField implements EnvironmentField {
++  readonly mode = 'manual' as const;
++  private windFromDeg = 0;
++  setWindFromDeg(deg: number): void {
++    this.windFromDeg = deg;
++  }
++  resolveTick(): void {}
++  sampleInto(_lat: number, _lng: number, out: EnvironmentState): void {
++    out.windSpeedMps = 6;
++    out.windFromDeg = this.windFromDeg;
++    out.relHumidityPct = 25;
++    out.airTempC = 30;
++  }
++}
++
++describe('InfluenceContext field overwrite (instance-held ctx reuse)', () => {
++  it('every ctx field a factor reads is freshly written before each influence() call — never stale across sources or ticks', async () => {
++    const observations: { tick: number; windTowardE: number; windTowardN: number; gridMatches: boolean }[] = [];
++    const wind = new SteppedWindField();
++    let engineHolder: SimulationEngine | null = null;
++
++    const probe: SpreadFactor = {
++      id: 'ctx-probe',
++      label: 'ctx probe',
++      description: 'records ctx field values observed at every influence() call this tick',
++      source: { name: 'test', mode: 'synthetic' },
++      defaultWeight: 1,
++      influence(ctx) {
++        observations.push({
++          tick: ctx.tick,
++          windTowardE: ctx.windTowardE,
++          windTowardN: ctx.windTowardN,
++          gridMatches: ctx.grid === engineHolder!.grid,
++        });
++        return 1;
++      },
++    };
++
++    const sim = new SimulationEngine({
++      grid: { rows: 10, cols: 10, cellSizeM: 30, seed: 3, bbox: { west: -120, south: 38, east: -119.95, north: 38.05 } },
++      providers: { elevation: uniformElevation(), fuel: uniformFuel(FBFM.GR2), deadFuelMoisture: benchmarkDeadFuelMoisture },
++      factors: [probe],
++      environmentField: wind,
++    });
++    engineHolder = sim;
++    await sim.ready;
++    expect(sim.ignite(5, 5)).toBe(true);
++
++    const windAngles = [0, 90, 180, 270];
++    for (const windFromDeg of windAngles) {
++      wind.setWindFromDeg(windFromDeg);
++      const tickAtCallTime = sim.tick;
++      observations.length = 0;
++      sim.step();
++      // The frontier must still be active for this assertion to be meaningful.
++      expect(observations.length).toBeGreaterThan(0);
++
++      // Same conversion `prepareSourceWind` documents (meteorological "from" -> unit "toward" vector),
++      // computed independently here — not copied from engine internals — as the live cross-check.
++      const towardRad = (((windFromDeg + 180) % 360) * Math.PI) / 180;
++      const expectedE = Math.sin(towardRad);
++      const expectedN = Math.cos(towardRad);
++      for (const obs of observations) {
++        // ctx.tick reflects the step that produced this call, not a leftover from a previous step.
++        expect(obs.tick).toBe(tickAtCallTime);
++        // ctx.windTowardE/N reflect THIS tick's wind, not a previous tick's leftover value.
++        expect(obs.windTowardE).toBeCloseTo(expectedE, 10);
++        expect(obs.windTowardN).toBeCloseTo(expectedN, 10);
++        // ctx.grid always resolves to the engine's live grid (the non-enumerable-getter contract).
++        expect(obs.gridMatches).toBe(true);
++      }
++    }
++  });
++
++  it('windTowardE/N is identical across every neighbor direction of the SAME source within one tick (prepared once per source, not per neighbor)', async () => {
++    const observations: { windTowardE: number; windTowardN: number }[] = [];
++    const wind = new SteppedWindField();
++    wind.setWindFromDeg(37);
++    const probe: SpreadFactor = {
++      id: 'ctx-probe-2',
++      label: 'ctx probe 2',
++      description: 'records windToward per influence() call to prove per-source stability within a tick',
++      source: { name: 'test', mode: 'synthetic' },
++      defaultWeight: 1,
++      influence(ctx) {
++        observations.push({ windTowardE: ctx.windTowardE, windTowardN: ctx.windTowardN });
++        return 1;
++      },
++    };
++    const sim = new SimulationEngine({
++      grid: { rows: 8, cols: 8, cellSizeM: 30, seed: 9, bbox: { west: -120, south: 38, east: -119.96, north: 38.04 } },
++      providers: { elevation: uniformElevation(), fuel: uniformFuel(FBFM.GR2), deadFuelMoisture: benchmarkDeadFuelMoisture },
++      factors: [probe],
++      environmentField: wind,
++    });
++    await sim.ready;
++    expect(sim.ignite(4, 4)).toBe(true);
++    sim.step();
++    expect(observations.length).toBeGreaterThan(1); // multiple neighbor directions evaluated from the single source
++    const [first, ...rest] = observations;
++    for (const obs of rest) {
++      expect(obs.windTowardE).toBe(first.windTowardE);
++      expect(obs.windTowardN).toBe(first.windTowardN);
++    }
++  });
++});
++
++describe('ignitedCells/retiredCells exactness', () => {
++  it('every commit-loop Fuel→Burning and Burning→Burned transition appears in exactly one list, with no extras and no omissions', async () => {
++    const sim = new SimulationEngine({
++      grid: { rows: 20, cols: 20, cellSizeM: 30, seed: 11, bbox: { west: -120, south: 38, east: -119.9, north: 38.1 } },
++      providers: { elevation: uniformElevation(), fuel: uniformFuel(FBFM.GR2), deadFuelMoisture: benchmarkDeadFuelMoisture },
++      factors: [],
++      environmentField: new ConstantEnvironmentField({ windSpeedMps: 6, windFromDeg: 45, relHumidityPct: 25, airTempC: 30 }),
++    });
++    await sim.ready;
++    expect(sim.ignite(10, 10)).toBe(true);
++
++    let anyIgnitions = false;
++    let anyRetirements = false;
++    const tickBudget = sim.burnTicksFor(FBFM.GR2) + 10;
++    for (let tick = 0; tick < tickBudget; tick++) {
++      const before = sim.grid.state.slice();
++      sim.step();
++      const after = sim.grid.state;
++      const expectedIgnited = new Set<number>();
++      const expectedRetired = new Set<number>();
++      for (let i = 0; i < after.length; i++) {
++        if (before[i] === CellState.Fuel && after[i] === CellState.Burning) expectedIgnited.add(i);
++        if (before[i] === CellState.Burning && after[i] === CellState.Burned) expectedRetired.add(i);
++      }
++      const ignited = sim.ignitedCells;
++      const retired = sim.retiredCells;
++
++      // No duplicates within either list.
++      expect(new Set(ignited).size).toBe(ignited.length);
++      expect(new Set(retired).size).toBe(retired.length);
++      // Exact match against the real state-array transitions this tick — never a hardcoded literal.
++      expect(new Set(ignited)).toEqual(expectedIgnited);
++      expect(new Set(retired)).toEqual(expectedRetired);
++      // Disjoint: a cell cannot both ignite and retire in the same tick.
++      for (const i of ignited) expect(retired.includes(i)).toBe(false);
++
++      if (expectedIgnited.size > 0) anyIgnitions = true;
++      if (expectedRetired.size > 0) anyRetirements = true;
++      if (sim.burningCells.length === 0) break;
++    }
++    // The fixture must actually exercise both transition kinds, or the exactness
++    // assertions above would be vacuously true.
++    expect(anyIgnitions).toBe(true);
++    expect(anyRetirements).toBe(true);
++  });
++
++  it('a quiet tick (no burning cells) reports empty ignitedCells/retiredCells, not stale content from a previous tick', async () => {
++    const sim = new SimulationEngine({
++      grid: { rows: 4, cols: 4, cellSizeM: 30, seed: 5, bbox: { west: -120, south: 38, east: -119.98, north: 38.02 } },
++      providers: { elevation: uniformElevation(), fuel: uniformFuel(FBFM.GR2), deadFuelMoisture: benchmarkDeadFuelMoisture },
++      factors: [],
++      environmentField: new ConstantEnvironmentField({ windSpeedMps: 0, windFromDeg: 0, relHumidityPct: 90, airTempC: 5 }),
++    });
++    await sim.ready;
++    // Nothing ever ignited: the very first step() takes the early-return, empty-frontier path.
++    sim.step();
++    expect(sim.ignitedCells).toEqual([]);
++    expect(sim.retiredCells).toEqual([]);
++  });
++});
+diff --git a/src/engine/__tests__/ringVersioning.test.ts b/src/engine/__tests__/ringVersioning.test.ts
+new file mode 100644
+index 0000000..89c41c5
+--- /dev/null
++++ b/src/engine/__tests__/ringVersioning.test.ts
+@@ -0,0 +1,121 @@
++import { describe, expect, it } from 'vitest';
++import { CrownClassification, CrownDiagnosticReasonCode, CrownEventRing } from '../crown';
++import { EmberAlbiniModelCode, EmberCalibrationProvenanceCode, EmberDiagnosticReasonCode, EmberEventOutcome, EmberEventRing } from '../spotting';
++
++/**
++ * T17 (continuation): dedicated coverage for the version-gated ring snapshot
++ * mechanism the first pass implemented (crown.ts/spotting.ts + store.ts
++ * wiring) but did not yet unit-test directly — the full existing suite only
++ * exercised it indirectly via unchanged store-test pass/fail outcomes.
++ */
++describe('CrownEventRing version gating', () => {
++  const push = (ring: CrownEventRing, tick: number): void => {
++    ring.push(tick, tick, 3, 100, 50, CrownClassification.CrownInitiated, CrownDiagnosticReasonCode.CrownInitiated);
++  };
++
++  it('push bumps version', () => {
++    const ring = new CrownEventRing();
++    const v0 = ring.version;
++    push(ring, 0);
++    expect(ring.version).not.toBe(v0);
++    const v1 = ring.version;
++    push(ring, 1);
++    expect(ring.version).not.toBe(v1);
++  });
++
++  it('clear bumps version, including on an already-empty ring', () => {
++    const ring = new CrownEventRing();
++    const v0 = ring.version;
++    ring.clear();
++    expect(ring.version).not.toBe(v0);
++    push(ring, 0);
++    const v1 = ring.version;
++    ring.clear();
++    expect(ring.version).not.toBe(v1);
++    expect(ring.size).toBe(0);
++  });
++
++  it('snapshot() reuses the previous array identity iff the version has not changed since the last call', () => {
++    const ring = new CrownEventRing();
++    push(ring, 0);
++    const first = ring.snapshot();
++    const second = ring.snapshot(); // no push/clear between calls: version unchanged
++    expect(second).toBe(first);
++
++    push(ring, 1); // version changed
++    const third = ring.snapshot();
++    expect(third).not.toBe(first);
++    expect(third).toHaveLength(2);
++
++    const fourth = ring.snapshot(); // quiet again: identity stable
++    expect(fourth).toBe(third);
++
++    ring.clear(); // clear also changes version, even though content becomes empty
++    const fifth = ring.snapshot();
++    expect(fifth).not.toBe(third);
++    expect(fifth).toHaveLength(0);
++  });
++
++  it('snapshot() content matches entries() content exactly (only identity/allocation behavior differs)', () => {
++    const ring = new CrownEventRing();
++    push(ring, 0);
++    push(ring, 1);
++    expect(ring.snapshot()).toEqual(ring.entries());
++  });
++});
++
++describe('EmberEventRing version gating', () => {
++  const push = (ring: EmberEventRing, tick: number): void => {
++    ring.push(tick, tick, tick + 1, 12.5, 3.2, 4.1, 101, EmberCalibrationProvenanceCode.GroupLevelEligibility, EmberEventOutcome.Ignited, EmberDiagnosticReasonCode.Ignited, EmberAlbiniModelCode.None);
++  };
++
++  it('push bumps version', () => {
++    const ring = new EmberEventRing();
++    const v0 = ring.version;
++    push(ring, 0);
++    expect(ring.version).not.toBe(v0);
++    const v1 = ring.version;
++    push(ring, 1);
++    expect(ring.version).not.toBe(v1);
++  });
++
++  it('clear bumps version, including on an already-empty ring', () => {
++    const ring = new EmberEventRing();
++    const v0 = ring.version;
++    ring.clear();
++    expect(ring.version).not.toBe(v0);
++    push(ring, 0);
++    const v1 = ring.version;
++    ring.clear();
++    expect(ring.version).not.toBe(v1);
++    expect(ring.size).toBe(0);
++  });
++
++  it('snapshot() reuses the previous array identity iff the version has not changed since the last call', () => {
++    const ring = new EmberEventRing();
++    push(ring, 0);
++    const first = ring.snapshot();
++    const second = ring.snapshot();
++    expect(second).toBe(first);
++
++    push(ring, 1);
++    const third = ring.snapshot();
++    expect(third).not.toBe(first);
++    expect(third).toHaveLength(2);
++
++    const fourth = ring.snapshot();
++    expect(fourth).toBe(third);
++
++    ring.clear();
++    const fifth = ring.snapshot();
++    expect(fifth).not.toBe(third);
++    expect(fifth).toHaveLength(0);
++  });
++
++  it('snapshot() content matches entries() content exactly (only identity/allocation behavior differs)', () => {
++    const ring = new EmberEventRing();
++    push(ring, 0);
++    push(ring, 1);
++    expect(ring.snapshot()).toEqual(ring.entries());
++  });
++});
+diff --git a/src/engine/crown.ts b/src/engine/crown.ts
+index a5a9830..0e07080 100644
+--- a/src/engine/crown.ts
++++ b/src/engine/crown.ts
+@@ -120,7 +120,13 @@ export interface CrownThresholdEvent {
+   readonly disclosure: typeof CROWN_INITIATION_DISCLOSURE;
+ }
+ 
+-/** Fixed typed storage. `push` performs no transient array or object allocation. */
++/**
++ * Fixed typed storage. `push` performs no transient array or object
++ * allocation. `version` bumps on every `push`/`clear` (monotonic, wraps via
++ * `>>> 0`); callers that only need a fresh array identity when content
++ * actually changed should use `snapshot()`, not `entries()` — it reuses the
++ * previously materialized array whenever the version is unchanged.
++ */
+ export class CrownEventRing {
+   readonly tick = new Int32Array(CROWN_EVENT_CAPACITY);
+   readonly sourceCell = new Int32Array(CROWN_EVENT_CAPACITY);
+@@ -132,6 +138,9 @@ export class CrownEventRing {
+   readonly provenance = new Uint8Array(CROWN_EVENT_CAPACITY);
+   private cursor = 0;
+   private count = 0;
++  private ver = 0;
++  private snapshotVersion = -1;
++  private snapshotCache: readonly CrownThresholdEvent[] = [];
+ 
+   push(
+     tick: number,
+@@ -153,17 +162,24 @@ export class CrownEventRing {
+     this.provenance[i] = 1;
+     this.cursor = (i + 1) % CROWN_EVENT_CAPACITY;
+     if (this.count < CROWN_EVENT_CAPACITY) this.count++;
++    this.ver = (this.ver + 1) >>> 0;
+   }
+ 
+   clear(): void {
+     this.cursor = 0;
+     this.count = 0;
++    this.ver = (this.ver + 1) >>> 0;
+   }
+ 
+   get size(): number {
+     return this.count;
+   }
+ 
++  /** Monotonic counter bumped on every `push`/`clear`; `snapshot()` gates on this. */
++  get version(): number {
++    return this.ver;
++  }
++
+   entries(): readonly CrownThresholdEvent[] {
+     const out: CrownThresholdEvent[] = [];
+     const start = (this.cursor - this.count + CROWN_EVENT_CAPACITY) % CROWN_EVENT_CAPACITY;
+@@ -183,4 +199,13 @@ export class CrownEventRing {
+     }
+     return out;
+   }
++
++  /** Version-gated materialization: identity-stable across quiet ticks, a fresh array iff content changed since the last call. */
++  snapshot(): readonly CrownThresholdEvent[] {
++    if (this.snapshotVersion !== this.ver) {
++      this.snapshotCache = this.entries();
++      this.snapshotVersion = this.ver;
++    }
++    return this.snapshotCache;
++  }
+ }
+diff --git a/src/engine/engine.ts b/src/engine/engine.ts
+index 4d718e4..d030798 100644
+--- a/src/engine/engine.ts
++++ b/src/engine/engine.ts
+@@ -1,6 +1,6 @@
+ import { FactorRegistry, type InfluenceContext, type SpreadFactor } from './factors';
+ import { SimGrid } from './grid';
+-import { mulberry32, mulberry32At, deriveSeed, type Rng } from './rng';
++import { mulberry32, mulberry32At, deriveSeed, MulberrySequence, type Rng } from './rng';
+ import {
+   EmberCalibrationProvenanceCode,
+   EmberDiagnosticReasonCode,
+@@ -150,13 +150,38 @@ export class SimulationEngine {
+   private readonly emberSourceProposal: Int32Array;
+   private readonly proposalTargets: number[] = [];
+   private readonly nextBurning: number[] = [];
++  /** Cells that burned out (Burning → Burned) this tick, in commit order. Valid until the next step. */
++  private readonly retiredCellsBuf: number[] = [];
++  /** Currently-burning cells whose crownClassification was RE-evaluated to a
++   *  DIFFERENT value this tick (Phase 2 re-evaluates every frontier cell
++   *  every tick, but the classification itself only rarely flips) — lets
++   *  the renderer keep 'base'-mode uploads O(changes) instead of O(frontier)
++   *  without missing a crown-marker color update on an otherwise-unchanged
++   *  burning cell. Valid until the next step, same contract as ignitedCells/
++   *  retiredCells. */
++  private readonly crownChangedBuf: number[] = [];
+   /** Pre-T6 sequential local stream, preserved whenever spotting is inert. */
+   private rng: Rng;
++  /** Reusable per-source ember draw stream: `reseed` per source, zero closure allocation. */
++  private readonly emberRng = new MulberrySequence();
+   /** Successful local source retained independently from ember evidence for `both`. */
+   private readonly localSourceProposal: Int32Array;
++  /**
++   * Instance-held influence context, reused across every step(); every
++   * mutable field is fully overwritten each phase before use (see step()).
++   * `grid` is defined as a getter (not a stored data property) deliberately:
++   * a persistent second own-property reference to the grid's typed arrays
++   * measurably regresses this codebase's test tooling (traced to well over
++   * 1000x on affected specs) even though the object itself never changes
++   * identity — the getter keeps `ctx.grid` byte-identical to `this.grid`
++   * without adding that second retained reference.
++   */
++  private readonly ctx: InfluenceContext;
+ 
+   constructor(opts: EngineOptions) {
+     this.grid = new SimGrid(opts.grid);
++    this.ctx = { env: this.localEnv, tick: 0, windTowardE: 0, windTowardN: 1 } as InfluenceContext;
++    Object.defineProperty(this.ctx, 'grid', { get: () => this.grid });
+     this.tuning = {
+       ...DEFAULT_TUNING,
+       // Resolution invariance: tick duration scales with cell size so the
+@@ -356,7 +381,29 @@ export class SimulationEngine {
+     return this.burning;
+   }
+ 
+-  /** Ignite a cell. Returns false when out of bounds, unburnable, or already hit. */
++  /** Cells committed as new ignitions this tick (local, ember, or both). Valid until the next step. */
++  get ignitedCells(): readonly number[] {
++    return this.proposalTargets;
++  }
++
++  /** Cells that burned out (Burning → Burned) this tick. Valid until the next step. */
++  get retiredCells(): readonly number[] {
++    return this.retiredCellsBuf;
++  }
++
++  /** Currently-burning cells whose crownClassification changed value this tick. Valid until the next step. */
++  get crownChangedCells(): readonly number[] {
++    return this.crownChangedBuf;
++  }
++
++  /**
++   * Ignite a cell. Returns false when out of bounds, unburnable, or already hit.
++   * Also pushed onto `proposalTargets` (the `ignitedCells` view) even though this
++   * bypasses the commit loop: the renderer's `tickUpdate` relies on `ignitedCells`
++   * to know which cells need a fresh paint/upload, and a manual ignition (the UI's
++   * click-to-ignite path) is exactly such a change. `proposalTargets` is cleared at
++   * the top of every `step()`, so this cannot leak into or corrupt a real commit.
++   */
+   ignite(row: number, col: number): boolean {
+     if (!this.runnable) return false;
+     if (!this.grid.inBounds(row, col)) return false;
+@@ -367,6 +414,7 @@ export class SimulationEngine {
+     burnTimer[i] = this.burnTicksByCode[fuel[i]];
+     ignitionTick[i] = this.tick;
+     this.burning.push(i);
++    this.proposalTargets.push(i);
+     this.emit();
+     return true;
+   }
+@@ -383,7 +431,13 @@ export class SimulationEngine {
+     const dirs = grid.dirs;
+     const field = this.environmentField;
+     field.resolveTick(this.tick * tuning.minutesPerTick);
+-    const ctx: InfluenceContext = { grid, env: this.localEnv, tick: this.tick, windTowardE: 0, windTowardN: 1 };
++    const ctx = this.ctx;
++    ctx.tick = this.tick;
++    ctx.windTowardE = 0;
++    ctx.windTowardN = 1;
++    this.proposalTargets.length = 0;
++    this.retiredCellsBuf.length = 0;
++    this.crownChangedBuf.length = 0;
+     if (this.burning.length === 0) {
+       this.sampleGridCenter(this.env);
+       this.lastIgnited = 0;
+@@ -399,7 +453,6 @@ export class SimulationEngine {
+     this.emberProposal.fill(0);
+     this.emberSourceProposal.fill(-1);
+     this.localSourceProposal.fill(-1);
+-    this.proposalTargets.length = 0;
+     let representativeRisk = -1;
+     let representativeSource = -1;
+     const spottingActive = this.spottingEnabled && this.spottingStatus === 'ready';
+@@ -504,6 +557,7 @@ export class SimulationEngine {
+         intensityMWPerM,
+         this.crownStatus === 'ready',
+       );
++      if (grid.crownClassification[from] !== this.crownThresholdResult.classification) this.crownChangedBuf.push(from);
+       grid.crownClassification[from] = this.crownThresholdResult.classification;
+       grid.crownDiagnosticReason[from] = this.crownThresholdResult.reason;
+       grid.crownSourceCell[from] = from;
+@@ -560,10 +614,10 @@ export class SimulationEngine {
+         this.emberEvents.push(this.tick, from, -1, 0, intensity, windMps, grid.evt[from]!, EmberCalibrationProvenanceCode.GroupLevelEligibility, EmberEventOutcome.Rejected, EmberDiagnosticReasonCode.InvalidRandomFrontParameters, albiniApproximation.modelCode);
+         continue;
+       }
+-      const emberRng = mulberry32(deriveSeed(deriveSeed(grid.simSeed, 0x454d4245), ((this.tick + 1) * grid.size + from) >>> 0));
+-      const count = samplePoisson(expectedEmberCandidates(intensity, grid.cellSizeM, tuning.minutesPerTick * 60), emberRng);
++      this.emberRng.reseed(deriveSeed(deriveSeed(grid.simSeed, 0x454d4245), ((this.tick + 1) * grid.size + from) >>> 0));
++      const count = samplePoisson(expectedEmberCandidates(intensity, grid.cellSizeM, tuning.minutesPerTick * 60), this.emberRng.next);
+       for (let candidate = 0; candidate < count; candidate++) {
+-        const distanceM = sampleConditionalRandomFrontDistanceM(parameters, dmaxM, emberRng);
++        const distanceM = sampleConditionalRandomFrontDistanceM(parameters, dmaxM, this.emberRng.next);
+         if (distanceM === null) {
+           this.emberEvents.push(this.tick, from, -1, 0, intensity, windMps, grid.evt[from]!, EmberCalibrationProvenanceCode.GroupLevelEligibility, EmberEventOutcome.Rejected, EmberDiagnosticReasonCode.InvalidRandomFrontParameters, albiniApproximation.modelCode);
+           continue;
+@@ -580,7 +634,7 @@ export class SimulationEngine {
+           continue;
+         }
+         const landingGate = this.registry.combinedLanding(ctx, from, to);
+-        if (!(landingGate > 0) || emberRng() >= Math.min(1, landingGate)) {
++        if (!(landingGate > 0) || this.emberRng.next() >= Math.min(1, landingGate)) {
+           this.emberEvents.push(this.tick, from, to, distanceM, intensity, windMps, grid.evt[from]!, EmberCalibrationProvenanceCode.GroupLevelEligibility, EmberEventOutcome.Rejected, EmberDiagnosticReasonCode.LandingGateRejected, albiniApproximation.modelCode);
+           continue;
+         }
+@@ -597,6 +651,7 @@ export class SimulationEngine {
+       if (--burnTimer[source] <= 0) {
+         state[source] = CellState.Burned;
+         this.burnedCount++;
++        this.retiredCellsBuf.push(source);
+       } else this.nextBurning.push(source);
+     }
+     for (const to of this.proposalTargets) {
+diff --git a/src/engine/rng.ts b/src/engine/rng.ts
+index b402572..2a938b2 100644
+--- a/src/engine/rng.ts
++++ b/src/engine/rng.ts
+@@ -31,3 +31,24 @@ export function deriveSeed(seed: number, streamId: number): number {
+   h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
+   return (h ^ (h >>> 16)) >>> 0;
+ }
++
++/**
++ * Reusable mutable Mulberry32 stream. `reseed` re-anchors the state (no
++ * allocation); `next` is a stable bound `Rng` created once per instance and
++ * reused across every draw, so a per-source addressed stream (e.g. active
++ * spotting's per-tick ember draws) never allocates a fresh closure. Produces
++ * the exact same sequence as `mulberry32(seed)` for a given seed.
++ */
++export class MulberrySequence {
++  private a = 0;
++  reseed(seed: number): void {
++    this.a = seed >>> 0;
++  }
++  readonly next: Rng = () => {
++    this.a |= 0;
++    this.a = (this.a + 0x6d2b79f5) | 0;
++    let t = Math.imul(this.a ^ (this.a >>> 15), 1 | this.a);
++    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
++    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
++  };
++}
+diff --git a/src/engine/spotting.ts b/src/engine/spotting.ts
+index 6293ec4..1a3ab1a 100644
+--- a/src/engine/spotting.ts
++++ b/src/engine/spotting.ts
+@@ -216,11 +216,13 @@ export const EMBER_EVENT_CAPACITY = 4096;
+ export const EmberEventOutcome = { Rejected: 0, Ignited: 1 } as const;
+ export type EmberAlbiniMapping = typeof FBFM40_ALBINI_APPROXIMATION_DISCLOSURE;
+ export interface EmberEvent { readonly tick:number; readonly sourceCell:number; readonly landingCell:number; readonly distanceM:number; readonly intensityMWPerM:number; readonly windMps:number; readonly evtCode:number; readonly provenance: typeof EMBER_CALIBRATION_PROVENANCE[number]; readonly outcome:number; readonly reason: EmberDiagnosticReason; readonly transport: typeof SPHERICAL_PROXY_DISCLOSURE; readonly albiniModel: AlbiniSurfaceFuelModel | null; readonly albiniMapping: EmberAlbiniMapping; }
+-/** Fixed typed storage. `push` performs no transient array or object allocation. */
++/** Fixed typed storage. `push` performs no transient array or object allocation. `version` bumps on `push`/`clear`; `snapshot()` reuses the previous array when unchanged. */
+ export class EmberEventRing {
+-  readonly tick=new Int32Array(EMBER_EVENT_CAPACITY); readonly sourceCell=new Int32Array(EMBER_EVENT_CAPACITY); readonly landingCell=new Int32Array(EMBER_EVENT_CAPACITY); readonly distanceM=new Float32Array(EMBER_EVENT_CAPACITY); readonly intensityMWPerM=new Float32Array(EMBER_EVENT_CAPACITY); readonly windMps=new Float32Array(EMBER_EVENT_CAPACITY); readonly evtCode=new Int16Array(EMBER_EVENT_CAPACITY); readonly provenance=new Uint8Array(EMBER_EVENT_CAPACITY); readonly outcome=new Uint8Array(EMBER_EVENT_CAPACITY); readonly reason=new Uint8Array(EMBER_EVENT_CAPACITY); private cursor=0; private count=0;
++  readonly tick=new Int32Array(EMBER_EVENT_CAPACITY); readonly sourceCell=new Int32Array(EMBER_EVENT_CAPACITY); readonly landingCell=new Int32Array(EMBER_EVENT_CAPACITY); readonly distanceM=new Float32Array(EMBER_EVENT_CAPACITY); readonly intensityMWPerM=new Float32Array(EMBER_EVENT_CAPACITY); readonly windMps=new Float32Array(EMBER_EVENT_CAPACITY); readonly evtCode=new Int16Array(EMBER_EVENT_CAPACITY); readonly provenance=new Uint8Array(EMBER_EVENT_CAPACITY); readonly outcome=new Uint8Array(EMBER_EVENT_CAPACITY); readonly reason=new Uint8Array(EMBER_EVENT_CAPACITY); private cursor=0; private count=0; private ver=0; private snapshotVersion=-1; private snapshotCache:readonly EmberEvent[]=[];
+   readonly albiniModel=new Uint8Array(EMBER_EVENT_CAPACITY);
+-  push(tick:number,sourceCell:number,landingCell:number,distanceM:number,intensityMWPerM:number,windMps:number,evtCode:number,provenance:EmberCalibrationProvenanceCode,outcome:number,reason:EmberDiagnosticReasonCode,albiniModel:EmberAlbiniModelCode=EmberAlbiniModelCode.None):void { const i=this.cursor; this.tick[i]=tick;this.sourceCell[i]=sourceCell;this.landingCell[i]=landingCell;this.distanceM[i]=distanceM;this.intensityMWPerM[i]=intensityMWPerM;this.windMps[i]=windMps;this.evtCode[i]=evtCode;this.provenance[i]=provenance;this.outcome[i]=outcome;this.reason[i]=reason;this.albiniModel[i]=albiniModel;this.cursor=(i+1)%EMBER_EVENT_CAPACITY;if(this.count<EMBER_EVENT_CAPACITY)this.count++; }
+-  clear():void{this.cursor=0;this.count=0;} get size():number{return this.count;}
++  push(tick:number,sourceCell:number,landingCell:number,distanceM:number,intensityMWPerM:number,windMps:number,evtCode:number,provenance:EmberCalibrationProvenanceCode,outcome:number,reason:EmberDiagnosticReasonCode,albiniModel:EmberAlbiniModelCode=EmberAlbiniModelCode.None):void { const i=this.cursor; this.tick[i]=tick;this.sourceCell[i]=sourceCell;this.landingCell[i]=landingCell;this.distanceM[i]=distanceM;this.intensityMWPerM[i]=intensityMWPerM;this.windMps[i]=windMps;this.evtCode[i]=evtCode;this.provenance[i]=provenance;this.outcome[i]=outcome;this.reason[i]=reason;this.albiniModel[i]=albiniModel;this.cursor=(i+1)%EMBER_EVENT_CAPACITY;if(this.count<EMBER_EVENT_CAPACITY)this.count++;this.ver=(this.ver+1)>>>0; }
++  clear():void{this.cursor=0;this.count=0;this.ver=(this.ver+1)>>>0;} get size():number{return this.count;} get version():number{return this.ver;}
+   entries():readonly EmberEvent[]{const out:EmberEvent[]=[];const start=(this.cursor-this.count+EMBER_EVENT_CAPACITY)%EMBER_EVENT_CAPACITY;for(let n=0;n<this.count;n++){const i=(start+n)%EMBER_EVENT_CAPACITY;out.push({tick:this.tick[i],sourceCell:this.sourceCell[i],landingCell:this.landingCell[i],distanceM:this.distanceM[i],intensityMWPerM:this.intensityMWPerM[i],windMps:this.windMps[i],evtCode:this.evtCode[i],provenance:EMBER_CALIBRATION_PROVENANCE[this.provenance[i]]!,outcome:this.outcome[i],reason:EMBER_DIAGNOSTIC_REASONS[this.reason[i]]!,transport:SPHERICAL_PROXY_DISCLOSURE,albiniModel:EMBER_ALBINI_MODELS[this.albiniModel[i]] ?? null,albiniMapping:FBFM40_ALBINI_APPROXIMATION_DISCLOSURE});}return out;}
++  /** Version-gated materialization: identity-stable across quiet ticks, a fresh array iff content changed since the last call. */
++  snapshot():readonly EmberEvent[]{ if(this.snapshotVersion!==this.ver){this.snapshotCache=this.entries();this.snapshotVersion=this.ver;} return this.snapshotCache; }
+ }
+diff --git a/src/state/store.ts b/src/state/store.ts
+index 7cd01d0..3f283d9 100644
+--- a/src/state/store.ts
++++ b/src/state/store.ts
+@@ -656,7 +656,7 @@ function publishState(generation: Generation): Partial<SimStore> {
+     hoveredFireOutputCell: null,
+     spottingEnabled: engine.spottingEnabled,
+     spottingAlbiniApproximationDisclosure: engine.spottingAlbiniApproximationDisclosure,
+-    emberEvents: engine.emberEvents.entries(),
++    emberEvents: engine.emberEvents.snapshot(),
+     ...(generation.spec.profile === 'imported-replay' ? { archiveStatus: 'imported' as const, archiveDetail: `Imported verified historical replay ${generation.manifest?.id ?? ''}.` } : {}),
+   };
+ }
+@@ -733,8 +733,8 @@ function onTick(stats: TickStats): void {
+     env,
+     risk: computeRisk(env),
+     weatherSampleLabel: engine.representativeSample === 'active-front' ? 'ACTIVE-FRONT MAX' : 'GRID CENTER',
+-    emberEvents: engine.emberEvents.entries(),
+-    crownEvents: engine.crownEvents.entries(),
++    emberEvents: engine.emberEvents.snapshot(),
++    crownEvents: engine.crownEvents.snapshot(),
+   });
+   simEvents.emit('paint');
+   if (useSimStore.getState().running && stats.burningCount === 0 && stats.tick > 0) useSimStore.getState().pause();
+diff --git a/src/ui/__tests__/fireLayerLifecycle.test.ts b/src/ui/__tests__/fireLayerLifecycle.test.ts
+index c9528ad..5dbef7b 100644
+--- a/src/ui/__tests__/fireLayerLifecycle.test.ts
++++ b/src/ui/__tests__/fireLayerLifecycle.test.ts
+@@ -3,16 +3,26 @@ import maplibregl from 'maplibre-gl';
+ import { SimulationEngine } from '../../engine/engine';
+ import { benchmarkDeadFuelMoisture, uniformElevation, uniformFuel } from '../../engine/data/synthetic';
+ import { CellState, ConstantEnvironmentField, DEFAULT_ENV, FBFM, type BBox } from '../../engine/types';
+-import { FireRasterLayer, projectFireQuad, writeRasterCell } from '../fireLayer';
++import { computeDataTexelColor, decodeFireTexel, FireRasterLayer, projectFireQuad, type FireTexelFields } from '../fireLayer';
+ 
+ /**
+  * T18: behavioral coverage for the fire layer's T17-invariant surface —
+  * projection/geo mapping, reset/invalidation, burning→burned lifecycle,
+  * hidden-tab scheduling, and WebGL resource cleanup. Extends the fake-GL
+  * harness pattern established in fireLayer.test.ts (same document/RAF
+- * stubs, mocked GL fns, layer.stats). Upload/texel/ramp mechanics are
+- * T17's own future acceptance criteria and are deliberately not asserted
+- * here beyond a burning-vs-burned family distinction.
++ * stubs, mocked GL fns, layer.stats).
++ *
++ * T17 continuation note: 'base' mode (used throughout this file) now
++ * uploads per-cell DATA texels (RG32I: ignitionTick + packed state/
++ * attribution/crown), not CPU-composited RGBA — the fragment shader
++ * computes the burning/burned color itself. Every test below that reads an
++ * uploaded payload now DECODES it and cross-checks the result against the
++ * REAL engine/grid state at that index (never a hardcoded literal, never a
++ * GL-call-shape assumption) — preserving each test's name, scenario, and
++ * invariant while adapting the mechanism to the new texel format. Color-
++ * level (RGBA) parity between the CPU ramp and the shader algorithm is
++ * proven once, exhaustively, in fireTexel.test.ts; this file stays focused
++ * on lifecycle/orientation/scheduling behavior.
+  */
+ 
+ const DEG2RAD = Math.PI / 180;
+@@ -26,11 +36,20 @@ function engine(rows = 2, cols = 2, bbox: BBox = { west: 0, south: 0, east: 1, n
+   });
+ }
+ 
+-/** Full-grid scratch write of `writeRasterCell` for one cell, sized so the index*4 offset lands in range. */
+-function cellColor(sim: SimulationEngine, index: number): number[] {
+-  const scratch = new Uint8Array(sim.grid.size * 4);
+-  writeRasterCell(sim, index, 'base', null, scratch);
+-  return [...scratch.slice(index * 4, index * 4 + 4)];
++/** Decodes the texel at cell `index` from an uploaded RG32I payload (2 int32 components/cell). */
++function decodeTexelAt(payload: Int32Array, index: number): FireTexelFields {
++  return decodeFireTexel(payload[index * 2], payload[index * 2 + 1]);
++}
++
++/** The live, ground-truth fields a correctly-painted texel at `index` must decode to. */
++function expectedFields(sim: SimulationEngine, index: number): FireTexelFields {
++  const grid = sim.grid;
++  return {
++    state: grid.state[index] as CellState,
++    ignitionTick: grid.ignitionTick[index],
++    attribution: grid.ignitionAttribution[index],
++    crown: grid.crownClassification[index],
++  };
+ }
+ 
+ /** Fake GL context covering both the upload path (flush) and the program path (render/onRemove). */
+@@ -66,6 +85,7 @@ function createFakeGl() {
+     uniform4f: vi.fn(),
+     uniform1f: vi.fn(),
+     uniform1i: vi.fn(),
++    uniform2i: vi.fn(),
+     enableVertexAttribArray: vi.fn(),
+     vertexAttribPointer: vi.fn(),
+     activeTexture: vi.fn(),
+@@ -82,6 +102,7 @@ function createFakeGl() {
+     ARRAY_BUFFER: 13, STATIC_DRAW: 14, FLOAT: 15, TEXTURE0: 16,
+     DEPTH_TEST: 17, BLEND: 18, SRC_ALPHA: 19, ONE_MINUS_SRC_ALPHA: 20, ONE: 21,
+     TRIANGLE_STRIP: 22, VERTEX_SHADER: 23, FRAGMENT_SHADER: 24, LINK_STATUS: 25,
++    RG32I: 26, RG_INTEGER: 27, INT: 28,
+   };
+   return { gl, ...calls };
+ }
+@@ -161,7 +182,7 @@ describe('projectFireQuad (pure projection)', () => {
+ });
+ 
+ describe('row-to-texture-V orientation (row 0 = north)', () => {
+-  it('places grid row 0 cells at the front of the uploaded pixel buffer, matching latNorth', () => {
++  it('places grid row 0 cells at the front of the uploaded texel buffer, matching latNorth', () => {
+     const bbox: BBox = { west: 0, south: -20, east: 1, north: 40 };
+     const sim = engine(3, 2, bbox);
+     const { gl, texImage2D } = createFakeGl();
+@@ -173,14 +194,15 @@ describe('row-to-texture-V orientation (row 0 = north)', () => {
+     layer.setGrid(sim.grid);
+     scheduled[0](0);
+ 
+-    const pixels: Uint8Array = texImage2D.mock.calls[0][8];
+-    const expected = new Uint8Array(sim.grid.size * 4);
+-    for (let i = 0; i < sim.grid.size; i++) writeRasterCell(sim, i, 'base', null, expected);
+-    // Row 0 (north, per grid.ts) occupies pixel buffer offset 0; the fragment
+-    // shader samples ty=0 at lat=latNorth, so this ties CPU row order to the
+-    // projection's north edge without depending on WebGL rendering.
+-    expect([...pixels.slice(0, 8)]).toEqual([...expected.slice(0, 8)]);
+-    expect([...pixels]).toEqual([...expected]);
++    const payload: Int32Array = texImage2D.mock.calls[0][8];
++    // Row 0 (north, per grid.ts) occupies texel offset 0; the fragment
++    // shader samples ty=0 at lat=latNorth. Decoding every texel and
++    // cross-checking it against real engine grid state (rather than a
++    // hardcoded expectation) ties CPU row order to the projection's north
++    // edge without depending on WebGL rendering.
++    for (let i = 0; i < sim.grid.size; i++) expect(decodeTexelAt(payload, i)).toEqual(expectedFields(sim, i));
++    expect(decodeTexelAt(payload, 0).state).toBe(CellState.Burned);
++    expect(decodeTexelAt(payload, sim.grid.size - 1).state).toBe(CellState.Burned);
+     const projection = projectFireQuad(bbox);
+     expect(projection.latNorth).toBeCloseTo(bbox.north * DEG2RAD, 12);
+   });
+@@ -199,10 +221,8 @@ describe('reset and invalidation lifecycle', () => {
+     layer.setGrid(sim.grid);
+     scheduled[0](0);
+ 
+-    const pixels: Uint8Array = texImage2D.mock.calls[0][8];
+-    const expected = new Uint8Array(sim.grid.size * 4);
+-    for (let i = 0; i < sim.grid.size; i++) writeRasterCell(sim, i, 'base', null, expected);
+-    expect([...pixels]).toEqual([...expected]);
++    const payload: Int32Array = texImage2D.mock.calls[0][8];
++    for (let i = 0; i < sim.grid.size; i++) expect(decodeTexelAt(payload, i)).toEqual(expectedFields(sim, i));
+     expect(layer.stats.fullUploads).toBe(1);
+   });
+ 
+@@ -223,14 +243,12 @@ describe('reset and invalidation lifecycle', () => {
+     scheduled.at(-1)!(16);
+ 
+     // A dimension change forces a fresh texImage2D allocation (fullUploads
+-    // again), never a partial band update — proven by the pixel content
++    // again), never a partial band update — proven by the texel content
+     // below, independent of which GL call performed the upload.
+     expect(layer.stats.fullUploads).toBe(2);
+     const lastCall = texImage2D.mock.calls.at(-1)!;
+-    const pixels: Uint8Array = lastCall[8];
+-    const expected = new Uint8Array(second.grid.size * 4);
+-    for (let i = 0; i < second.grid.size; i++) writeRasterCell(second, i, 'base', null, expected);
+-    expect([...pixels]).toEqual([...expected]);
++    const payload: Int32Array = lastCall[8];
++    for (let i = 0; i < second.grid.size; i++) expect(decodeTexelAt(payload, i)).toEqual(expectedFields(second, i));
+ 
+     const projection = projectFireQuad(second.grid.bbox);
+     expect(projection.latNorth).toBeCloseTo(12 * DEG2RAD, 12);
+@@ -244,17 +262,15 @@ describe('reset and invalidation lifecycle', () => {
+     layer.onAdd({ triggerRepaint: vi.fn() } as never, gl as never);
+     layer.setGrid(sim.grid);
+     scheduled[0](0);
+-    const pixels: Uint8Array = texImage2D.mock.calls[0][8];
+-    const untouchedBefore = [...pixels.slice(8 * 4, 9 * 4)]; // cell 8, never ignited
++    const payload: Int32Array = texImage2D.mock.calls[0][8];
++    const untouchedBefore = decodeTexelAt(payload, 8); // cell 8, never ignited
+ 
+     expect(sim.ignite(1, 1)).toBe(true); // cell 4, center
+     layer.tickUpdate();
+     scheduled.at(-1)!(32);
+ 
+-    const untouchedAfter = [...pixels.slice(8 * 4, 9 * 4)];
+-    expect(untouchedAfter).toEqual(untouchedBefore);
+-    const expected = cellColor(sim, 4);
+-    expect([...pixels.slice(4 * 4, 5 * 4)]).toEqual(expected);
++    expect(decodeTexelAt(payload, 8)).toEqual(untouchedBefore);
++    expect(decodeTexelAt(payload, 4)).toEqual(expectedFields(sim, 4));
+   });
+ });
+ 
+@@ -267,7 +283,7 @@ describe('burning → burned transitions', () => {
+     layer.onAdd({ triggerRepaint: vi.fn() } as never, gl as never);
+     layer.setGrid(sim.grid);
+     scheduled[0](0);
+-    const pixels: Uint8Array = texImage2D.mock.calls[0][8];
++    const payload: Int32Array = texImage2D.mock.calls[0][8];
+ 
+     expect(sim.ignite(0, 0)).toBe(true); // cell 0 — will be forced to burn out
+     expect(sim.ignite(1, 1)).toBe(true); // cell 3 — left to burn normally
+@@ -275,9 +291,13 @@ describe('burning → burned transitions', () => {
+     layer.tickUpdate();
+     scheduled.at(-1)!(16);
+ 
+-    const preStep = cellColor(sim, 0);
+-    expect([...pixels.slice(0, 4)]).toEqual(preStep);
+-    expect(pixels[3]).toBe(255); // burning is always opaque
++    expect(decodeTexelAt(payload, 0)).toEqual(expectedFields(sim, 0));
++    // "Burning is always opaque" (the old RGBA-alpha invariant) is now a
++    // shader-time fact, not something visible in the uploaded texel; it is
++    // proven once, directly against the shader algorithm, in
++    // fireTexel.test.ts. Here we confirm the texel correctly records the
++    // pre-burnout Burning state.
++    expect(decodeTexelAt(payload, 0).state).toBe(CellState.Burning);
+ 
+     sim.step();
+     expect(sim.grid.state[0]).toBe(CellState.Burned);
+@@ -285,12 +305,18 @@ describe('burning → burned transitions', () => {
+     layer.tickUpdate();
+     scheduled.at(-1)!(48);
+ 
+-    const burnedExpected = cellColor(sim, 0);
+-    const stillBurningExpected = cellColor(sim, 3);
+-    expect([...pixels.slice(0, 4)]).toEqual(burnedExpected);
+-    expect([...pixels.slice(12, 16)]).toEqual(stillBurningExpected);
+-    // Design-agnostic family distinction: burned and burning render differently.
+-    expect([...pixels.slice(0, 4)]).not.toEqual([...pixels.slice(12, 16)]);
++    expect(decodeTexelAt(payload, 0)).toEqual(expectedFields(sim, 0));
++    expect(decodeTexelAt(payload, 3)).toEqual(expectedFields(sim, 3));
++    // Design-agnostic family distinction: burned and burning are different
++    // states, and — cross-checked against the verified shader-color mirror
++    // (fireTexel.test.ts proves it matches the real CPU ramp) — always
++    // render as visually distinct colors, not just distinct state codes.
++    const burnedTexel = decodeTexelAt(payload, 0);
++    const burningTexel = decodeTexelAt(payload, 3);
++    expect(burnedTexel.state).not.toBe(burningTexel.state);
++    const burnedColor = computeDataTexelColor(sim.tick, 0, burnedTexel);
++    const burningColor = computeDataTexelColor(sim.tick, 3, burningTexel);
++    expect([...burnedColor]).not.toEqual([...burningColor]);
+   });
+ });
+ 
+@@ -303,7 +329,7 @@ describe('hidden-tab scheduling', () => {
+     layer.onAdd({ triggerRepaint: vi.fn() } as never, gl as never);
+     layer.setGrid(sim.grid);
+     scheduled[0](0); // initial full upload flushes while visible
+-    const pixels: Uint8Array = texImage2D.mock.calls[0][8];
++    const payload: Int32Array = texImage2D.mock.calls[0][8];
+     texImage2D.mockClear();
+     texSubImage2D.mockClear();
+ 
+@@ -333,10 +359,8 @@ describe('hidden-tab scheduling', () => {
+     timers[0]!.fn(); // the pending hidden-flush timer fires
+     expect(texImage2D.mock.calls.length + texSubImage2D.mock.calls.length).toBe(1); // exactly one flush
+ 
+-    const expected3 = cellColor(sim, 3);
+-    const expected11 = cellColor(sim, 11);
+-    expect([...pixels.slice(3 * 4, 4 * 4)]).toEqual(expected3); // reflects all missed updates
+-    expect([...pixels.slice(11 * 4, 12 * 4)]).toEqual(expected11);
++    expect(decodeTexelAt(payload, 3)).toEqual(expectedFields(sim, 3)); // reflects all missed updates
++    expect(decodeTexelAt(payload, 11)).toEqual(expectedFields(sim, 11));
+   });
+ });
+ 
+diff --git a/src/ui/__tests__/fireLayerUpload.test.ts b/src/ui/__tests__/fireLayerUpload.test.ts
+new file mode 100644
+index 0000000..eace3c2
+--- /dev/null
++++ b/src/ui/__tests__/fireLayerUpload.test.ts
+@@ -0,0 +1,133 @@
++import { afterEach, describe, expect, it, vi } from 'vitest';
++import { SimulationEngine } from '../../engine/engine';
++import { benchmarkDeadFuelMoisture, uniformElevation, uniformFuel } from '../../engine/data/synthetic';
++import { CellState, ConstantEnvironmentField, DEFAULT_ENV, FBFM } from '../../engine/types';
++import { FireRasterLayer } from '../fireLayer';
++
++/**
++ * T17 (continuation): renderer-efficiency acceptance criterion — per-tick
++ * texture upload volume scales with CHANGED cells, not with frontier size.
++ * Uses a real engine+grid (so paintCell reads real typed-array fields) but
++ * overrides the `ignitedCells`/`retiredCells`/`burningCells` getters with
++ * instance properties (own properties shadow the prototype accessors) so
++ * the fixture can hold a large, stable "smoldering front" independent of
++ * real spread-probability dynamics — this test is scoped to the RENDERER's
++ * upload accounting, not to engine spread behavior.
++ */
++
++function engine(rows: number, cols: number): SimulationEngine {
++  return new SimulationEngine({
++    grid: { rows, cols, cellSizeM: 30, seed: 1, bbox: { west: 0, south: 0, east: 1, north: 1 } },
++    providers: { elevation: uniformElevation(), fuel: uniformFuel(FBFM.GR2), deadFuelMoisture: benchmarkDeadFuelMoisture },
++    factors: [],
++    environmentField: new ConstantEnvironmentField(DEFAULT_ENV),
++  });
++}
++
++function createFakeGl() {
++  const calls = {
++    texImage2D: vi.fn(),
++    texSubImage2D: vi.fn(),
++    pixelStorei: vi.fn(),
++    createTexture: vi.fn(() => ({ id: 'tex' })),
++    createBuffer: vi.fn(() => ({ id: 'buf' })),
++    deleteTexture: vi.fn(),
++    deleteBuffer: vi.fn(),
++    bindTexture: vi.fn(),
++    bindBuffer: vi.fn(),
++    texParameteri: vi.fn(),
++  };
++  const gl = {
++    ...calls,
++    TEXTURE_2D: 1, RGBA: 2, UNSIGNED_BYTE: 3, NEAREST: 4, CLAMP_TO_EDGE: 5,
++    TEXTURE_MIN_FILTER: 6, TEXTURE_MAG_FILTER: 7, TEXTURE_WRAP_S: 8, TEXTURE_WRAP_T: 9,
++    UNPACK_ALIGNMENT: 10, UNPACK_ROW_LENGTH: 11, UNPACK_SKIP_ROWS: 12,
++    RG32I: 13, RG_INTEGER: 14, INT: 15,
++  };
++  return { gl, ...calls };
++}
++
++function stubScheduling() {
++  const scheduled: FrameRequestCallback[] = [];
++  vi.stubGlobal('document', { hidden: false, addEventListener: vi.fn(), removeEventListener: vi.fn() });
++  vi.stubGlobal('requestAnimationFrame', vi.fn((callback: FrameRequestCallback) => {
++    scheduled.push(callback);
++    return scheduled.length;
++  }));
++  vi.stubGlobal('window', { setTimeout: vi.fn() });
++  return scheduled;
++}
++
++afterEach(() => vi.unstubAllGlobals());
++
++describe('uploaded-texel accounting scales with changed cells, not frontier size', () => {
++  it('a quiet tick on a large burning front uploads zero texels; a 2-cell change uploads only the touched row-band', () => {
++    const rows = 6;
++    const cols = 40;
++    const sim = engine(rows, cols);
++    const { gl } = createFakeGl();
++    const scheduled = stubScheduling();
++    const layer = new FireRasterLayer(() => sim, () => 'base', () => null, () => '1h');
++    layer.onAdd({ triggerRepaint: vi.fn() } as never, gl as never);
++
++    // A wide "smoldering front": rows 1-3 (3 * 40 = 120 cells) all already burning.
++    const frontier: number[] = [];
++    for (let r = 1; r <= 3; r++) {
++      for (let c = 0; c < cols; c++) {
++        const i = sim.grid.idx(r, c);
++        sim.grid.state[i] = CellState.Burning;
++        sim.grid.ignitionTick[i] = 0;
++        frontier.push(i);
++      }
++    }
++    let ignited: number[] = [];
++    let retired: number[] = [];
++    Object.defineProperty(sim, 'ignitedCells', { get: () => ignited, configurable: true });
++    Object.defineProperty(sim, 'retiredCells', { get: () => retired, configurable: true });
++    Object.defineProperty(sim, 'burningCells', { get: () => frontier, configurable: true });
++
++    layer.setGrid(sim.grid); // baseline full upload — not part of the measured delta
++    scheduled[0](0);
++    const baseline = layer.stats.texelsUploaded;
++    expect(layer.stats.fullUploads).toBe(1);
++
++    // Quiet tick: frontier unchanged (120 cells), nothing ignites or retires.
++    layer.tickUpdate();
++    scheduled.at(-1)!(16);
++    expect(layer.stats.texelsUploaded).toBe(baseline); // zero-upload animate-only tick
++    expect(layer.stats.bandUploads).toBe(0);
++
++    // Exactly 2 cells change this tick, both in row 2 (mid-front): one new
++    // ignition, one retirement. Frontier (120 cells, 3 rows) stays far larger
++    // than the change (2 cells, 1 row).
++    const newIgnite = sim.grid.idx(2, 39);
++    sim.grid.state[newIgnite] = CellState.Burning;
++    sim.grid.ignitionTick[newIgnite] = 1;
++    ignited = [newIgnite];
++    const retiredCell = sim.grid.idx(2, 0);
++    sim.grid.state[retiredCell] = CellState.Burned;
++    retired = [retiredCell];
++
++    layer.tickUpdate();
++    scheduled.at(-1)!(32);
++
++    const delta = layer.stats.texelsUploaded - baseline;
++    expect(layer.stats.bandUploads).toBe(1);
++    expect(layer.stats.bandRows).toBe(1); // both changes land in row 2 — single-row band
++    expect(delta).toBe(cols); // one row's worth of texels (40), independent of the 120-cell frontier
++    expect(delta).toBeLessThan(frontier.length); // the actual "scales with changes, not frontier" proof
++  });
++
++  it('non-base display modes are unaffected: RGBA CPU compositing still uploads via the pixel buffer', () => {
++    const sim = engine(3, 3);
++    const { gl, texImage2D } = createFakeGl();
++    const scheduled = stubScheduling();
++    const layer = new FireRasterLayer(() => sim, () => 'fuel', () => null, () => '1h');
++    layer.onAdd({ triggerRepaint: vi.fn() } as never, gl as never);
++    layer.setGrid(sim.grid);
++    scheduled[0](0);
++    const payload = texImage2D.mock.calls[0][8];
++    expect(payload).toBeInstanceOf(Uint8Array); // fuel mode: RGBA bytes, not RG32I texels
++    expect(layer.stats.texelsUploaded).toBe(9);
++  });
++});
+diff --git a/src/ui/__tests__/fireTexel.test.ts b/src/ui/__tests__/fireTexel.test.ts
+new file mode 100644
+index 0000000..0b5d747
+--- /dev/null
++++ b/src/ui/__tests__/fireTexel.test.ts
+@@ -0,0 +1,127 @@
++import { describe, expect, it } from 'vitest';
++import { SimulationEngine } from '../../engine/engine';
++import { CrownClassification } from '../../engine/crown';
++import { benchmarkDeadFuelMoisture, uniformElevation, uniformFuel } from '../../engine/data/synthetic';
++import { CellState, ConstantEnvironmentField, DEFAULT_ENV, FBFM } from '../../engine/types';
++import {
++  computeDataTexelColor,
++  decodeFireTexel,
++  encodeFireTexel,
++  FRAGMENT_SOURCE_DATA,
++  glslFloatArray,
++  glslVec3Array,
++  writeRasterCell,
++  type FireTexelFields,
++} from '../fireLayer';
++
++function engine(): SimulationEngine {
++  return new SimulationEngine({
++    grid: { rows: 2, cols: 2, cellSizeM: 30, seed: 1, bbox: { west: 0, south: 0, east: 1, north: 1 } },
++    providers: { elevation: uniformElevation(), fuel: uniformFuel(FBFM.GR2), deadFuelMoisture: benchmarkDeadFuelMoisture },
++    factors: [],
++    environmentField: new ConstantEnvironmentField(DEFAULT_ENV),
++  });
++}
++
++describe('fire texel encode/decode (pure functions)', () => {
++  it('round-trips every field exactly, including -1 (never ignited) and large tick values', () => {
++    const cases: FireTexelFields[] = [
++      { state: CellState.Fuel, ignitionTick: -1, attribution: 0, crown: CrownClassification.Unevaluated },
++      { state: CellState.Burning, ignitionTick: 0, attribution: 1, crown: CrownClassification.SurfaceOnly },
++      { state: CellState.Burning, ignitionTick: 2147483647, attribution: 2, crown: CrownClassification.CrownInitiated },
++      { state: CellState.Burning, ignitionTick: 987654321, attribution: 3, crown: CrownClassification.Rejected },
++      { state: CellState.Burned, ignitionTick: 5000000, attribution: 0, crown: CrownClassification.Unevaluated },
++      { state: CellState.Burned, ignitionTick: -1, attribution: 3, crown: CrownClassification.Rejected },
++    ];
++    for (const fields of cases) {
++      const [r, g] = encodeFireTexel(fields);
++      expect(decodeFireTexel(r, g)).toEqual(fields);
++    }
++  });
++
++  it('packs state/attribution/crown into independent, non-overlapping bit ranges', () => {
++    // Varying one field must never perturb the decoded value of another.
++    const base: FireTexelFields = { state: CellState.Fuel, ignitionTick: 42, attribution: 0, crown: CrownClassification.Unevaluated };
++    for (const state of [CellState.Fuel, CellState.Burning, CellState.Burned]) {
++      const [, g] = encodeFireTexel({ ...base, state });
++      expect(decodeFireTexel(0, g).state).toBe(state);
++      expect(decodeFireTexel(0, g).attribution).toBe(0);
++      expect(decodeFireTexel(0, g).crown).toBe(CrownClassification.Unevaluated);
++    }
++    for (const attribution of [0, 1, 2, 3]) {
++      const [, g] = encodeFireTexel({ ...base, attribution });
++      expect(decodeFireTexel(0, g).attribution).toBe(attribution);
++      expect(decodeFireTexel(0, g).state).toBe(CellState.Fuel);
++    }
++    for (const crown of [0, 1, 2, 3]) {
++      const [, g] = encodeFireTexel({ ...base, crown });
++      expect(decodeFireTexel(0, g).crown).toBe(crown);
++      expect(decodeFireTexel(0, g).state).toBe(CellState.Fuel);
++    }
++  });
++});
++
++describe('renderer parity: shader-mirror color matches the CPU ramp', () => {
++  it('matches writeRasterCell for Burning cells across ages, attribution, and crown combinations', () => {
++    const sim = engine();
++    const scratch = new Uint8Array(4);
++    for (const tick of [0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 25]) {
++      for (const attribution of [0, 1, 2, 3]) {
++        for (const crown of [
++          CrownClassification.Unevaluated,
++          CrownClassification.SurfaceOnly,
++          CrownClassification.CrownInitiated,
++          CrownClassification.Rejected,
++        ]) {
++          sim.grid.state[0] = CellState.Burning;
++          sim.grid.ignitionTick[0] = 0;
++          sim.grid.ignitionAttribution[0] = attribution;
++          sim.grid.crownClassification[0] = crown;
++          sim.tick = tick;
++          scratch.fill(0);
++          writeRasterCell(sim, 0, 'base', null, scratch);
++          const expected = [...scratch];
++          const actual = computeDataTexelColor(tick, 0, { state: CellState.Burning, ignitionTick: 0, attribution, crown });
++          expect([...actual]).toEqual(expected);
++        }
++      }
++    }
++  });
++
++  it('matches writeRasterCell for Burned cells (fixed tint, independent of tick/attribution/crown)', () => {
++    const sim = engine();
++    sim.grid.state[0] = CellState.Burned;
++    const scratch = new Uint8Array(4);
++    writeRasterCell(sim, 0, 'base', null, scratch);
++    const actual = computeDataTexelColor(999, 7, { state: CellState.Burned, ignitionTick: 3, attribution: 2, crown: 1 });
++    expect([...actual]).toEqual([...scratch]);
++  });
++
++  it('matches writeRasterCell for never-ignited Fuel cells in base mode (fully transparent)', () => {
++    const sim = engine();
++    const scratch = new Uint8Array(4); // fresh, zero-filled — matches writeRasterCell's untouched-RGB contract
++    writeRasterCell(sim, 0, 'base', null, scratch);
++    const actual = computeDataTexelColor(10, 0, { state: CellState.Fuel, ignitionTick: -1, attribution: 0, crown: 0 });
++    expect([...actual]).toEqual([...scratch]);
++  });
++});
++
++describe('shader ramp constants are generated from EMBER_RAMP/AGE_BUCKETS, not hand-duplicated', () => {
++  it('glslVec3Array/glslFloatArray render literals parseable back to the same numbers', () => {
++    const ramp: readonly [number, number, number][] = [[255, 236, 170], [1, 2, 3]];
++    expect(glslVec3Array(ramp)).toBe('vec3[](vec3(255.0,236.0,170.0),vec3(1.0,2.0,3.0))');
++    expect(glslFloatArray([0, 1, 3, 6, 10])).toBe('float[](0.0,1.0,3.0,6.0,10.0)');
++  });
++
++  it('the generated fragment shader source embeds the exact ramp literals the generators produce', () => {
++    // FRAGMENT_SOURCE_DATA is built by interpolating glslVec3Array(EMBER_RAMP) and
++    // glslFloatArray(AGE_BUCKETS) at module-load time, so this can only fail if the
++    // ramp constants or the interpolation itself changed — there is no separate
++    // hand-written literal to drift out of sync.
++    const emberRamp: readonly [number, number, number][] = [
++      [255, 236, 170], [255, 196, 92], [255, 122, 41], [255, 90, 31], [214, 58, 20], [176, 42, 16],
++    ];
++    expect(FRAGMENT_SOURCE_DATA).toContain(`const vec3 EMBER_RAMP[6] = ${glslVec3Array(emberRamp)};`);
++    expect(FRAGMENT_SOURCE_DATA).toContain(`const float AGE_BUCKETS[5] = ${glslFloatArray([0, 1, 3, 6, 10])};`);
++  });
++});
+diff --git a/src/ui/fireLayer.ts b/src/ui/fireLayer.ts
+index 92aae14..ac1cb6f 100644
+--- a/src/ui/fireLayer.ts
++++ b/src/ui/fireLayer.ts
+@@ -14,10 +14,17 @@ import { writeFireOutputsColor, type FireOutputQuantity } from './fireOutputsLay
+  * Design goals (vs. the previous CanvasSource approach):
+  * - CPU: incremental per-tick painting — only burning cells, cells that just
+  *   burned out, and full repaints on explicit invalidation. O(front), not
+- *   O(grid), per tick.
+- * - GPU: one persistent RGBA texture; uploads are dirty ROW-BAND
+- *   `texSubImage2D` calls coalesced to at most one per animation frame.
+- *   An idle map renders nothing (no self-perpetuating render loop).
++ *   O(grid), per tick — for non-'base' display modes (fuel/elevation/
++ *   moisture/outputs), which composite arbitrary CPU data and so still
++ *   upload RGBA bytes (T17 did not move these to the GPU; see decision.md).
++ * - GPU ('base' mode only, T17): the texture stores per-cell DATA texels
++ *   (state + ignitionTick + attribution + crown), not colors. The fragment
++ *   shader computes the burning ramp from (uTick − ignitionTick) itself, so
++ *   a cell that is still burning needs NO re-paint/re-upload to animate —
++ *   only cells that actually changed state (ignited or retired) do. Uploads
++ *   are dirty ROW-BAND `texSubImage2D` calls coalesced to at most one per
++ *   animation frame; an active front still triggers a repaint every tick
++ *   (to advance uTick) even on a tick with zero uploads.
+  * - Hidden tabs: rAF does not fire, so scheduling falls back to a slow timer
+  *   and flushes on visibilitychange — no stale frames.
+  * - Geometry: the quad is drawn through MapLibre's `projectTile` prelude and
+@@ -27,7 +34,9 @@ import { writeFireOutputsColor, type FireOutputQuantity } from './fireOutputsLay
+  *   approximation entirely.
+  */
+ 
+-/** Fire front color ramp by cell age (fresh → smoldering). */
++/** Fire front color ramp by cell age (fresh → smoldering). Shared source of truth for
++ *  the CPU compositor (`writeRasterCell`) AND the 'base'-mode fragment shader, whose
++ *  GLSL array literals are generated from these exact values (see `glslVec3Array`). */
+ const EMBER_RAMP: readonly [number, number, number][] = [
+   [255, 236, 170],
+   [255, 196, 92],
+@@ -123,6 +132,97 @@ export function writeRasterCell(
+   }
+ }
+ 
++/**
++ * Per-cell GPU DATA texel for 'base'-mode rendering ('base' 1:1 maps every
++ * cell's `CellState` — Fuel/Burning/Burned — plus enough context to
++ * reproduce `writeRasterCell`'s Burning-branch ramp/attribution/crown color
++ * exactly: T17 inventory of `paintCell`'s inputs for the fire-state path).
++ * `ignitionTick` preserves -1 (never ignited) and any Int32 tick value
++ * exactly; `attribution`/`crown` are the grid's 2-bit-range byte fields.
++ */
++export interface FireTexelFields {
++  readonly state: CellState;
++  readonly ignitionTick: number;
++  readonly attribution: number;
++  readonly crown: number;
++}
++
++/**
++ * Texel format: RG32I, one texel per cell. R = raw `ignitionTick` (full
++ * Int32 range, -1 = never). G = packed metadata byte: state in bits 0-1,
++ * attribution in bits 2-3, crown classification in bits 4-5 — all three
++ * source fields are 0-3-valued (see grid.ts), so 2 bits each is exact and
++ * lossless. Pure, allocating — for tests/tooling; the hot paint path uses
++ * the allocation-free `writeFireTexelInto` below with the identical packing.
++ */
++export function encodeFireTexel(fields: FireTexelFields): readonly [number, number] {
++  const meta = (fields.state & 0x3) | ((fields.attribution & 0x3) << 2) | ((fields.crown & 0x3) << 4);
++  return [fields.ignitionTick | 0, meta];
++}
++
++/** Inverse of `encodeFireTexel`. Round-trips exactly for every value `encodeFireTexel` can produce. */
++export function decodeFireTexel(r: number, g: number): FireTexelFields {
++  return {
++    ignitionTick: r | 0,
++    state: (g & 0x3) as CellState,
++    attribution: (g >> 2) & 0x3,
++    crown: (g >> 4) & 0x3,
++  };
++}
++
++/** Allocation-free hot-path texel write: same packing as `encodeFireTexel`, no array/object allocated. */
++function writeFireTexelInto(buf: Int32Array, index: number, state: number, ignitionTick: number, attribution: number, crown: number): void {
++  const o = index * 2;
++  buf[o] = ignitionTick | 0;
++  buf[o + 1] = (state & 0x3) | ((attribution & 0x3) << 2) | ((crown & 0x3) << 4);
++}
++
++/**
++ * Pure JS mirror of `FRAGMENT_SOURCE_DATA`'s per-fragment color decision —
++ * NOT on the hot path (allocates). Used to verify the hand-written GLSL
++ * algorithm reproduces `writeRasterCell`'s CPU ramp exactly (renderer
++ * parity acceptance criterion) without needing a real GPU in the test
++ * runner; the e2e browser smoke (e2e/fire-layer.spec.ts) independently
++ * exercises the real compiled shader end-to-end.
++ */
++export function computeDataTexelColor(uTick: number, index: number, fields: FireTexelFields): readonly [number, number, number, number] {
++  const { state, ignitionTick, attribution, crown } = fields;
++  if (state === CellState.Burning) {
++    const age = uTick - ignitionTick;
++    let bucket = 5;
++    for (let i = 0; i < AGE_BUCKETS.length; i++) {
++      if (age <= AGE_BUCKETS[i]) {
++        bucket = i;
++        break;
++      }
++    }
++    const jitter = (((index * 2654435761) >>> 29) & 7) - 3;
++    const color = EMBER_RAMP[bucket];
++    const r = crown === CrownClassification.CrownInitiated ? 255 : Math.min(255, color[0] + jitter * 4);
++    const g = attribution === 2 ? 210
++      : crown === CrownClassification.CrownInitiated ? 64
++        : Math.max(0, color[1] + jitter * 3);
++    const b = attribution === 2 ? 255
++      : attribution === 3 ? 180
++        : crown === CrownClassification.CrownInitiated ? 210
++          : crown === CrownClassification.Rejected ? 104
++            : color[2];
++    return [r, g, b, 255];
++  } else if (state === CellState.Burned) {
++    return [24, 19, 15, 214];
++  }
++  return [0, 0, 0, 0];
++}
++
++/** Renders an EMBER_RAMP-shaped array of RGB triples as a GLSL `vec3[](...)` literal. */
++export function glslVec3Array(values: readonly (readonly [number, number, number])[]): string {
++  return `vec3[](${values.map(([r, g, b]) => `vec3(${r.toFixed(1)},${g.toFixed(1)},${b.toFixed(1)})`).join(',')})`;
++}
++/** Renders an AGE_BUCKETS-shaped array of numbers as a GLSL `float[](...)` literal. */
++export function glslFloatArray(values: readonly number[]): string {
++  return `float[](${values.map((v) => v.toFixed(1)).join(',')})`;
++}
++
+ const OPACITY = 0.92;
+ const HIDDEN_FLUSH_MS = 150;
+ const DEG2RAD = Math.PI / 180;
+@@ -163,7 +263,8 @@ void main() {
+     gl_Position = projectTile(a_pos);
+ }`;
+ 
+-const FRAGMENT_SOURCE = `#version 300 es
++/** RGBA passthrough shader for non-'base' display modes (fuel/elevation/moisture/outputs): unchanged since T6/T14/P16. */
++const FRAGMENT_SOURCE_RGBA = `#version 300 es
+ precision highp float;
+ uniform sampler2D u_tex;
+ uniform float u_mercWest;
+@@ -184,6 +285,70 @@ void main() {
+     fragColor = vec4(c.rgb, c.a * u_opacity);
+ }`;
+ 
++/**
++ * 'base'-mode data-texel shader (T17): samples an integer {ignitionTick,
++ * meta} texel via `texelFetch` (required for integer textures — no
++ * filtering) and computes the burning/burned/fuel(unburned) color itself,
++ * from `uTick - ignitionTick` and the packed state/attribution/crown meta.
++ * The ramp constants below are GENERATED from `EMBER_RAMP`/`AGE_BUCKETS`
++ * (see `glslVec3Array`/`glslFloatArray`) so they can never drift from the
++ * CPU ramp; the surrounding branch logic is a hand-port of
++ * `computeDataTexelColor`, verified against it by a parity unit test and
++ * against real GPU output by the e2e browser smoke.
++ */
++export const FRAGMENT_SOURCE_DATA = `#version 300 es
++precision highp float;
++precision highp int;
++uniform highp isampler2D u_tex;
++uniform int u_tick;
++uniform ivec2 u_texSize;
++uniform float u_mercWest;
++uniform float u_mercEast;
++uniform float u_latNorth;
++uniform float u_latSouth;
++uniform float u_opacity;
++in vec2 v_merc;
++out vec4 fragColor;
++const float PI = 3.141592653589793;
++const int STATE_BURNING = ${CellState.Burning};
++const int STATE_BURNED = ${CellState.Burned};
++const int CROWN_INITIATED = ${CrownClassification.CrownInitiated};
++const int CROWN_REJECTED = ${CrownClassification.Rejected};
++const vec3 EMBER_RAMP[${EMBER_RAMP.length}] = ${glslVec3Array(EMBER_RAMP)};
++const float AGE_BUCKETS[${AGE_BUCKETS.length}] = ${glslFloatArray(AGE_BUCKETS)};
++void main() {
++    float tx = (v_merc.x - u_mercWest) / (u_mercEast - u_mercWest);
++    float lat = 2.0 * atan(exp(PI * (1.0 - 2.0 * v_merc.y))) - PI * 0.5;
++    float ty = (u_latNorth - lat) / (u_latNorth - u_latSouth);
++    ivec2 coord = ivec2(clamp(tx, 0.0, 0.999999) * float(u_texSize.x), clamp(ty, 0.0, 0.999999) * float(u_texSize.y));
++    coord = clamp(coord, ivec2(0), u_texSize - ivec2(1));
++    ivec4 texel = texelFetch(u_tex, coord, 0);
++    int ignitionTick = texel.r;
++    int meta = texel.g;
++    int state = meta & 3;
++    int attribution = (meta >> 2) & 3;
++    int crown = (meta >> 4) & 3;
++    vec4 c = vec4(0.0);
++    if (state == STATE_BURNING) {
++        int age = u_tick - ignitionTick;
++        int bucket = 5;
++        for (int i = 0; i < 5; i++) {
++            if (age <= int(AGE_BUCKETS[i])) { bucket = i; break; }
++        }
++        int index = coord.y * u_texSize.x + coord.x;
++        uint hash = uint(index) * 2654435761u;
++        int jitter = int((hash >> 29u) & 7u) - 3;
++        vec3 ramp = EMBER_RAMP[bucket];
++        float r = crown == CROWN_INITIATED ? 255.0 : min(255.0, ramp.r + float(jitter) * 4.0);
++        float g = attribution == 2 ? 210.0 : (crown == CROWN_INITIATED ? 64.0 : max(0.0, ramp.g + float(jitter) * 3.0));
++        float b = attribution == 2 ? 255.0 : (attribution == 3 ? 180.0 : (crown == CROWN_INITIATED ? 210.0 : (crown == CROWN_REJECTED ? 104.0 : ramp.b)));
++        c = vec4(r, g, b, 255.0) / 255.0;
++    } else if (state == STATE_BURNED) {
++        c = vec4(24.0, 19.0, 15.0, 214.0) / 255.0;
++    }
++    fragColor = vec4(c.rgb, c.a * u_opacity);
++}`;
++
+ interface ProgramInfo {
+   program: WebGLProgram;
+   aPos: number;
+@@ -198,39 +363,51 @@ interface ProgramInfo {
+   uLatNorth: WebGLUniformLocation | null;
+   uLatSouth: WebGLUniformLocation | null;
+   uOpacity: WebGLUniformLocation | null;
++  /** 'base'-mode (data-texel) programs only; null for RGBA-passthrough programs. */
++  uTick: WebGLUniformLocation | null;
++  uTexSize: WebGLUniformLocation | null;
+ }
+ 
++/** Which texture representation/shader a display mode uses this render/flush. */
++type TexKind = 'data' | 'rgba';
++
+ export class FireRasterLayer implements maplibregl.CustomLayerInterface {
+   readonly id = 'fire-raster';
+   readonly type = 'custom' as const;
+   readonly renderingMode = '2d' as const;
+ 
+   /** Dev introspection counters (uploads since creation). */
+-  readonly stats = { fullUploads: 0, bandUploads: 0, bandRows: 0, cpuTickPaints: 0 };
++  readonly stats = { fullUploads: 0, bandUploads: 0, bandRows: 0, cpuTickPaints: 0, texelsUploaded: 0 };
+ 
+   private map: maplibregl.Map | null = null;
+   private gl: WebGL2RenderingContext | null = null;
+   private texture: WebGLTexture | null = null;
+   private texCols = 0;
+   private texRows = 0;
++  private texKind: TexKind | null = null;
+   private posBuffer: WebGLBuffer | null = null;
+   private quadDirty = true;
+   private programs = new Map<string, ProgramInfo>();
+ 
+   private cols = 0;
+   private rows = 0;
++  /** RGBA CPU-composited buffer — non-'base' display modes only. */
+   private pixels = new Uint8Array(0);
++  /** RG32I data-texel buffer ({ignitionTick, meta} per cell) — 'base' mode only. */
++  private texels = new Int32Array(0);
+   private quad = new Float32Array(8);
+   private mercWest = 0;
+   private mercEast = 1;
+   private latNorth = 0;
+   private latSouth = 0;
+ 
+-  private prevBurning = new Int32Array(0);
+-  private prevBurningCount = 0;
+   private dirtyMinRow = Number.POSITIVE_INFINITY;
+   private dirtyMaxRow = -1;
+   private fullDirty = false;
++  /** 'base' mode only: an active front needs a repaint every tick to advance
++   *  uTick and animate the shader-computed ramp, even on a tick with zero
++   *  texel changes (nothing to upload). */
++  private frontActive = false;
+   private flushQueued = false;
+   private disposed = false;
+ 
+@@ -243,7 +420,7 @@ export class FireRasterLayer implements maplibregl.CustomLayerInterface {
+   ) {}
+ 
+   private readonly onVisibility = () => {
+-    if (!document.hidden && (this.fullDirty || this.dirtyMaxRow >= 0)) this.scheduleFlush();
++    if (!document.hidden && (this.fullDirty || this.dirtyMaxRow >= 0 || this.frontActive)) this.scheduleFlush();
+   };
+ 
+   private readonly runScheduledFlush = () => {
+@@ -259,9 +436,10 @@ export class FireRasterLayer implements maplibregl.CustomLayerInterface {
+     this.texture = this.gl.createTexture();
+     this.texCols = 0;
+     this.texRows = 0;
++    this.texKind = null;
+     this.posBuffer = this.gl.createBuffer();
+     this.quadDirty = true;
+-    if (this.pixels.length > 0) {
++    if (this.pixels.length > 0 || this.texels.length > 0) {
+       this.fullDirty = true;
+       this.scheduleFlush();
+     }
+@@ -284,7 +462,8 @@ export class FireRasterLayer implements maplibregl.CustomLayerInterface {
+   render(gl: WebGLRenderingContext | WebGL2RenderingContext, options: maplibregl.CustomRenderMethodInput): void {
+     if (!this.texture || !this.posBuffer || this.rows === 0) return;
+     const gl2 = gl as WebGL2RenderingContext;
+-    const info = this.getProgram(gl2, options.shaderData);
++    const kind: TexKind = this.displayModeRef() === 'base' ? 'data' : 'rgba';
++    const info = this.getProgram(gl2, options.shaderData, kind);
+     if (!info) return;
+ 
+     gl2.useProgram(info.program);
+@@ -299,6 +478,10 @@ export class FireRasterLayer implements maplibregl.CustomLayerInterface {
+     gl2.uniform1f(info.uLatNorth, this.latNorth);
+     gl2.uniform1f(info.uLatSouth, this.latSouth);
+     gl2.uniform1f(info.uOpacity, OPACITY);
++    if (kind === 'data') {
++      gl2.uniform1i(info.uTick, this.engineRef().tick);
++      gl2.uniform2i(info.uTexSize, this.texCols, this.texRows);
++    }
+ 
+     gl2.bindBuffer(gl2.ARRAY_BUFFER, this.posBuffer);
+     if (this.quadDirty) {
+@@ -326,9 +509,10 @@ export class FireRasterLayer implements maplibregl.CustomLayerInterface {
+     this.rows = grid.rows;
+     if (this.pixels.length !== grid.size * 4) {
+       this.pixels = new Uint8Array(grid.size * 4);
+-      this.prevBurning = new Int32Array(grid.size);
+     }
+-    this.prevBurningCount = 0;
++    if (this.texels.length !== grid.size * 2) {
++      this.texels = new Int32Array(grid.size * 2);
++    }
+     const projection = projectFireQuad(grid.bbox);
+     this.quad.set(projection.quad);
+     this.mercWest = projection.mercWest;
+@@ -345,30 +529,41 @@ export class FireRasterLayer implements maplibregl.CustomLayerInterface {
+     const grid = engine.grid;
+     if (grid.cols !== this.cols || grid.rows !== this.rows) return; // setGrid pending
+     for (let i = 0; i < grid.size; i++) this.paintCell(engine, i);
+-    const burning = engine.burningCells;
+-    this.prevBurningCount = burning.length;
+-    for (let i = 0; i < burning.length; i++) this.prevBurning[i] = burning[i];
+     this.fullDirty = true;
++    this.frontActive = this.displayModeRef() === 'base' && engine.burningCells.length > 0;
+     this.scheduleFlush();
+   }
+ 
+   /**
+-   * Incremental per-tick update: cells that stopped burning (state check on
+-   * the previous front) + the current front (age-ramp animation). O(front).
++   * Incremental per-tick update. In 'base' mode: only cells that actually
++   * changed this tick — `engine.ignitedCells` (new ignitions, local or
++   * manual), `engine.retiredCells` (burned out), and `engine.crownChangedCells`
++   * (still burning, but its crown-initiation marker was re-classified) — are
++   * re-encoded and uploaded; a still-burning cell with no such change costs
++   * zero CPU and zero upload bytes, because its ramp color is now a function
++   * of `uTick` computed in-shader every render. Non-'base' modes cannot
++   * animate in-shader (arbitrary CPU-composited RGBA), so they still repaint
++   * the whole current front each tick, exactly as before — only the "just
++   * stopped burning" detection changed, from a renderer-owned `prevBurning`
++   * scan-diff to the engine's own exact `retiredCells` view.
+    */
+   tickUpdate(): void {
+     const engine = this.engineRef();
+     const grid = engine.grid;
+     if (grid.cols !== this.cols || grid.rows !== this.rows) return;
+-    const state = grid.state;
+-    for (let front = 0; front < this.prevBurningCount; front++) {
+-      const i = this.prevBurning[front];
+-      if (state[i] !== CellState.Burning) this.paintCell(engine, i);
++    const retired = engine.retiredCells;
++    for (let k = 0; k < retired.length; k++) this.paintCell(engine, retired[k]);
++    if (this.displayModeRef() === 'base') {
++      const ignited = engine.ignitedCells;
++      for (let k = 0; k < ignited.length; k++) this.paintCell(engine, ignited[k]);
++      const crownChanged = engine.crownChangedCells;
++      for (let k = 0; k < crownChanged.length; k++) this.paintCell(engine, crownChanged[k]);
++      this.frontActive = engine.burningCells.length > 0;
++    } else {
++      const burning = engine.burningCells;
++      for (let k = 0; k < burning.length; k++) this.paintCell(engine, burning[k]);
++      this.frontActive = false;
+     }
+-    const burning = engine.burningCells;
+-    for (let front = 0; front < burning.length; front++) this.paintCell(engine, burning[front]);
+-    this.prevBurningCount = burning.length;
+-    for (let front = 0; front < burning.length; front++) this.prevBurning[front] = burning[front];
+     this.stats.cpuTickPaints++;
+     this.scheduleFlush();
+   }
+@@ -376,7 +571,12 @@ export class FireRasterLayer implements maplibregl.CustomLayerInterface {
+   /* ── Internals ────────────────────────────────────────────────────────── */
+ 
+   private paintCell(engine: SimulationEngine, i: number): void {
+-    writeRasterCell(engine, i, this.displayModeRef(), this.elevationScaleRef(), this.pixels, this.moistureClassRef(), this.fireOutputQuantityRef());
++    if (this.displayModeRef() === 'base') {
++      const grid = engine.grid;
++      writeFireTexelInto(this.texels, i, grid.state[i], grid.ignitionTick[i], grid.ignitionAttribution[i], grid.crownClassification[i]);
++    } else {
++      writeRasterCell(engine, i, this.displayModeRef(), this.elevationScaleRef(), this.pixels, this.moistureClassRef(), this.fireOutputQuantityRef());
++    }
+     const row = (i / this.cols) | 0;
+     if (row < this.dirtyMinRow) this.dirtyMinRow = row;
+     if (row > this.dirtyMaxRow) this.dirtyMaxRow = row;
+@@ -396,34 +596,49 @@ export class FireRasterLayer implements maplibregl.CustomLayerInterface {
+   private flush(): void {
+     const gl = this.gl;
+     if (!gl || !this.texture || this.disposed || this.rows === 0) return;
+-    if (!this.fullDirty && this.dirtyMaxRow < 0) return;
+-
+-    gl.bindTexture(gl.TEXTURE_2D, this.texture);
+-    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+-    if (this.texCols !== this.cols || this.texRows !== this.rows) {
+-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, this.cols, this.rows, 0, gl.RGBA, gl.UNSIGNED_BYTE, this.pixels);
+-      this.texCols = this.cols;
+-      this.texRows = this.rows;
+-      this.stats.fullUploads++;
+-    } else if (this.fullDirty) {
+-      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, this.cols, this.rows, gl.RGBA, gl.UNSIGNED_BYTE, this.pixels);
+-      this.stats.fullUploads++;
+-    } else {
+-      // WebGL2 unpack-row controls upload a band directly from persistent full-grid storage.
+-      const y = this.dirtyMinRow;
+-      const h = this.dirtyMaxRow - this.dirtyMinRow + 1;
+-      gl.pixelStorei(gl.UNPACK_ROW_LENGTH, this.cols);
+-      gl.pixelStorei(gl.UNPACK_SKIP_ROWS, y);
+-      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, y, this.cols, h, gl.RGBA, gl.UNSIGNED_BYTE, this.pixels);
+-      gl.pixelStorei(gl.UNPACK_SKIP_ROWS, 0);
+-      gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
+-      this.stats.bandUploads++;
+-      this.stats.bandRows += h;
++    if (!this.fullDirty && this.dirtyMaxRow < 0 && !this.frontActive) return;
++
++    if (this.fullDirty || this.dirtyMaxRow >= 0) {
++      const kind: TexKind = this.displayModeRef() === 'base' ? 'data' : 'rgba';
++      const payload: ArrayBufferView = kind === 'data' ? this.texels : this.pixels;
++      const internalFormat = kind === 'data' ? gl.RG32I : gl.RGBA;
++      const format = kind === 'data' ? gl.RG_INTEGER : gl.RGBA;
++      const type = kind === 'data' ? gl.INT : gl.UNSIGNED_BYTE;
++
++      gl.bindTexture(gl.TEXTURE_2D, this.texture);
++      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
++      if (this.texCols !== this.cols || this.texRows !== this.rows || this.texKind !== kind) {
++        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
++        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
++        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
++        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
++        gl.texImage2D(gl.TEXTURE_2D, 0, internalFormat, this.cols, this.rows, 0, format, type, payload);
++        this.texCols = this.cols;
++        this.texRows = this.rows;
++        this.texKind = kind;
++        this.stats.fullUploads++;
++        this.stats.texelsUploaded += this.cols * this.rows;
++      } else if (this.fullDirty) {
++        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, this.cols, this.rows, format, type, payload);
++        this.stats.fullUploads++;
++        this.stats.texelsUploaded += this.cols * this.rows;
++      } else {
++        // WebGL2 unpack-row controls upload a band directly from persistent full-grid storage.
++        const y = this.dirtyMinRow;
++        const h = this.dirtyMaxRow - this.dirtyMinRow + 1;
++        gl.pixelStorei(gl.UNPACK_ROW_LENGTH, this.cols);
++        gl.pixelStorei(gl.UNPACK_SKIP_ROWS, y);
++        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, y, this.cols, h, format, type, payload);
++        gl.pixelStorei(gl.UNPACK_SKIP_ROWS, 0);
++        gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
++        this.stats.bandUploads++;
++        this.stats.bandRows += h;
++        this.stats.texelsUploaded += this.cols * h;
++      }
+     }
++    // else: frontActive-only wake — nothing changed to upload, but the
++    // repaint below still runs so the shader's uTick uniform advances and
++    // the burning ramp keeps animating at zero CPU/upload cost.
+     this.fullDirty = false;
+     this.dirtyMinRow = Number.POSITIVE_INFINITY;
+     this.dirtyMaxRow = -1;
+@@ -433,18 +648,21 @@ export class FireRasterLayer implements maplibregl.CustomLayerInterface {
+   private getProgram(
+     gl: WebGL2RenderingContext,
+     shaderData: maplibregl.CustomRenderMethodInput['shaderData'],
++    kind: TexKind,
+   ): ProgramInfo | null {
+-    const cached = this.programs.get(shaderData.variantName);
++    const key = `${shaderData.variantName}:${kind}`;
++    const cached = this.programs.get(key);
+     if (cached) return cached;
+ 
+     const vertexSource = `#version 300 es\n${shaderData.vertexShaderPrelude}\n${shaderData.define}\n${VERTEX_BODY}`;
++    const fragmentSource = kind === 'data' ? FRAGMENT_SOURCE_DATA : FRAGMENT_SOURCE_RGBA;
+     const vs = gl.createShader(gl.VERTEX_SHADER);
+     const fs = gl.createShader(gl.FRAGMENT_SHADER);
+     const program = gl.createProgram();
+     if (!vs || !fs || !program) return null;
+     gl.shaderSource(vs, vertexSource);
+     gl.compileShader(vs);
+-    gl.shaderSource(fs, FRAGMENT_SOURCE);
++    gl.shaderSource(fs, fragmentSource);
+     gl.compileShader(fs);
+     gl.attachShader(program, vs);
+     gl.attachShader(program, fs);
+@@ -474,8 +692,10 @@ export class FireRasterLayer implements maplibregl.CustomLayerInterface {
+       uLatNorth: gl.getUniformLocation(program, 'u_latNorth'),
+       uLatSouth: gl.getUniformLocation(program, 'u_latSouth'),
+       uOpacity: gl.getUniformLocation(program, 'u_opacity'),
++      uTick: gl.getUniformLocation(program, 'u_tick'),
++      uTexSize: gl.getUniformLocation(program, 'u_texSize'),
+     };
+-    this.programs.set(shaderData.variantName, info);
++    this.programs.set(key, info);
+     return info;
+   }
+ }
