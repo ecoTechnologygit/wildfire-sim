@@ -152,6 +152,14 @@ export class SimulationEngine {
   private readonly nextBurning: number[] = [];
   /** Cells that burned out (Burning → Burned) this tick, in commit order. Valid until the next step. */
   private readonly retiredCellsBuf: number[] = [];
+  /** Currently-burning cells whose crownClassification was RE-evaluated to a
+   *  DIFFERENT value this tick (Phase 2 re-evaluates every frontier cell
+   *  every tick, but the classification itself only rarely flips) — lets
+   *  the renderer keep 'base'-mode uploads O(changes) instead of O(frontier)
+   *  without missing a crown-marker color update on an otherwise-unchanged
+   *  burning cell. Valid until the next step, same contract as ignitedCells/
+   *  retiredCells. */
+  private readonly crownChangedBuf: number[] = [];
   /** Pre-T6 sequential local stream, preserved whenever spotting is inert. */
   private rng: Rng;
   /** Reusable per-source ember draw stream: `reseed` per source, zero closure allocation. */
@@ -383,7 +391,19 @@ export class SimulationEngine {
     return this.retiredCellsBuf;
   }
 
-  /** Ignite a cell. Returns false when out of bounds, unburnable, or already hit. */
+  /** Currently-burning cells whose crownClassification changed value this tick. Valid until the next step. */
+  get crownChangedCells(): readonly number[] {
+    return this.crownChangedBuf;
+  }
+
+  /**
+   * Ignite a cell. Returns false when out of bounds, unburnable, or already hit.
+   * Also pushed onto `proposalTargets` (the `ignitedCells` view) even though this
+   * bypasses the commit loop: the renderer's `tickUpdate` relies on `ignitedCells`
+   * to know which cells need a fresh paint/upload, and a manual ignition (the UI's
+   * click-to-ignite path) is exactly such a change. `proposalTargets` is cleared at
+   * the top of every `step()`, so this cannot leak into or corrupt a real commit.
+   */
   ignite(row: number, col: number): boolean {
     if (!this.runnable) return false;
     if (!this.grid.inBounds(row, col)) return false;
@@ -394,6 +414,7 @@ export class SimulationEngine {
     burnTimer[i] = this.burnTicksByCode[fuel[i]];
     ignitionTick[i] = this.tick;
     this.burning.push(i);
+    this.proposalTargets.push(i);
     this.emit();
     return true;
   }
@@ -416,6 +437,7 @@ export class SimulationEngine {
     ctx.windTowardN = 1;
     this.proposalTargets.length = 0;
     this.retiredCellsBuf.length = 0;
+    this.crownChangedBuf.length = 0;
     if (this.burning.length === 0) {
       this.sampleGridCenter(this.env);
       this.lastIgnited = 0;
@@ -535,6 +557,7 @@ export class SimulationEngine {
         intensityMWPerM,
         this.crownStatus === 'ready',
       );
+      if (grid.crownClassification[from] !== this.crownThresholdResult.classification) this.crownChangedBuf.push(from);
       grid.crownClassification[from] = this.crownThresholdResult.classification;
       grid.crownDiagnosticReason[from] = this.crownThresholdResult.reason;
       grid.crownSourceCell[from] = from;
