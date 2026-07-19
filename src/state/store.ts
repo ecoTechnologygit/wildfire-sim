@@ -656,7 +656,7 @@ function publishState(generation: Generation): Partial<SimStore> {
     hoveredFireOutputCell: null,
     spottingEnabled: engine.spottingEnabled,
     spottingAlbiniApproximationDisclosure: engine.spottingAlbiniApproximationDisclosure,
-    emberEvents: engine.emberEvents.entries(),
+    emberEvents: engine.emberEvents.snapshot(),
     ...(generation.spec.profile === 'imported-replay' ? { archiveStatus: 'imported' as const, archiveDetail: `Imported verified historical replay ${generation.manifest?.id ?? ''}.` } : {}),
   };
 }
@@ -733,8 +733,8 @@ function onTick(stats: TickStats): void {
     env,
     risk: computeRisk(env),
     weatherSampleLabel: engine.representativeSample === 'active-front' ? 'ACTIVE-FRONT MAX' : 'GRID CENTER',
-    emberEvents: engine.emberEvents.entries(),
-    crownEvents: engine.crownEvents.entries(),
+    emberEvents: engine.emberEvents.snapshot(),
+    crownEvents: engine.crownEvents.snapshot(),
   });
   simEvents.emit('paint');
   if (useSimStore.getState().running && stats.burningCount === 0 && stats.tick > 0) useSimStore.getState().pause();

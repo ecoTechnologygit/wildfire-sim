@@ -120,7 +120,13 @@ export interface CrownThresholdEvent {
   readonly disclosure: typeof CROWN_INITIATION_DISCLOSURE;
 }
 
-/** Fixed typed storage. `push` performs no transient array or object allocation. */
+/**
+ * Fixed typed storage. `push` performs no transient array or object
+ * allocation. `version` bumps on every `push`/`clear` (monotonic, wraps via
+ * `>>> 0`); callers that only need a fresh array identity when content
+ * actually changed should use `snapshot()`, not `entries()` — it reuses the
+ * previously materialized array whenever the version is unchanged.
+ */
 export class CrownEventRing {
   readonly tick = new Int32Array(CROWN_EVENT_CAPACITY);
   readonly sourceCell = new Int32Array(CROWN_EVENT_CAPACITY);
@@ -132,6 +138,9 @@ export class CrownEventRing {
   readonly provenance = new Uint8Array(CROWN_EVENT_CAPACITY);
   private cursor = 0;
   private count = 0;
+  private ver = 0;
+  private snapshotVersion = -1;
+  private snapshotCache: readonly CrownThresholdEvent[] = [];
 
   push(
     tick: number,
@@ -153,15 +162,22 @@ export class CrownEventRing {
     this.provenance[i] = 1;
     this.cursor = (i + 1) % CROWN_EVENT_CAPACITY;
     if (this.count < CROWN_EVENT_CAPACITY) this.count++;
+    this.ver = (this.ver + 1) >>> 0;
   }
 
   clear(): void {
     this.cursor = 0;
     this.count = 0;
+    this.ver = (this.ver + 1) >>> 0;
   }
 
   get size(): number {
     return this.count;
+  }
+
+  /** Monotonic counter bumped on every `push`/`clear`; `snapshot()` gates on this. */
+  get version(): number {
+    return this.ver;
   }
 
   entries(): readonly CrownThresholdEvent[] {
@@ -182,5 +198,14 @@ export class CrownEventRing {
       });
     }
     return out;
+  }
+
+  /** Version-gated materialization: identity-stable across quiet ticks, a fresh array iff content changed since the last call. */
+  snapshot(): readonly CrownThresholdEvent[] {
+    if (this.snapshotVersion !== this.ver) {
+      this.snapshotCache = this.entries();
+      this.snapshotVersion = this.ver;
+    }
+    return this.snapshotCache;
   }
 }

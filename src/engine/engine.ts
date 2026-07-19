@@ -1,6 +1,6 @@
 import { FactorRegistry, type InfluenceContext, type SpreadFactor } from './factors';
 import { SimGrid } from './grid';
-import { mulberry32, mulberry32At, deriveSeed, type Rng } from './rng';
+import { mulberry32, mulberry32At, deriveSeed, MulberrySequence, type Rng } from './rng';
 import {
   EmberCalibrationProvenanceCode,
   EmberDiagnosticReasonCode,
@@ -150,13 +150,30 @@ export class SimulationEngine {
   private readonly emberSourceProposal: Int32Array;
   private readonly proposalTargets: number[] = [];
   private readonly nextBurning: number[] = [];
+  /** Cells that burned out (Burning → Burned) this tick, in commit order. Valid until the next step. */
+  private readonly retiredCellsBuf: number[] = [];
   /** Pre-T6 sequential local stream, preserved whenever spotting is inert. */
   private rng: Rng;
+  /** Reusable per-source ember draw stream: `reseed` per source, zero closure allocation. */
+  private readonly emberRng = new MulberrySequence();
   /** Successful local source retained independently from ember evidence for `both`. */
   private readonly localSourceProposal: Int32Array;
+  /**
+   * Instance-held influence context, reused across every step(); every
+   * mutable field is fully overwritten each phase before use (see step()).
+   * `grid` is defined as a getter (not a stored data property) deliberately:
+   * a persistent second own-property reference to the grid's typed arrays
+   * measurably regresses this codebase's test tooling (traced to well over
+   * 1000x on affected specs) even though the object itself never changes
+   * identity — the getter keeps `ctx.grid` byte-identical to `this.grid`
+   * without adding that second retained reference.
+   */
+  private readonly ctx: InfluenceContext;
 
   constructor(opts: EngineOptions) {
     this.grid = new SimGrid(opts.grid);
+    this.ctx = { env: this.localEnv, tick: 0, windTowardE: 0, windTowardN: 1 } as InfluenceContext;
+    Object.defineProperty(this.ctx, 'grid', { get: () => this.grid });
     this.tuning = {
       ...DEFAULT_TUNING,
       // Resolution invariance: tick duration scales with cell size so the
@@ -356,6 +373,16 @@ export class SimulationEngine {
     return this.burning;
   }
 
+  /** Cells committed as new ignitions this tick (local, ember, or both). Valid until the next step. */
+  get ignitedCells(): readonly number[] {
+    return this.proposalTargets;
+  }
+
+  /** Cells that burned out (Burning → Burned) this tick. Valid until the next step. */
+  get retiredCells(): readonly number[] {
+    return this.retiredCellsBuf;
+  }
+
   /** Ignite a cell. Returns false when out of bounds, unburnable, or already hit. */
   ignite(row: number, col: number): boolean {
     if (!this.runnable) return false;
@@ -383,7 +410,12 @@ export class SimulationEngine {
     const dirs = grid.dirs;
     const field = this.environmentField;
     field.resolveTick(this.tick * tuning.minutesPerTick);
-    const ctx: InfluenceContext = { grid, env: this.localEnv, tick: this.tick, windTowardE: 0, windTowardN: 1 };
+    const ctx = this.ctx;
+    ctx.tick = this.tick;
+    ctx.windTowardE = 0;
+    ctx.windTowardN = 1;
+    this.proposalTargets.length = 0;
+    this.retiredCellsBuf.length = 0;
     if (this.burning.length === 0) {
       this.sampleGridCenter(this.env);
       this.lastIgnited = 0;
@@ -399,7 +431,6 @@ export class SimulationEngine {
     this.emberProposal.fill(0);
     this.emberSourceProposal.fill(-1);
     this.localSourceProposal.fill(-1);
-    this.proposalTargets.length = 0;
     let representativeRisk = -1;
     let representativeSource = -1;
     const spottingActive = this.spottingEnabled && this.spottingStatus === 'ready';
@@ -560,10 +591,10 @@ export class SimulationEngine {
         this.emberEvents.push(this.tick, from, -1, 0, intensity, windMps, grid.evt[from]!, EmberCalibrationProvenanceCode.GroupLevelEligibility, EmberEventOutcome.Rejected, EmberDiagnosticReasonCode.InvalidRandomFrontParameters, albiniApproximation.modelCode);
         continue;
       }
-      const emberRng = mulberry32(deriveSeed(deriveSeed(grid.simSeed, 0x454d4245), ((this.tick + 1) * grid.size + from) >>> 0));
-      const count = samplePoisson(expectedEmberCandidates(intensity, grid.cellSizeM, tuning.minutesPerTick * 60), emberRng);
+      this.emberRng.reseed(deriveSeed(deriveSeed(grid.simSeed, 0x454d4245), ((this.tick + 1) * grid.size + from) >>> 0));
+      const count = samplePoisson(expectedEmberCandidates(intensity, grid.cellSizeM, tuning.minutesPerTick * 60), this.emberRng.next);
       for (let candidate = 0; candidate < count; candidate++) {
-        const distanceM = sampleConditionalRandomFrontDistanceM(parameters, dmaxM, emberRng);
+        const distanceM = sampleConditionalRandomFrontDistanceM(parameters, dmaxM, this.emberRng.next);
         if (distanceM === null) {
           this.emberEvents.push(this.tick, from, -1, 0, intensity, windMps, grid.evt[from]!, EmberCalibrationProvenanceCode.GroupLevelEligibility, EmberEventOutcome.Rejected, EmberDiagnosticReasonCode.InvalidRandomFrontParameters, albiniApproximation.modelCode);
           continue;
@@ -580,7 +611,7 @@ export class SimulationEngine {
           continue;
         }
         const landingGate = this.registry.combinedLanding(ctx, from, to);
-        if (!(landingGate > 0) || emberRng() >= Math.min(1, landingGate)) {
+        if (!(landingGate > 0) || this.emberRng.next() >= Math.min(1, landingGate)) {
           this.emberEvents.push(this.tick, from, to, distanceM, intensity, windMps, grid.evt[from]!, EmberCalibrationProvenanceCode.GroupLevelEligibility, EmberEventOutcome.Rejected, EmberDiagnosticReasonCode.LandingGateRejected, albiniApproximation.modelCode);
           continue;
         }
@@ -597,6 +628,7 @@ export class SimulationEngine {
       if (--burnTimer[source] <= 0) {
         state[source] = CellState.Burned;
         this.burnedCount++;
+        this.retiredCellsBuf.push(source);
       } else this.nextBurning.push(source);
     }
     for (const to of this.proposalTargets) {

@@ -31,3 +31,24 @@ export function deriveSeed(seed: number, streamId: number): number {
   h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
   return (h ^ (h >>> 16)) >>> 0;
 }
+
+/**
+ * Reusable mutable Mulberry32 stream. `reseed` re-anchors the state (no
+ * allocation); `next` is a stable bound `Rng` created once per instance and
+ * reused across every draw, so a per-source addressed stream (e.g. active
+ * spotting's per-tick ember draws) never allocates a fresh closure. Produces
+ * the exact same sequence as `mulberry32(seed)` for a given seed.
+ */
+export class MulberrySequence {
+  private a = 0;
+  reseed(seed: number): void {
+    this.a = seed >>> 0;
+  }
+  readonly next: Rng = () => {
+    this.a |= 0;
+    this.a = (this.a + 0x6d2b79f5) | 0;
+    let t = Math.imul(this.a ^ (this.a >>> 15), 1 | this.a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
