@@ -7,6 +7,8 @@ const view = vi.hoisted(() => ({
     mode: 'live' as 'live' | 'ensemble' | 'detections',
     detectionCandidates: [] as unknown[],
     gridInfo: { rows: 2, cols: 3, cellSizeM: 30, seed: 1 },
+    engineStatus: 'ready' as 'loading' | 'ready' | 'error' | 'superseded',
+    inputProfile: 'live' as 'live' | 'offline-fallback' | 'imported-replay',
     spreadScale: 1,
     fuelData: { mode: 'live', detail: 'LANDFIRE ready' },
     elevationData: { mode: 'ready', detail: '3DEP ready' },
@@ -49,6 +51,8 @@ describe('moisture-input replay, degraded-live, and spotting controls', () => {
     expect(markup).toContain('100H LIVE POLICY');
     expect(markup).toContain('VERIFIED ≤48H');
     expect(markup).toContain('DEGRADED ≤72H');
+    expect(markup).not.toMatch(/<button[^>]*disabled=""[^>]*>DEGRADED ≤72H<\/button>/);
+    expect(markup).toContain('SELECT DEGRADED ≤72H TO RETRY AND UNBLOCK THE SIMULATION');
     const tree = SimulationPanel();
     visit(tree, (label, click) => { if (label === 'DEGRADED ≤72H') click?.(); });
     expect(actions.setPolicy).toHaveBeenCalledWith('degraded');

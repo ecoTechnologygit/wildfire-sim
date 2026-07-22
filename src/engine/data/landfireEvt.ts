@@ -107,7 +107,7 @@ export async function fetchLf2024Evt(grid: SimGrid, abortSignal?: AbortSignal): 
     throw new Error(`LF2024 EVT request exceeds ${MAX_REQUEST_SIZE}px native-30-m limit`);
   }
   const url = `${LF2024_EVT_IMAGE_SERVER}/exportImage?bbox=${west},${south},${east},${north}` +
-    `&bboxSR=4326&imageSR=4326&size=${requestWidth},${requestHeight}&format=tiff&pixelType=S16&interpolation=RSP_NearestNeighbor&f=image`;
+    `&bboxSR=4326&imageSR=4326&size=${requestWidth},${requestHeight}&format=tiff&pixelType=S16&interpolation=RSP_NearestNeighbor&adjustAspectRatio=false&f=image`;
   const request = new AbortController();
   const abortRequest = () => request.abort();
   if (abortSignal?.aborted) abortRequest();

@@ -49,6 +49,12 @@ export function SimulationPanel() {
   const importRunBundle = useSimStore((s) => s.importRunBundle ?? (async () => undefined));
   const canInteract = engineStatus === 'ready';
   const replay = inputProfile === 'offline-fallback' || inputProfile === 'imported-replay';
+  const canChangeMoisturePolicy = inputProfile === 'live' && engineStatus !== 'loading' && engineStatus !== 'superseded' && !moistureData?.replay;
+  const canRecoverWithDegradedMoisture =
+    moistureData?.mode === 'error' &&
+    moistureData.gridMetAgeMs != null &&
+    moistureData.gridMetAgeMs > 48 * 3_600_000 &&
+    moistureData.gridMetAgeMs <= 72 * 3_600_000;
   const validTimes = runManifest ? Object.values(runManifest.inputs).flatMap((input) => input.validTimesMs) : [];
   const replayAgeHours = runManifest ? Math.max(0, (Date.now() - runManifest.capturedAtMs) / 3_600_000).toFixed(1) : null;
   const downloadPortableBundle = async () => {
@@ -185,9 +191,14 @@ export function SimulationPanel() {
       )}
       <div className="ctl-row" role="radiogroup" aria-label="100-hour gridMET freshness policy">
         <span className="ctl-label">100H LIVE POLICY</span>
-        <button type="button" role="radio" aria-checked={moistureLivePolicy === 'verified'} className="mini-btn" disabled={!canInteract || moistureData?.replay} onClick={() => setMoistureLivePolicy('verified')}>VERIFIED ≤48H</button>
-        <button type="button" role="radio" aria-checked={moistureLivePolicy === 'degraded'} className="mini-btn" disabled={!canInteract || moistureData?.replay} onClick={() => setMoistureLivePolicy('degraded')}>DEGRADED ≤72H</button>
+        <button type="button" role="radio" aria-checked={moistureLivePolicy === 'verified'} className="mini-btn" disabled={!canChangeMoisturePolicy} onClick={() => setMoistureLivePolicy('verified')}>VERIFIED ≤48H</button>
+        <button type="button" role="radio" aria-checked={moistureLivePolicy === 'degraded'} className="mini-btn" disabled={!canChangeMoisturePolicy} onClick={() => setMoistureLivePolicy('degraded')}>DEGRADED ≤72H</button>
       </div>
+      {canRecoverWithDegradedMoisture && moistureLivePolicy === 'verified' && (
+        <p className="panel-note" role="alert">
+          GRIDMET IS {(moistureData.gridMetAgeMs! / 3_600_000).toFixed(1)}H OLD — OUTSIDE VERIFIED ≤48H BUT WITHIN DEGRADED ≤72H. SELECT DEGRADED ≤72H TO RETRY AND UNBLOCK THE SIMULATION. NOT FOR OPERATIONAL DECISIONS.
+        </p>
+      )}
       {moistureLivePolicy === 'degraded' && !moistureData?.replay && (
         <p className="panel-note">
           DEGRADED LIVE accepts direct gridMET 100-hour moisture through 72 hours only when you explicitly select it. It remains direct gridMET data, not current observation. NOT FOR OPERATIONAL DECISIONS.
